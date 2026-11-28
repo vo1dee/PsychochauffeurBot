@@ -2,6 +2,7 @@
 
 import asyncio
 import html
+import re
 from dataclasses import dataclass
 from typing import Optional, Dict, Tuple, Any
 import time
@@ -326,6 +327,28 @@ async def _get_headache_explanation(
         return ""
 
 
+_COORDS_RE = re.compile(r"^\s*(-?\d{1,2}(?:\.\d+)?)\s*[,;\s]\s*(-?\d{1,3}(?:\.\d+)?)\s*$")
+
+
+def parse_coordinates(text: str) -> Optional[Tuple[float, float]]:
+    """Parse "lat,lon" input (e.g. "51.78,56.35"); None if not coordinates."""
+    match = _COORDS_RE.match(text or "")
+    if not match:
+        return None
+    lat, lon = float(match.group(1)), float(match.group(2))
+    if -90 <= lat <= 90 and -180 <= lon <= 180:
+        return lat, lon
+    return None
+
+
+async def _location_params(city: str) -> Dict[str, Any]:
+    """Build OpenWeatherMap location params: lat/lon for coordinates, q otherwise."""
+    coords = parse_coordinates(city)
+    if coords:
+        return {"lat": coords[0], "lon": coords[1]}
+    return {"q": await get_city_translation(city)}
+
+
 class WeatherAPI:
     """Handler for OpenWeatherMap API interactions."""
 
@@ -361,11 +384,11 @@ class WeatherAPI:
         if city in self.cache:
             del self.cache[city]
 
-        translated_city = await get_city_translation(city)
-        general_logger.info(f"Fetching fresh weather data for city: {translated_city} (original: {city})")
+        location = await _location_params(city)
+        general_logger.info(f"Fetching fresh weather data for {location} (original: {city})")
 
         params = {
-            "q": translated_city,
+            **location,
             "appid": self.api_key,
             "units": "metric",
             "lang": "uk",
@@ -495,9 +518,10 @@ class WeatherAPI:
         if cached and (time.time() - cached[1]) < CACHE_EXPIRATION:
             return cached[0]
 
-        translated_city = await get_city_translation(city)
+        location = await _location_params(city)
+        translated_city = location.get("q", city)
         params = {
-            "q": translated_city,
+            **location,
             "appid": self.api_key,
             "units": "metric",
             "lang": "uk",

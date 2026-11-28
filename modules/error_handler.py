@@ -6,7 +6,7 @@ from datetime import datetime
 import pytz
 from telegram import Update
 from telegram.ext import ContextTypes
-from modules.logger import error_logger
+from modules.logger import error_logger, general_logger
 import functools
 
 # Timezone constants
@@ -398,4 +398,8 @@ async def send_error_feedback(
         elif message:
             await update.effective_message.reply_text(message)
     except Exception as e:
+        if "message to be replied not found" in str(e).lower():
+            # The user deleted their message before we replied; nothing to do.
+            general_logger.info(f"Skipped error feedback, original message is gone: {e}")
+            return
         error_logger.error(f"Failed to send error feedback: {e}")

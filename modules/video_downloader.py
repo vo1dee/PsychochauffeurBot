@@ -3791,6 +3791,11 @@ class VideoDownloader:
                 await self.send_error_sticker(update)
                 return
 
+            # Drop promo/landing links (e.g. TikTok Lite share text)
+            urls = [url for url in urls if not self._is_non_content_url(url)]
+            if not urls:
+                return
+
             # Filter out story URLs
             urls = [url for url in urls if not self._is_story_url(url)]
             if not urls:
@@ -5143,6 +5148,25 @@ class VideoDownloader:
         for pattern in story_patterns:
             if re.search(pattern, url, re.IGNORECASE):
                 return True
+        return False
+
+    # Non-video tiktok.com pages that show up in share text, e.g. the
+    # "Download TikTok Lite: https://www.tiktok.com/tiktoklite" promo line.
+    _TIKTOK_NON_CONTENT_PATHS = frozenset(
+        {"", "tiktoklite", "lite", "download", "app", "about", "legal", "foryou"}
+    )
+
+    @classmethod
+    def _is_non_content_url(cls, url: str) -> bool:
+        """Detect promo/landing links that can never yield media."""
+        try:
+            parsed = urlparse(url)
+        except ValueError:
+            return False
+        host = (parsed.hostname or "").lower()
+        if host in ("tiktok.com", "www.tiktok.com", "m.tiktok.com"):
+            first_segment = parsed.path.strip("/").split("/", 1)[0].lower()
+            return first_segment in cls._TIKTOK_NON_CONTENT_PATHS
         return False
 
 
