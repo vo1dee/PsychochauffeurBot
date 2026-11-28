@@ -54,7 +54,17 @@ class TestBotApplication:
         with patch('modules.bot_application.ApplicationBuilder') as mock_builder:
             mock_app = Mock(spec=Application)
             mock_app.bot = Mock(spec=Bot)
-            mock_builder.return_value.token.return_value.build.return_value = mock_app
+            # Every builder method returns the same builder, so the test doesn't
+            # depend on which options (timeouts, local API, request) get chained.
+            builder = MagicMock()
+            for method in (
+                "token", "concurrent_updates", "base_url", "base_file_url",
+                "local_mode", "request", "read_timeout", "write_timeout",
+                "connection_pool_size",
+            ):
+                getattr(builder, method).return_value = builder
+            builder.build.return_value = mock_app
+            mock_builder.return_value = builder
             
             # Mock handler registry
             mock_handler_registry = Mock()
@@ -87,7 +97,17 @@ class TestBotApplication:
         with patch('modules.bot_application.ApplicationBuilder') as mock_builder:
             mock_app = Mock(spec=Application)
             mock_app.bot = Mock(spec=Bot)
-            mock_builder.return_value.token.return_value.build.return_value = mock_app
+            # Every builder method returns the same builder, so the test doesn't
+            # depend on which options (timeouts, local API, request) get chained.
+            builder = MagicMock()
+            for method in (
+                "token", "concurrent_updates", "base_url", "base_file_url",
+                "local_mode", "request", "read_timeout", "write_timeout",
+                "connection_pool_size",
+            ):
+                getattr(builder, method).return_value = builder
+            builder.build.return_value = mock_app
+            mock_builder.return_value = builder
             
             with patch.object(Config, 'TELEGRAM_BOT_TOKEN', 'test_token'):
                 with pytest.raises(RuntimeError, match="Service init failed"):
@@ -159,7 +179,12 @@ class TestBotApplication:
         """Test successful bot application shutdown."""
         # Setup running bot
         mock_app = Mock(spec=Application)
+        mock_app.running = True
+        mock_app.updater = Mock()
+        mock_app.updater.running = True
+        mock_app.updater.stop = AsyncMock()
         mock_app.stop = AsyncMock()
+        mock_app.shutdown = AsyncMock()
         bot_app.telegram_app = mock_app
         bot_app.bot = Mock()
         bot_app._running = True
@@ -167,9 +192,14 @@ class TestBotApplication:
         with patch.object(bot_app, '_send_shutdown_notification', new_callable=AsyncMock) as mock_shutdown:
             await bot_app.shutdown()
             
-            mock_app.stop.assert_called_once()
-            mock_service_registry.shutdown_services.assert_called_once()
+            mock_app.updater.stop.assert_awaited_once()
+            mock_app.stop.assert_awaited_once()
+            mock_app.shutdown.assert_awaited_once()
+            # BotApplication is itself a registered service, so the bootstrapper
+            # shuts the registry down; doing it here would recurse.
+            mock_service_registry.shutdown_services.assert_not_called()
             mock_shutdown.assert_called_once()
+            assert bot_app.telegram_app is None
             assert bot_app.is_running is False
     
     @pytest.mark.asyncio
@@ -333,7 +363,17 @@ class TestBotApplication:
             mock_app.bot = Mock(spec=Bot)
             mock_app.bot.send_message = AsyncMock()
             mock_app.stop = AsyncMock()
-            mock_builder.return_value.token.return_value.build.return_value = mock_app
+            # Every builder method returns the same builder, so the test doesn't
+            # depend on which options (timeouts, local API, request) get chained.
+            builder = MagicMock()
+            for method in (
+                "token", "concurrent_updates", "base_url", "base_file_url",
+                "local_mode", "request", "read_timeout", "write_timeout",
+                "connection_pool_size",
+            ):
+                getattr(builder, method).return_value = builder
+            builder.build.return_value = mock_app
+            mock_builder.return_value = builder
             
             # Mock handler registry
             mock_handler_registry = Mock()
