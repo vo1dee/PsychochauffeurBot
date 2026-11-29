@@ -82,6 +82,9 @@ async def run_diagnostics(url: Optional[str] = None) -> Dict[str, Any]:
             results["ping_results"][target] = "Success"
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
             results["ping_results"][target] = "Failed"
+        except OSError:
+            # ping binary missing (e.g. slim Docker image) or not permitted
+            results["ping_results"][target] = "Unavailable"
     
     # Test connection to target URL if provided
     if url:

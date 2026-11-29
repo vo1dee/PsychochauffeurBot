@@ -16,6 +16,7 @@ from PIL import Image
 import httpx
 import pytz
 from telegram import Update
+from telegram.error import BadRequest
 from telegram.ext import CallbackContext
 from typing import Any
 from telegram.ext import ContextTypes
@@ -898,6 +899,17 @@ async def _complete_with_tools(
     return (response["choices"][0]["message"].get("content") or "").strip()
 
 
+async def _reply_markdown_or_plain(message: Any, text: str) -> Any:
+    """Reply with Markdown; if Telegram rejects the entities, resend as plain text."""
+    try:
+        return await message.reply_text(text, parse_mode="Markdown")
+    except BadRequest as e:
+        if "parse entities" not in str(e).lower():
+            raise
+        error_logger.warning(f"Markdown send failed, retrying as plain text: {e}")
+        return await message.reply_text(text)
+
+
 async def gpt_response(
     update: Update, 
     context: CallbackContext[Any, Any, Any, Any], 
@@ -1038,7 +1050,7 @@ async def gpt_response(
         else:
             sent_message = None
             if update.message:
-                sent_message = await update.message.reply_text(response_text, parse_mode="Markdown")
+                sent_message = await _reply_markdown_or_plain(update.message, response_text)
 
             # Store bot response in chat history for context; is_gpt lets replies to it continue the conversation
             from modules.utils import chat_history_manager
@@ -1566,7 +1578,7 @@ async def analyze_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
                 if cached:
                     general_logger.info(f"Returning cached analysis for chat {chat_id}, key: {time_period_key}")
                     if update.message:
-                        await update.message.reply_text(f"⚡️ (З кешу)\n{cached}", parse_mode="Markdown")
+                        await _reply_markdown_or_plain(update.message, f"⚡️ (З кешу)\n{cached}")
                     return
             except Exception as cache_error:
                 error_logger.warning(f"Cache retrieval failed for chat {chat_id}: {cache_error}")
