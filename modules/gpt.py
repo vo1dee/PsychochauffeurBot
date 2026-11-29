@@ -16,7 +16,7 @@ from PIL import Image
 import httpx
 import pytz
 from telegram import Update
-from telegram.error import BadRequest
+from telegram.error import BadRequest, TelegramError
 from telegram.ext import CallbackContext
 from typing import Any
 from telegram.ext import ContextTypes
@@ -1203,11 +1203,17 @@ async def handle_error(
         update: Telegram update object (optional)
         return_text: Whether to return text instead of sending a message
     """
-    # Get error diagnosis
-    diagnosis = await ensure_api_connectivity()
-    
+    # Telegram failed to deliver our reply (bad formatting, rate limit, Telegram outage):
+    # the GPT API answered fine, so network diagnostics would point at the wrong cause.
+    if isinstance(e, TelegramError):
+        diagnosis = "Telegram send error"
+    else:
+        diagnosis = await ensure_api_connectivity()
+
     # Determine feedback message based on diagnosis
-    if diagnosis == "No internet connectivity":
+    if diagnosis == "Telegram send error":
+        feedback_message = "Вибачте, не вдалося надіслати відповідь. Спробуйте ще раз."
+    elif diagnosis == "No internet connectivity":
         feedback_message = "Вибачте, відсутнє з'єднання з Інтернетом. Спробуйте пізніше."
     elif diagnosis == "DNS resolution issues":
         feedback_message = "Вибачте, проблема з DNS-розпізнаванням. Спробуйте пізніше."

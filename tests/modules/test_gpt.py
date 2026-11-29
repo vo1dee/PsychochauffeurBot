@@ -1784,6 +1784,28 @@ class TestErrorDiagnostics:
             assert call_args[1]["update"] == mock_update
     
     @pytest.mark.asyncio
+    async def test_handle_error_telegram_send_error_skips_diagnostics(self):
+        """A failed Telegram send isn't a GPT outage: no diagnostics, no 'GPT unavailable' text."""
+        from telegram.error import BadRequest
+
+        mock_update = Mock(spec=Update)
+        mock_update.effective_user = Mock(id=12345)
+        mock_update.effective_chat = Mock(id=12345)
+
+        with patch('modules.gpt.ensure_api_connectivity') as mock_ensure_connectivity, \
+             patch('modules.gpt.ErrorHandler') as mock_error_handler:
+            mock_error_handler.handle_error = AsyncMock()
+
+            await gpt.handle_error(
+                BadRequest("Can't parse entities: can't find end of the entity"), mock_update, return_text=False
+            )
+
+            mock_ensure_connectivity.assert_not_called()
+            feedback_message = mock_error_handler.handle_error.call_args[1]["feedback_message"]
+            assert feedback_message == "Вибачте, не вдалося надіслати відповідь. Спробуйте ще раз."
+            assert "GPT" not in feedback_message
+
+    @pytest.mark.asyncio
     async def test_handle_error_no_update_object(self):
         """Test error handling when no update object is provided."""
         test_error = Exception("Test error")
