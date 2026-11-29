@@ -4,16 +4,29 @@ from modules.handlers import message_handlers
 import typing
 
 
-def test_private_auto_download_url_only_matches_reels_and_shorts() -> None:
+def test_private_auto_download_url_only_matches_reels() -> None:
     assert message_handlers.is_private_auto_download_url(
         "https://www.instagram.com/reel/example/"
     )
-    assert message_handlers.is_private_auto_download_url(
+    # Shorts go through the global video handler instead (no double download)
+    assert not message_handlers.is_private_auto_download_url(
         "https://youtube.com/shorts/example"
     )
-    assert message_handlers.is_private_auto_download_url(
-        "https://youtu.be/shorts/example"
-    )
+
+
+def test_youtube_shorts_match_video_handler_pattern() -> None:
+    import re
+    from modules.const import VideoPlatforms
+
+    pattern = "|".join(VideoPlatforms.SUPPORTED_PLATFORMS)
+    for url in (
+        "https://youtube.com/shorts/abc",
+        "https://www.youtube.com/shorts/abc?si=x",
+        "https://m.youtube.com/shorts/abc",
+        "https://youtu.be/shorts/abc",
+    ):
+        assert re.search(pattern, url)
+    assert not re.search(pattern, "https://www.youtube.com/watch?v=abc")
     assert not message_handlers.is_private_auto_download_url(
         "https://www.instagram.com/p/example/"
     )

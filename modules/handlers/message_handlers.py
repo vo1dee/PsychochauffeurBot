@@ -43,15 +43,15 @@ file_id_hash_map: Dict[str, str] = {}
 
 
 def is_private_auto_download_url(url: str) -> bool:
-    """Return whether a URL should download immediately in a private chat."""
+    """Return whether a URL should download immediately in a private chat.
+
+    YouTube Shorts are not listed here: they auto-download in every chat via
+    the video handler (VideoPlatforms.SUPPORTED_PLATFORMS).
+    """
     parsed = urlparse(url)
     host = (parsed.hostname or "").lower().removeprefix("www.")
     path = parsed.path.lower()
-    return (
-        (host in {"instagram.com", "toinstagram.com"} and path.startswith("/reel"))
-        or (host == "youtube.com" and path.startswith("/shorts/"))
-        or (host == "youtu.be" and path.startswith("/shorts/"))
-    )
+    return host in {"instagram.com", "toinstagram.com"} and path.startswith("/reel")
 
 
 async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:

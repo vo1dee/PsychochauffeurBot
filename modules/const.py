@@ -78,6 +78,8 @@ class VideoPlatforms:
         "vimeo.com",
         "twitch.tv",
         "youtube.com/clip",
+        "youtube.com/shorts",
+        "youtu.be/shorts",
         "pinterest.com",
         "pin.it",
         "music.youtube.com",
