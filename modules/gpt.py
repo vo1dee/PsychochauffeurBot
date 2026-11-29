@@ -39,6 +39,12 @@ from modules.weather_tool import (
     WEATHER_TOOL_RESPONSE_TYPES,
     execute_tool_call,
 )
+from modules.song_tool import (
+    SEND_SONG_TOOL,
+    SEND_SONG_TOOL_NAME,
+    SEND_SONG_TOOL_RULES,
+    make_send_song_handler,
+)
 from modules.web_search_tool import (
     WEB_SEARCH_ENABLED,
     WEB_SEARCH_TOOL,
@@ -1011,6 +1017,15 @@ async def gpt_response(
             if WEB_SEARCH_ENABLED:
                 messages[0]["content"] = f"{messages[0]['content']}\n\n{WEB_SEARCH_TOOL_RULES}"
                 extra_tools[WEB_SEARCH_TOOL_NAME] = (WEB_SEARCH_TOOL, make_web_search_handler())
+            if (
+                not return_text
+                and effective_response_type != "random"
+                and update.message
+                and context.bot_data
+                and context.bot_data.get("video_downloader")
+            ):
+                messages[0]["content"] = f"{messages[0]['content']}\n\n{SEND_SONG_TOOL_RULES}"
+                extra_tools[SEND_SONG_TOOL_NAME] = (SEND_SONG_TOOL, make_send_song_handler(update, context))
             if recent_chat:
                 lines = _chat_history_lines(update, context.bot.username if context.bot else None)
                 if len(lines) > ASK_CHAT_PAGE_SIZE:
