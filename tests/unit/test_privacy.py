@@ -211,4 +211,4 @@ async def test_link_fix_message_hides_username():
             -100, None, "look", ["https://fixupx.com/a"], update, MagicMock()
         )
     text = update.message.reply_text.await_args.kwargs["text"]
-    assert text.startswith(f"{privacy.ANON_LABEL} хотів відправити")
+    assert text == "look"  # just the message with fixed links, no name line

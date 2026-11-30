@@ -7,8 +7,8 @@ While it applies, the bot leaves the user's @username and first name out of:
 
 - media captions ("👤 Від: @user" under TikTok/Instagram/Twitter/YouTube/... posts,
   songs and YouTube Shorts),
-- the "@user хотів відправити/сказати" lines of link fixes and the keyboard-layout
-  translator,
+- the "@user хотів відправити:" line of link fixes (only the fixed text is sent)
+  and "@user хотів сказати" of the keyboard-layout translator,
 - what GPT is told about who is speaking (so GPT replies cannot name them),
 - /analyze input, the daily /recap (sender labels and @mentions inside quotes),
 - /stats, /report, /mystats, /missing, /mute, /unmute and the psychopark notices.

@@ -396,7 +396,8 @@ async def construct_and_send_message(
                 escaped_url = escaped_url.replace(char, f"\\{char}")
             escaped_links.append(escaped_url)
 
-        message = f"{'@' + escaped_username if username else privacy.ANON_LABEL} хотів відправити:\n{escaped_text}"
+        # Private mode (/private): just the message with the fixed links, no name
+        message = f"@{escaped_username} хотів відправити:\n{escaped_text}" if username else escaped_text
         keyboard = create_link_keyboard(escaped_links, context)
 
         # Check if the original message was a reply to another message

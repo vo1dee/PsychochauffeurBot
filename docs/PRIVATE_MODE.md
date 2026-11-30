@@ -28,7 +28,7 @@ Wherever the bot would print the name, it either drops the line or writes `Ан�
 | Video/photo captions: TikTok, Instagram, Twitter/X, Reddit, Vimeo, Twitch, Threads, Facebook and other yt-dlp/gallery sources (uploaded or from cache) | `👤 Від: @user` + link + title | link + title, no "Від" line |
 | Songs (`/song`, Spotify/Deezer/Apple Music/Shazam/SoundCloud links, song-picker buttons, GPT `send_song` tool) | `🎵 Track` + `👤 Від: @user` | `🎵 Track` only |
 | YouTube Shorts (auto-download, `/short`, ⚡ reaction) | `👤 Від: @user` | no "Від" line |
-| Link fixes (x.com → fixupx etc.) | `@user хотів відправити:` | `Анонім хотів відправити:` |
+| Link fixes (x.com → fixupx etc.) | `@user хотів відправити:` + text | just the text with the fixed links |
 | Keyboard-layout fix (`БЛЯ!`) | `@user хотів сказати:` | `Анонім хотів сказати:` |
 | GPT replies (mentions, replies to the bot, `/ask`, random replies) | model sees `Name: text` and who is asking | model sees `Анонім: text`, no asker name, plus a rule never to name/guess anonymous people |
 | `/analyze` | input lines `@user: text` | `Анонім: text` |
