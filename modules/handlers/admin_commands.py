@@ -14,6 +14,7 @@ from telegram import Update, ChatPermissions
 from telegram.ext import ContextTypes
 from telegram.error import TelegramError
 
+from modules import privacy
 from modules.logger import general_logger, error_logger
 from modules.user_management import _unrestrict_user
 
@@ -215,6 +216,8 @@ async def mute_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         target_name = target_member.user.first_name or "User"
         if target_member.user.username:
             target_name += f" (@{target_member.user.username})"
+        if privacy.is_private(target_member.user.id, chat.id):
+            target_name = privacy.ANON_LABEL  # private mode (/private)
 
         # Schedule auto-unrestrict job
         context.job_queue.run_once(
@@ -354,6 +357,8 @@ async def unmute_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         target_name = target_member.user.first_name or "User"
         if target_member.user.username:
             target_name += f" (@{target_member.user.username})"
+        if privacy.is_private(target_member.user.id, chat.id):
+            target_name = privacy.ANON_LABEL  # private mode (/private)
 
         # Cancel any pending auto-unmute job so it doesn't fire a duplicate notification
         job_name = f"unrestrict_{chat.id}_{target_user_id}"

@@ -14,6 +14,7 @@ from telegram.constants import ChatAction
 from telegram.error import BadRequest
 from telegram.ext import ContextTypes
 
+from modules import privacy
 from modules.chat_action import chat_action_for as _chat_action_for
 from modules.logger import general_logger, error_logger
 from modules.telegram_files import max_upload_bytes, max_upload_label, upload_timeouts
@@ -93,9 +94,7 @@ async def _handle_shorts_download(context, chat_id, message_id, shorts_url, user
     try:
         cached = video_downloader.video_cache.get(watch_url)
         if cached and cached.get("media_kind") == "video":
-            username = (
-                user.username or user.first_name or "Unknown" if user else "Unknown"
-            )
+            username = privacy.user_name(user, chat_id, prefer="username")
             try:
                 await context.bot.send_video(
                     chat_id=chat_id,
@@ -137,9 +136,7 @@ async def _handle_shorts_download(context, chat_id, message_id, shorts_url, user
                     f"Failed to delete processing message: {del_err}"
                 )
 
-            username = "Unknown"
-            if user:
-                username = user.username or user.first_name or "Unknown"
+            username = privacy.user_name(user, chat_id, prefer="username")
             caption = build_shorts_caption(title, username, watch_url)
 
             sent = await context.bot.send_video(

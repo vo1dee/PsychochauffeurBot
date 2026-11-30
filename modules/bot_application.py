@@ -379,6 +379,24 @@ class BotApplication(ServiceInterface):
             raise
 
         self._schedule_recap_job()
+        await self._load_privacy_settings()
+
+    async def _load_privacy_settings(self) -> None:
+        """Load /private settings into memory; retry every minute until it works."""
+        from modules.privacy import load_privacy_settings
+
+        if await load_privacy_settings():
+            return
+        job_queue = getattr(self.telegram_app, 'job_queue', None)
+        if job_queue is None:
+            logger.warning("JobQueue is not available, private mode settings will not be retried")
+            return
+
+        async def _retry(context: Any) -> None:
+            if await load_privacy_settings():
+                context.job.schedule_removal()
+
+        job_queue.run_repeating(_retry, interval=60, first=60, name="privacy_settings_load")
 
     def _schedule_recap_job(self) -> None:
         """Schedule the recurring daily-recap job. Called once during initialize()."""

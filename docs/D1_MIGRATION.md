@@ -25,7 +25,10 @@ separate because both legacy stores have a different `chats` table.
    settings once: `python scripts/backfill_recap_settings_to_d1.py` (on the OCI
    host: `docker compose -f docker-compose.prod.yml exec bot python scripts/backfill_recap_settings_to_d1.py`).
    Later changes are dual-written automatically.
-5. Compare row counts and sampled messages/configuration before migrating the
+5. Deploy migration `0005_privacy_settings` for `/private` (no backfill needed if it is
+   deployed before anyone uses the command; otherwise toggled settings are re-mirrored on
+   their next change).
+6. Compare row counts and sampled messages/configuration before migrating the
    remaining read-only PostgreSQL query callers to typed Worker endpoints.
 
 ## Local backups and development

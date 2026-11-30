@@ -8,6 +8,7 @@ from telegram.ext import CallbackContext
 from typing import Any
 from telegram.error import TelegramError
 
+from modules import privacy
 from modules.logger import general_logger, error_logger
 from config_v2.compat import get_shared_config_manager
 from modules.const import Stickers
@@ -47,10 +48,12 @@ async def _unrestrict_user(context: CallbackContext[Any, Any, Any, Any]) -> None
             user_id=user_id,
             permissions=permissions,
         )
-        await context.bot.send_message(
-            chat_id=chat_id,
-            text=f"🔓 {user_name}, вас розпсихопаркували. Можете знову писати.",
-        )
+        if privacy.is_private(user_id, chat_id):
+            # Private mode (/private): no name in the notice
+            text = "🔓 Учасника розпсихопарковано. Можна знову писати."
+        else:
+            text = f"🔓 {user_name}, вас розпсихопаркували. Можете знову писати."
+        await context.bot.send_message(chat_id=chat_id, text=text)
         general_logger.info(f"Auto-unrestricted user {user_id} in chat {chat_id}")
     except TelegramError as e:
         error_logger.error(f"Failed to auto-unrestrict user {user_id} in chat {chat_id}: {e}")

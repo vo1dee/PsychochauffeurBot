@@ -73,3 +73,11 @@ CREATE TABLE IF NOT EXISTS bot_events (
 );
 CREATE INDEX IF NOT EXISTS idx_bot_events_type_chat_ts ON bot_events(event_type, chat_id, timestamp);
 CREATE INDEX IF NOT EXISTS idx_bot_events_user_chat ON bot_events(user_id, chat_id);
+-- Private mode (/private): scope 'user' = a user in every chat, 'chat' = everybody in a chat
+CREATE TABLE IF NOT EXISTS privacy_settings (
+    scope VARCHAR(10) NOT NULL CHECK (scope IN ('user', 'chat')),
+    target_id BIGINT NOT NULL,
+    enabled BOOLEAN NOT NULL DEFAULT FALSE,
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+    PRIMARY KEY (scope, target_id)
+);

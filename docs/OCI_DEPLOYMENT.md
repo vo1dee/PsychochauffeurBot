@@ -103,6 +103,8 @@ restored rows are merged in.
 Known gaps:
 - `chat_recap_settings` is mirrored to D1 since migration `0003`. Exports taken before that
   have no recap table, so chats that used `/recap on` must re-enable it after such a restore.
+- `privacy_settings` (`/private`) is mirrored to D1 since migration `0005`. Older exports
+  have none, so users must run `/private on` (and admins `/private all`) again after such a restore.
 - The D1 config database holds the one-time import from `migrate_to_d1.py`, not live config changes.
 - Per-chat JSON configs under `config/private|group` were only on the old host; they
   regenerate from `config/global/global_config.json` defaults.

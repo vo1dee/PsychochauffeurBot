@@ -14,6 +14,7 @@ import pytz
 from telegram import Update
 from telegram.ext import ContextTypes
 
+from modules import privacy
 from modules.const import KYIV_TZ
 from modules.database import Database
 from modules.logger import error_logger
@@ -96,7 +97,7 @@ async def fetch_report_data(days: int) -> Dict[str, Any]:
 
         # 6. Top users (excluding bots)
         top_users = await conn.fetch("""
-            SELECT u.username, u.first_name, COUNT(*) AS cnt
+            SELECT u.user_id, u.username, u.first_name, COUNT(*) AS cnt
             FROM messages m
             JOIN users u ON m.user_id = u.user_id
             WHERE m.timestamp >= $1 AND m.timestamp < $2 AND u.is_bot = false
@@ -282,6 +283,13 @@ def _peak_time_range(hourly: List) -> str:
     return f"{start:02d}:00–{end:02d}:00"
 
 
+def _user_label(user: Any) -> str:
+    """@username / first name, or ANON_LABEL for users with personal private mode on."""
+    if privacy.is_user_private(user.get("user_id")):
+        return privacy.ANON_LABEL
+    return f"@{user['username']}" if user["username"] else _html(user["first_name"])
+
+
 def _build_insights(data: Dict[str, Any], days: int) -> str:
     """Build the single-line insights paragraph."""
     parts: List[str] = []
@@ -295,7 +303,7 @@ def _build_insights(data: Dict[str, Any], days: int) -> str:
     if data["top_users"]:
         names = []
         for u in data["top_users"][:3]:
-            names.append(f"@{u['username']}" if u["username"] else _html(u["first_name"]))
+            names.append(_user_label(u))
         parts.append(f"power users: {', '.join(names)}")
 
     # Anomaly detection: find biggest daily spike/drop
@@ -385,7 +393,7 @@ def format_report(data: Dict[str, Any], days: int) -> str:
         lines.append("")
         lines.append("👤 <b>Top users:</b>")
         for i, user in enumerate(data["top_users"][:5], 1):
-            name = f"@{user['username']}" if user["username"] else _html(user["first_name"])
+            name = _user_label(user)
             lines.append(f" {i}. {name} — {user['cnt']:,}")
 
     # Chat activity

@@ -2,6 +2,10 @@ from telegram import Update
 from telegram.ext import ContextTypes
 import re
 
+from modules import privacy
+
+PRIVATE_USER_TEXT = "🙈 Цей користувач увімкнув приватний режим — бот не показує інформацію про нього."
+
 async def count_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """
     Count the number of encounters of a word in the entire chat history.
@@ -110,12 +114,16 @@ async def missing_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         if not user_rows:
             # Check for similar usernames
             similar_users = await conn.fetch("""
-                SELECT username
+                SELECT user_id, username
                 FROM users 
                 WHERE username ILIKE $1
                 ORDER BY username
-                LIMIT 5
+                LIMIT 10
             """, f"%{username}%")
+            # Never suggest users in private mode (/private)
+            similar_users = [
+                u for u in similar_users if not privacy.is_private(u.get('user_id'), chat_id)
+            ][:5]
             
             if similar_users:
                 similar_list = ", ".join([f"@{u['username']}" for u in similar_users])
@@ -132,6 +140,11 @@ async def missing_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
                     )
             return
     
+    if any(privacy.is_private(row.get('user_id'), chat_id) for row in user_rows):
+        if update.message:
+            await update.message.reply_text(PRIVATE_USER_TEXT)
+        return
+
     # Try to get last message for this username
     last_message = await get_last_message_for_user_in_chat(chat_id, username=username)
     if not last_message:
@@ -155,6 +168,11 @@ async def missing_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
                     f"❌ Не знайдено повідомлень від @{username} у цьому чаті.\n"
                     f"Користувач ще не писав повідомлень в жодному чаті."
                 )
+        return
+    if privacy.is_private(last_message.get('user_id'), chat_id):
+        # Private mode (/private): don't report on this user's activity by name
+        if update.message:
+            await update.message.reply_text(PRIVATE_USER_TEXT)
         return
     last_time = last_message['timestamp']
     last_username = last_message['username']

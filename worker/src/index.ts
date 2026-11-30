@@ -119,6 +119,17 @@ async function dataOperation(path: string, body: JsonRecord, db: D1Database): Pr
       isoTimestamp(body.updated_at, "updated_at", false) ?? new Date().toISOString()).run();
     return { ok: true };
   }
+  if (path === "/v1/data/privacy/upsert") {
+    // /private mode; the bot sends the PostgreSQL row after every change, an older row is ignored.
+    const scope = stringValue(body.scope, "scope");
+    if (scope !== "user" && scope !== "chat") throw new Error("scope must be user or chat");
+    await db.prepare(`INSERT INTO privacy_settings (scope, target_id, enabled, updated_at) VALUES (?, ?, ?, ?)
+      ON CONFLICT(scope, target_id) DO UPDATE SET enabled = excluded.enabled, updated_at = excluded.updated_at
+      WHERE julianday(excluded.updated_at) >= julianday(privacy_settings.updated_at)`).bind(
+      scope, integerValue(body.target_id, "target_id"), booleanValue(body.enabled, "enabled"),
+      isoTimestamp(body.updated_at, "updated_at", false) ?? new Date().toISOString()).run();
+    return { ok: true };
+  }
   if (path === "/v1/data/messages/recent") {
     const limit = integerValue(body.limit, "limit");
     if (limit === null || limit < 1 || limit > 200) throw new Error("limit must be between 1 and 200");

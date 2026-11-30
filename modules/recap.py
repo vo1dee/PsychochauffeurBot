@@ -22,6 +22,7 @@ from modules.chat_analysis import get_messages_for_recap
 from modules.database import Database
 from modules.const import KYIV_TZ
 from modules.gpt import client, get_system_prompt
+from modules import privacy
 from modules.logger import general_logger, error_logger
 
 import os
@@ -221,6 +222,13 @@ async def generate_recap(
         chat_config = {}
 
     system_prompt = await get_system_prompt("recap", chat_config)
+    if any(row[3] == privacy.ANON_LABEL and not row[2] for row in rows):
+        # Some senders use private mode (/private): they come in as ANON_LABEL.
+        system_prompt += (
+            f"\n\nПРИВАТНІСТЬ: учасники, подані як «{privacy.ANON_LABEL}», увімкнули приватний режим. "
+            f"Пиши про них лише як «{privacy.ANON_LABEL}» (або нейтрально: «хтось», «один з учасників»), "
+            "не намагайся вгадати чи назвати їхні імена або @username, навіть якщо їх видно з контексту."
+        )
 
     try:
         response = await client.chat.completions.create(

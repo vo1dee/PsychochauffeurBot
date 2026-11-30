@@ -222,6 +222,15 @@ CREATE TABLE IF NOT EXISTS chat_recap_settings (
 -- Safe to re-run against a table created before this column existed.
 ALTER TABLE chat_recap_settings ADD COLUMN IF NOT EXISTS last_pinned_message_id BIGINT;
 
+-- Private mode (/private): scope 'user' = a user in every chat, 'chat' = everybody in a chat
+CREATE TABLE IF NOT EXISTS privacy_settings (
+    scope VARCHAR(10) NOT NULL CHECK (scope IN ('user', 'chat')),
+    target_id BIGINT NOT NULL,
+    enabled BOOLEAN NOT NULL DEFAULT FALSE,
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+    PRIMARY KEY (scope, target_id)
+);
+
 -- Create indexes
 CREATE INDEX IF NOT EXISTS idx_messages_chat_id ON messages(chat_id);
 CREATE INDEX IF NOT EXISTS idx_messages_user_id ON messages(user_id);
@@ -1015,6 +1024,52 @@ class Database:
         d1_client = await get_d1_api_client()
         if d1_client and row is not None:
             await _mirror_d1(operation, lambda: d1_client.save_recap_settings(dict(row)))
+
+    PRIVACY_TABLE_SQL = """
+        CREATE TABLE IF NOT EXISTS privacy_settings (
+            scope VARCHAR(10) NOT NULL CHECK (scope IN ('user', 'chat')),
+            target_id BIGINT NOT NULL,
+            enabled BOOLEAN NOT NULL DEFAULT FALSE,
+            updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+            PRIMARY KEY (scope, target_id)
+        )
+    """
+
+    @classmethod
+    @database_operation("get_privacy_settings", raise_exception=True)
+    async def get_privacy_settings(cls) -> List[Dict[str, Any]]:
+        """All private mode settings (creates the table on first use)."""
+        pool = await cls.get_pool()
+        async with pool.acquire() as conn:
+            await conn.execute(cls.PRIVACY_TABLE_SQL)
+            rows = await conn.fetch(
+                "SELECT scope, target_id, enabled FROM privacy_settings"
+            )
+        return [dict(row) for row in rows]
+
+    @classmethod
+    @database_operation("upsert_privacy_setting", raise_exception=True)
+    async def upsert_privacy_setting(cls, scope: str, target_id: int, enabled: bool) -> None:
+        """Turn private mode on/off for a user ('user') or a whole chat ('chat')."""
+        if scope not in ("user", "chat"):
+            raise ValueError(f"Invalid privacy scope: {scope}")
+        pool = await cls.get_pool()
+        async with pool.acquire() as conn:
+            await conn.execute(cls.PRIVACY_TABLE_SQL)
+            row = await conn.fetchrow(
+                """
+                INSERT INTO privacy_settings (scope, target_id, enabled)
+                VALUES ($1, $2, $3)
+                ON CONFLICT (scope, target_id) DO UPDATE SET
+                    enabled = EXCLUDED.enabled,
+                    updated_at = NOW()
+                RETURNING scope, target_id, enabled, updated_at
+                """,
+                scope, target_id, enabled
+            )
+        d1_client = await get_d1_api_client()
+        if d1_client and row is not None:
+            await _mirror_d1("upsert_privacy_setting", lambda: d1_client.save_privacy_setting(dict(row)))
 
     @classmethod
     @database_operation("get_chat_info")

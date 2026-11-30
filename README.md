@@ -60,6 +60,14 @@ A versatile Telegram bot that downloads videos and images from social media plat
   - `/errors` - Error analytics (admin)
   - `/start` - Bot information
 
+### 🙈 Private Mode
+- `/private on|off` — hide **your** nickname/name in everything the bot sends, in every chat
+- `/private all` / `/private all off` — admins hide everybody's names in a chat
+- `/private` — show the current status
+- Covers media captions (TikTok, Instagram, Twitter/X, YouTube Shorts, songs…), link fixes,
+  GPT replies, `/analyze`, the daily recap, `/stats`, `/report`, `/mystats`, `/missing`, mute notices
+- Details and limitations: [docs/PRIVATE_MODE.md](docs/PRIVATE_MODE.md)
+
 ### 🧠 Analysis Caching (NEW)
 - The `/analyze` command now caches results to reduce API usage and speed up repeated requests.
 - **How it works:**

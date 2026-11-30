@@ -16,6 +16,7 @@ from telegram.constants import ParseMode
 from telegram.ext import CallbackContext
 
 from config_v2.compat import CompatConfigManager as ConfigManager
+from modules import privacy
 from modules.application_models import MessageContext, HandlerMetadata
 from modules.const import Stickers
 from modules.error_handler import handle_errors
@@ -169,6 +170,8 @@ class TextMessageHandler(BaseMessageHandler):
             return
         
         username = update.message.from_user.username or "User"
+        if privacy.is_private(update.message.from_user.id, update.effective_chat.id if update.effective_chat else None):
+            username = None
         previous_message = get_previous_message(user_id)
         
         if not previous_message:
@@ -177,7 +180,7 @@ class TextMessageHandler(BaseMessageHandler):
         
         from modules.keyboard_translator import auto_translate_text
         converted_text = auto_translate_text(previous_message)
-        response_text = f"@{username} хотів сказати: {converted_text}"
+        response_text = f"{'@' + username if username else privacy.ANON_LABEL} хотів сказати: {converted_text}"
         await update.message.reply_text(response_text)
     
     async def _should_trigger_random_gpt(self, update: Update, context: CallbackContext[Any, Any, Any, Any], message_text: str, cleaned_text: str) -> bool:
@@ -240,13 +243,15 @@ class TextMessageHandler(BaseMessageHandler):
             return
         
         username = update.message.from_user.username or f"ID:{update.message.from_user.id}"
+        if privacy.is_private(update.message.from_user.id, update.effective_chat.id if update.effective_chat else None):
+            username = None  # private mode (/private): no name in the reply
         await self._construct_and_send_message(update.effective_chat.id, username, message_text, urls, update, context)
     
     @handle_errors(feedback_message="An error occurred while constructing the message.")
     async def _construct_and_send_message(
         self,
         chat_id: int,
-        username: str,
+        username: Optional[str],
         cleaned_message_text: str,
         modified_links: List[str],
         update: Update,
@@ -255,7 +260,7 @@ class TextMessageHandler(BaseMessageHandler):
         """Construct and send a message with modified links."""
         try:
             special_chars = ['_', '*', '[', ']', '(', ')', '~', '`', '>', '#', '+', '-', '=', '|', '{', '}', '.', '!']
-            escaped_username = username
+            escaped_username = username or ""
             for char in special_chars:
                 escaped_username = escaped_username.replace(char, f'\\{char}')
             
@@ -270,7 +275,7 @@ class TextMessageHandler(BaseMessageHandler):
                     escaped_url = escaped_url.replace(char, f'\\{char}')
                 escaped_links.append(escaped_url)
             
-            message = f"@{escaped_username} хотів відправити:\n{escaped_text}"
+            message = f"{'@' + escaped_username if username else privacy.ANON_LABEL} хотів відправити:\n{escaped_text}"
             keyboard = create_link_keyboard(escaped_links, context)
             
             # Check if the original message was a reply to another message
@@ -526,6 +531,8 @@ class MessageHandlerService(ServiceInterface):
             return
         
         username = update.message.from_user.username or f"ID:{update.message.from_user.id}"
+        if privacy.is_private(update.message.from_user.id, update.effective_chat.id if update.effective_chat else None):
+            username = None  # private mode (/private): no name in the reply
         message_text = update.message.text or ""
         
         if urls and update.effective_chat:

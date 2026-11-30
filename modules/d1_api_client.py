@@ -151,6 +151,19 @@ class D1ApiClient:
             },
         )
 
+    async def save_privacy_setting(self, row: Dict[str, Any]) -> None:
+        """Mirror one private mode setting (scope 'user' or 'chat')."""
+        updated_at = row.get("updated_at")
+        await self._post(
+            "/v1/data/privacy/upsert",
+            {
+                "scope": row["scope"],
+                "target_id": row["target_id"],
+                "enabled": bool(row["enabled"]),
+                "updated_at": serialize_datetime(updated_at) if updated_at is not None else None,
+            },
+        )
+
     async def set_user_location(
         self,
         user_id: int,

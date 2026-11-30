@@ -115,6 +115,7 @@ class HandlerRegistry(ServiceInterface):
         from modules.handlers.random_commands import random_command
         from modules.handlers.reaction_commands import reaction_command
         from modules.handlers.recap_commands import recap_command
+        from modules.handlers.privacy_commands import private_command
         from modules.handlers.message_handlers import (
             handle_message,
             handle_photo_analysis,
@@ -216,6 +217,12 @@ class HandlerRegistry(ServiceInterface):
         # Register daily recap command (admin-only, off by default in every chat)
         self.command_processor.register_text_command(
             "recap", recap_command, "Toggle daily chat recap", admin_only=True
+        )
+
+        # Private mode: anyone toggles it for themselves, admins for the whole chat
+        # (admin gating for "all" is done inside the handler)
+        self.command_processor.register_text_command(
+            "private", private_command, "Hide your nickname in bot replies"
         )
 
         # Register config menu commands (/settings is an alias of /config;

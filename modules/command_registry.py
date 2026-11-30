@@ -515,6 +515,19 @@ class CommandRegistry(ServiceInterface):
             )
         )
 
+        from modules.handlers.privacy_commands import private_command
+
+        self.register_command(
+            CommandInfo(
+                name="private",
+                description="Private mode: hide your nickname in bot replies",
+                category=CommandCategory.UTILITY,
+                handler_func=private_command,
+                usage="/private <on|off|all [on|off]>",
+                examples=["/private on", "/private off", "/private all", "/private all off"],
+            )
+        )
+
         logger.info("Registered utility commands")
 
     async def register_speech_commands(self) -> None:

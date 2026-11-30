@@ -26,6 +26,7 @@ from openai import AsyncOpenAI
 from .database import Database
 from .chat_streamer import chat_streamer
 from .shared_constants import GPTConstants
+from modules import privacy
 from modules.const import (
     Config
 )
@@ -477,6 +478,23 @@ def current_context_rule(
     return "Context: " + " ".join(lines)
 
 
+PRIVACY_RULE = (
+    f"Privacy: some chat members use private mode and appear as \"{privacy.ANON_LABEL}\". "
+    "Never mention, guess or ask for their names, nicknames or @usernames, and do not address "
+    "the person you answer by name; refer to people neutrally."
+)
+
+
+def _needs_privacy_rule(update: Update, messages: List[Dict[str, Any]]) -> bool:
+    """Whether the asker, the chat, or anyone quoted in the context is in private mode."""
+    chat_id = update.effective_chat.id if update.effective_chat else None
+    user_id = update.effective_user.id if update.effective_user else None
+    if privacy.is_private(user_id, chat_id):
+        return True
+    marker = f"{privacy.ANON_LABEL}:"
+    return any(marker in str(m.get("content") or "") for m in messages)
+
+
 # Maximum number of reply-chain messages followed back from the current message
 MAX_THREAD_DEPTH = 12
 # A bare /ask (no question, no reply) answers what the chat was just talking about:
@@ -555,12 +573,20 @@ def _strip_bot_username(text: str, bot_username: Optional[str]) -> str:
     return text.strip()
 
 
-def _format_history_entry(entry: Dict[str, Any], bot_username: Optional[str]) -> Dict[str, str]:
-    """Convert a chat history entry into a GPT message, prefixing user messages with the author."""
+def _format_history_entry(
+    entry: Dict[str, Any], bot_username: Optional[str], chat_id: Any = None
+) -> Dict[str, str]:
+    """Convert a chat history entry into a GPT message, prefixing user messages with the author.
+
+    Authors with private mode on (/private) are shown as privacy.ANON_LABEL, so the model
+    never sees, and cannot repeat, their names.
+    """
     text = _strip_bot_username(str(entry.get("text", "")), bot_username)
     if not entry.get("is_user"):
         return {"role": "assistant", "content": text}
     author = entry.get("author")
+    if author and privacy.is_private(entry.get("user_id"), chat_id):
+        author = privacy.ANON_LABEL
     return {"role": "user", "content": f"{author}: {text}" if author else text}
 
 
@@ -574,7 +600,7 @@ def _chat_history_lines(update: Update, bot_username: Optional[str]) -> List[str
     for msg in chat_history_manager.get_history(update.effective_chat.id):
         if not msg.get("text") or (current_id is not None and msg.get("message_id") == current_id):
             continue
-        formatted = _format_history_entry(msg, bot_username)
+        formatted = _format_history_entry(msg, bot_username, update.effective_chat.id)
         lines.append(f"You: {formatted['content']}" if formatted["role"] == "assistant" else formatted["content"])
     return lines
 
@@ -632,7 +658,11 @@ def _build_reply_thread(update: Update, chat_history: List[Dict[str, Any]], bot_
         author = None
         if reply.from_user and not is_bot:
             author = reply.from_user.first_name or reply.from_user.username
-        return [{"text": reply_text, "is_user": not is_bot, "author": author, "message_id": reply.message_id}]
+        return [{
+            "text": reply_text, "is_user": not is_bot, "author": author,
+            "user_id": reply.from_user.id if reply.from_user else None,
+            "message_id": reply.message_id,
+        }]
 
     seen = set()
     while entry is not None and len(thread) < MAX_THREAD_DEPTH and entry.get("message_id") not in seen:
@@ -748,7 +778,7 @@ async def get_context_messages(
         if recent:
             lines = []
             for msg in recent:
-                formatted = _format_history_entry(msg, bot_username)
+                formatted = _format_history_entry(msg, bot_username, update.effective_chat.id if update.effective_chat else None)
                 speaker = "You" if formatted["role"] == "assistant" else None
                 lines.append(f"{speaker}: {formatted['content']}" if speaker else formatted["content"])
             messages.append({
@@ -756,7 +786,10 @@ async def get_context_messages(
                 "content": "Recent messages in the chat, for background only:\n" + "\n".join(lines)
             })
 
-        messages.extend(_format_history_entry(entry, bot_username) for entry in thread if entry.get("text"))
+        thread_chat_id = update.effective_chat.id if update.effective_chat else None
+        messages.extend(
+            _format_history_entry(entry, bot_username, thread_chat_id) for entry in thread if entry.get("text")
+        )
 
     except Exception as e:
         from modules.logger import error_logger
@@ -980,7 +1013,12 @@ async def gpt_response(
         current_message = message_text_override or (update.message.text if update.message else "")
         if response_type in CONVERSATION_TYPES and update.effective_chat and update.effective_chat.type != "private":
             # In group conversations, tell the model who is talking
-            author = (update.effective_user.first_name or update.effective_user.username) if update.effective_user else None
+            # privacy.ANON_LABEL when the author has private mode on (/private)
+            author = privacy.display_name(
+                update.effective_user.id,
+                update.effective_chat.id,
+                update.effective_user.first_name or update.effective_user.username,
+            ) if update.effective_user else None
             if author:
                 current_message = f"{author}: {current_message}"
         current_user_message = {"role": "user", "content": current_message or ""}
@@ -1004,11 +1042,15 @@ async def gpt_response(
         ]
         
         if effective_response_type in USER_FACING_TYPES:
-            asker = (update.effective_user.first_name or update.effective_user.username) if update.effective_user else None
+            asker = privacy.user_name(
+                update.effective_user, update.effective_chat.id if update.effective_chat else None
+            )
             messages[0]["content"] = (
                 f"{messages[0]['content']}\n\n{LANGUAGE_RULE}\n\n{CONTENT_RULE}\n\n"
                 f"{current_context_rule(chat_title=chat_title, author=asker)}"
             )
+            if _needs_privacy_rule(update, messages):
+                messages[0]["content"] = f"{messages[0]['content']}\n\n{PRIVACY_RULE}"
 
         # Call GPT API (with the weather tool for conversational response types)
         if effective_response_type in WEATHER_TOOL_RESPONSE_TYPES:

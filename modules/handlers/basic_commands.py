@@ -37,6 +37,8 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 
         "🌤 *Погода й космос:* `/weather <місто>`, `/gm`, `/flares`, `/nasa`\n\n"
 
+        "🙈 *Приватність:* `/private on` — бот не показуватиме ваш нікнейм у відповідях\n\n"
+
         "📜 *Для адмінів:* щоденний рекап `/recap on`, налаштування `/config`\n\n"
 
         "Усі команди: /help · Питання: @vo1dee"
@@ -82,6 +84,12 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         "• `/missing @user` — коли користувач писав востаннє\n"
         "• `/report [днів]` — звіт про використання бота\n\n"
 
+        "🙈 *Приватний режим:*\n"
+        "• `/private on|off` — не показувати ваш нікнейм/ім'я у відповідях бота "
+        "(підписи до відео й фото, виправлені посилання, GPT, /analyze, рекап, статистика) — у всіх чатах\n"
+        "• `/private all` · `/private all off` — те саме для всіх у чаті (адміни)\n"
+        "• `/private` — поточний стан\n\n"
+
         "🐱 *Інше:*\n"
         "• `/cat` — випадкове фото кота\n"
         "• `/ping` — перевірити, чи бот онлайн\n\n"
@@ -89,6 +97,7 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         "🔧 *Для адмінів:*\n"
         "• `/config` — налаштування бота для цього чату\n"
         "• `/recap on [HH:MM]` · `off` · `time HH:MM` — щоденний рекап чату (типово 09:30)\n"
+        "• `/private all` · `/private all off` — приховати нікнейми всіх учасників чату\n"
         "• `/speech on|off` — розпізнавання голосових\n"
         "• `/random on|off` — випадкові відповіді\n"
         "• `/reaction on|off` — емодзі-реакції\n"

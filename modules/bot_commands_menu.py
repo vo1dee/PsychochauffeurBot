@@ -30,6 +30,7 @@ PUBLIC_COMMANDS: List[Tuple[str, str]] = [
     ("count", "How often a word was used: /count <word>"),
     ("missing", "When a user was last seen: /missing @user"),
     ("report", "Bot usage report: /report [days]"),
+    ("private", "Hide your nickname in bot replies: /private on|off|all"),
     ("ping", "Check if the bot is online"),
     ("help", "All commands and how to use them"),
 ]

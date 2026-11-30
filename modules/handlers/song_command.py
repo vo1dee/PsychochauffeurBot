@@ -24,6 +24,7 @@ from telegram.constants import ChatAction
 from telegram.error import BadRequest
 from telegram.ext import ContextTypes
 
+from modules import privacy
 from modules.chat_action import chat_action as _chat_action
 from modules.utils import extract_urls
 from modules.const import MusicPlatforms
@@ -66,10 +67,12 @@ def _escape_md(text: str) -> str:
     return text
 
 
-def build_shorts_caption(title: Optional[str], username: str, watch_url: str) -> str:
+def build_shorts_caption(title: Optional[str], username: Optional[str], watch_url: str) -> str:
+    """MarkdownV2 caption for a Shorts video; no "Від" line when username is None (private mode)."""
+    from_line = f"👤 Від: @{_escape_md(username)}\n\n" if username else ""
     return (
         f"🎬 {_escape_md(title or 'Shorts')}\n\n"
-        f"👤 Від: @{_escape_md(username)}\n\n"
+        f"{from_line}"
         f"🔗 [Посилання]({_escape_md(watch_url)})"
     )
 
@@ -174,16 +177,15 @@ async def _send_audio_reply(
         f"{tg_performer} - {tg_title}" if tg_performer else tg_title
     )  # for caption text
     escaped_title = _escape_md(display_title or "Audio")
-    username = "Unknown"
-    if update.effective_user:
-        username = (
-            update.effective_user.username
-            or update.effective_user.first_name
-            or "Unknown"
-        )
-    escaped_username = _escape_md(username)
+    username = privacy.user_name(
+        update.effective_user,
+        update.effective_chat.id if update.effective_chat else None,
+        prefer="username",
+    )
 
-    caption = f"🎵 {escaped_title}\n\n👤 Від: @{escaped_username}"
+    caption = f"🎵 {escaped_title}"
+    if username:
+        caption += f"\n\n👤 Від: @{_escape_md(username)}"
     if platform_url:
         source_label = platform_label_from_url(platform_url)
         caption += f"\n\n🔗 [{_escape_md(source_label)}]({_escape_md(platform_url)})"
@@ -343,12 +345,14 @@ async def _send_audio_from_callback(
     display_title = f"{tg_performer} - {tg_title}" if tg_performer else tg_title
     escaped_title = _escape_md(display_title or "Audio")
 
-    username = "Unknown"
-    if query.from_user:
-        username = query.from_user.username or query.from_user.first_name or "Unknown"
-    escaped_username = _escape_md(username)
+    query_chat = query.message.chat if query.message else None
+    username = privacy.user_name(
+        query.from_user, query_chat.id if query_chat else None, prefer="username"
+    )
 
-    caption = f"🎵 {escaped_title}\n\n👤 Від: @{escaped_username}"
+    caption = f"🎵 {escaped_title}"
+    if username:
+        caption += f"\n\n👤 Від: @{_escape_md(username)}"
     if youtube_url:
         caption += f"\n\n🔗 [YouTube]({_escape_md(youtube_url)})"
 
@@ -791,13 +795,11 @@ async def short_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         await update.message.reply_text("Video download service is not available.")
         return
 
-    username = "Unknown"
-    if update.effective_user:
-        username = (
-            update.effective_user.username
-            or update.effective_user.first_name
-            or "Unknown"
-        )
+    username = privacy.user_name(
+        update.effective_user,
+        update.effective_chat.id if update.effective_chat else None,
+        prefer="username",
+    )
     cached = video_downloader.video_cache.get(watch_url)
     if cached and cached.get("media_kind") == "video":
         try:

@@ -15,6 +15,7 @@ from telegram.constants import ChatAction
 from telegram.ext import ContextTypes, Application
 
 # Service registry will be accessed through context
+from modules import privacy
 from modules.logger import general_logger, error_logger
 from modules.const import Stickers
 from modules.user_management import restrict_user
@@ -214,6 +215,8 @@ async def _handle_translation_command(update: Update, user_id: int) -> None:
     if not update.message or not update.message.from_user:
         return
     username = update.message.from_user.username or "User"
+    if privacy.is_private(update.message.from_user.id, update.effective_chat.id if update.effective_chat else None):
+        username = None
     previous_message = get_previous_message(user_id)
 
     if not previous_message:
@@ -226,7 +229,7 @@ async def _handle_translation_command(update: Update, user_id: int) -> None:
     from modules.keyboard_translator import auto_translate_text
 
     converted_text = auto_translate_text(previous_message)
-    response_text = f"@{username} хотів сказати: {converted_text}"
+    response_text = f"{'@' + username if username else privacy.ANON_LABEL} хотів сказати: {converted_text}"
     if update.message:
         await update.message.reply_text(response_text)
 
@@ -335,6 +338,8 @@ async def process_urls(
     if not update.message or not update.message.from_user:
         return
     username = update.message.from_user.username or f"ID:{update.message.from_user.id}"
+    if privacy.is_private(update.message.from_user.id, update.effective_chat.id if update.effective_chat else None):
+        username = None  # private mode (/private): no name in the reply
 
     if urls:
         await construct_and_send_message(
@@ -344,7 +349,7 @@ async def process_urls(
 
 async def construct_and_send_message(
     chat_id: int,
-    username: str,
+    username: Optional[str],
     cleaned_message_text: str,
     modified_links: List[str],
     update: Update,
@@ -376,7 +381,7 @@ async def construct_and_send_message(
             ".",
             "!",
         ]
-        escaped_username = username
+        escaped_username = username or ""
         for char in special_chars:
             escaped_username = escaped_username.replace(char, f"\\{char}")
 
@@ -391,7 +396,7 @@ async def construct_and_send_message(
                 escaped_url = escaped_url.replace(char, f"\\{char}")
             escaped_links.append(escaped_url)
 
-        message = f"@{escaped_username} хотів відправити:\n{escaped_text}"
+        message = f"{'@' + escaped_username if username else privacy.ANON_LABEL} хотів відправити:\n{escaped_text}"
         keyboard = create_link_keyboard(escaped_links, context)
 
         # Check if the original message was a reply to another message

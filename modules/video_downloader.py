@@ -47,6 +47,7 @@ from modules.telegram_files import (
     upload_timeouts,
 )
 from modules.utils import extract_urls
+from modules import privacy
 from modules.logger import (
     TelegramErrorHandler,
     general_logger,
@@ -3161,19 +3162,20 @@ class VideoDownloader:
                     return "Shazam"
                 return "Original"
 
-            username = "Unknown"
-            if update.effective_user:
-                username = (
-                    update.effective_user.username
-                    or update.effective_user.first_name
-                    or "Unknown"
-                )
+            # None when the sender has private mode on (/private): no "Від" line then
+            username = privacy.user_name(
+                update.effective_user,
+                update.effective_chat.id if update.effective_chat else None,
+                prefer="username",
+            )
 
             tg_title, tg_performer = self._normalize_telegram_audio_metadata(
                 title, performer
             )
             caption_title = f"{tg_performer} - {tg_title}" if tg_performer else tg_title
-            caption = f"🎵 {esc(caption_title)}\n\n👤 Від: @{esc(username)}"
+            caption = f"🎵 {esc(caption_title)}"
+            if username:
+                caption += f"\n\n👤 Від: @{esc(username)}"
 
             if platform_url:
                 source_label = platform_label_from_url(platform_url)
@@ -3945,18 +3947,17 @@ class VideoDownloader:
         def utf16_len(value: str) -> int:
             return len(value.encode("utf-16-le")) // 2
 
-        username = "Unknown"
-        if update.effective_user:
-            username = (
-                update.effective_user.username
-                or update.effective_user.first_name
-                or "Unknown"
-            )
-        caption = f"👤 Від: @{username}"
+        # None when the sender has private mode on (/private): no "Від" line then
+        username = privacy.user_name(
+            update.effective_user,
+            update.effective_chat.id if update.effective_chat else None,
+            prefer="username",
+        )
+        caption = f"👤 Від: @{username}" if username else ""
         entities = []
         offset = utf16_len(caption)
         if source_url:
-            prefix, label = "\n\n🔗 ", "Посилання"
+            prefix, label = ("\n\n🔗 " if caption else "🔗 "), "Посилання"
             offset += utf16_len(prefix)
             entities.append(
                 MessageEntity(
@@ -3969,7 +3970,7 @@ class VideoDownloader:
             caption += prefix + label
             offset += utf16_len(label)
         if title:
-            prefix = "\n\n"
+            prefix = "\n\n" if caption else ""
             available_units = 1024 - utf16_len(caption) - utf16_len(prefix)
             if utf16_len(title) <= available_units:
                 truncated = title

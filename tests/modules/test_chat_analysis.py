@@ -72,7 +72,7 @@ class TestGetMessagesForChatToday:
             # Verify SQL query was called with correct parameters
             mock_conn.fetch.assert_called_once()
             call_args = mock_conn.fetch.call_args
-            assert call_args[0][0].strip().startswith('SELECT m.timestamp, u.username, m.text')
+            assert call_args[0][0].strip().startswith('SELECT m.timestamp, m.user_id, u.username, m.text')
             assert call_args[0][1] == chat_id
     
     @pytest.mark.asyncio
@@ -587,6 +587,7 @@ class TestGetLastMessageForUserInChat:
             
             assert result == {
                 'timestamp': datetime(2024, 1, 31, 15, 30, 0, tzinfo=KYIV_TZ),
+                'user_id': None,
                 'username': 'test_user',
                 'text': 'Last message from user'
             }
@@ -625,6 +626,7 @@ class TestGetLastMessageForUserInChat:
             
             assert result == {
                 'timestamp': datetime(2024, 1, 31, 15, 30, 0, tzinfo=KYIV_TZ),
+                'user_id': None,
                 'username': 'test_user',
                 'text': 'Last message from user'
             }
@@ -663,6 +665,7 @@ class TestGetLastMessageForUserInChat:
             
             assert result == {
                 'timestamp': datetime(2024, 1, 31, 15, 30, 0, tzinfo=KYIV_TZ),
+                'user_id': None,
                 'username': 'test_user',
                 'text': 'Last message from user'
             }
@@ -760,6 +763,7 @@ class TestGetLastMessageForUserInChat:
             
             assert result == {
                 'timestamp': datetime(2024, 1, 31, 15, 30, 0, tzinfo=KYIV_TZ),
+                'user_id': None,
                 'username': 'Unknown',
                 'text': 'Last message from unknown user'
             }

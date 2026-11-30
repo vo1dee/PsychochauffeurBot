@@ -13,6 +13,7 @@ import pytz
 from telegram import Update
 from telegram.ext import ContextTypes
 
+from modules import privacy
 from modules.const import KYIV_TZ
 from modules.database import Database
 from modules.report_command import _pct_change, _peak_time_range, _peak_start_hour
@@ -290,6 +291,10 @@ async def fetch_stats_data(chat_id: int, days: Optional[int] = None) -> Dict[str
             GROUP BY m.user_id, u.username, u.first_name
             ORDER BY cnt DESC LIMIT 5
         """, chat_id, period_start_utc, now_utc)
+        # Private mode (/private): leaderboard shows these users as ANON_LABEL
+        top_users = [
+            {**dict(u), "private": privacy.is_private(u["user_id"], chat_id)} for u in top_users
+        ]
 
     return {
         "now": now,
@@ -589,7 +594,10 @@ def format_stats(data: Dict[str, Any]) -> str:
         lines.append("")
         lines.append("🏆 <b>Leaderboard:</b>")
         for i, user in enumerate(data["top_users"], 1):
-            name = f"@{user['username']}" if user["username"] else _html(user["first_name"])
+            if user.get("private"):
+                name = privacy.ANON_LABEL
+            else:
+                name = f"@{user['username']}" if user["username"] else _html(user["first_name"])
             lines.append(f" {i}. {name} — {user['cnt']:,}")
         lines.append("")
 
@@ -697,8 +705,11 @@ async def mystats_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             ) if update.message else None
             return
 
+        title_name = (
+            "вас" if privacy.is_private(user_id, chat_id) else username
+        )
         message_parts = [
-            f"📊 Статистика повідомлень для {username}",
+            f"📊 Статистика повідомлень для {title_name}",
             "",
             f"💬 Загальна кількість повідомлень: {stats['total_messages']}",
             f"📅 Повідомлень за останній тиждень: {stats['messages_last_week']}",

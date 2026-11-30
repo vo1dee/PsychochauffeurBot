@@ -4,6 +4,15 @@ import pytz
 import logging
 from modules.database import Database
 from modules.const import KYIV_TZ
+from modules import privacy
+
+
+def _sender(chat_id: int, row: Any) -> str:
+    """Sender name for analysis output; privacy.ANON_LABEL for users in private mode (/private)."""
+    if privacy.is_private(row.get('user_id'), chat_id):
+        return privacy.ANON_LABEL
+    return row['username'] or 'Unknown'
+
 
 async def get_messages_for_chat_today(chat_id: int) -> List[Tuple[datetime, str, str]]:
     """
@@ -27,7 +36,7 @@ async def get_messages_for_chat_today(chat_id: int) -> List[Tuple[datetime, str,
     pool = await Database.get_pool()
     async with pool.acquire() as conn:
         rows = await conn.fetch("""
-            SELECT m.timestamp, u.username, m.text
+            SELECT m.timestamp, m.user_id, u.username, m.text
             FROM messages m
             LEFT JOIN users u ON m.user_id = u.user_id
             WHERE m.chat_id = $1
@@ -40,7 +49,7 @@ async def get_messages_for_chat_today(chat_id: int) -> List[Tuple[datetime, str,
         return [
             (
                 row['timestamp'].replace(tzinfo=pytz.UTC).astimezone(KYIV_TZ),
-                row['username'] or 'Unknown',
+                _sender(chat_id, row),
                 row['text']
             )
             for row in rows
@@ -60,7 +69,7 @@ async def get_last_n_messages_in_chat(chat_id: int, count: int) -> List[Tuple[da
     pool = await Database.get_pool()
     async with pool.acquire() as conn:
         rows = await conn.fetch("""
-            SELECT m.timestamp, u.username, m.text
+            SELECT m.timestamp, m.user_id, u.username, m.text
             FROM messages m
             LEFT JOIN users u ON m.user_id = u.user_id
             WHERE m.chat_id = $1
@@ -69,7 +78,7 @@ async def get_last_n_messages_in_chat(chat_id: int, count: int) -> List[Tuple[da
         """, chat_id, count)
         
         # Return in chronological order
-        return [(row['timestamp'], row['username'] or 'Unknown', row['text']) for row in reversed(rows)]
+        return [(row['timestamp'], _sender(chat_id, row), row['text']) for row in reversed(rows)]
 
 async def get_messages_for_chat_last_n_days(chat_id: int, days: int) -> List[Tuple[datetime, str, str]]:
     """
@@ -120,7 +129,7 @@ async def get_messages_for_chat_last_n_days(chat_id: int, days: int) -> List[Tup
         
         # Query with timezone-aware datetimes - PostgreSQL will handle conversion
         rows = await conn.fetch("""
-            SELECT m.timestamp, u.username, m.text
+            SELECT m.timestamp, m.user_id, u.username, m.text
             FROM messages m
             LEFT JOIN users u ON m.user_id = u.user_id
             WHERE m.chat_id = $1
@@ -143,7 +152,7 @@ async def get_messages_for_chat_last_n_days(chat_id: int, days: int) -> List[Tup
             local_timestamp = timestamp.astimezone(KYIV_TZ)
             result.append((
                 local_timestamp,
-                row['username'] or 'Unknown',
+                _sender(chat_id, row),
                 row['text'] or ''
             ))
         
@@ -182,7 +191,7 @@ async def get_messages_for_chat_date_period(
     pool = await Database.get_pool()
     async with pool.acquire() as conn:
         rows = await conn.fetch("""
-            SELECT m.timestamp, u.username, m.text
+            SELECT m.timestamp, m.user_id, u.username, m.text
             FROM messages m
             LEFT JOIN users u ON m.user_id = u.user_id
             WHERE m.chat_id = $1
@@ -195,7 +204,7 @@ async def get_messages_for_chat_date_period(
         return [
             (
                 row['timestamp'].replace(tzinfo=pytz.UTC).astimezone(KYIV_TZ),
-                row['username'] or 'Unknown',
+                _sender(chat_id, row),
                 row['text']
             )
             for row in rows
@@ -327,7 +336,7 @@ async def get_messages_for_chat_single_date(chat_id: int, target_date: Union[dat
             
             # Log the exact query being executed
             query = """
-                SELECT m.timestamp, u.username, m.text
+                SELECT m.timestamp, m.user_id, u.username, m.text
                 FROM messages m
                 LEFT JOIN users u ON m.user_id = u.user_id
                 WHERE m.chat_id = $1
@@ -342,7 +351,7 @@ async def get_messages_for_chat_single_date(chat_id: int, target_date: Union[dat
             try:
                 explain = await conn.fetch("""
                     EXPLAIN ANALYZE
-                    SELECT m.timestamp, u.username, m.text
+                    SELECT m.timestamp, m.user_id, u.username, m.text
                     FROM messages m
                     LEFT JOIN users u ON m.user_id = u.user_id
                     WHERE m.chat_id = $1
@@ -407,7 +416,7 @@ async def get_messages_for_chat_single_date(chat_id: int, target_date: Union[dat
                     
                     messages.append((
                         local_time,
-                        row['username'] or 'Unknown',
+                        _sender(chat_id, row),
                         row['text'] or ''  # Ensure text is never None
                     ))
                     processed_count += 1
@@ -462,7 +471,7 @@ async def get_messages_for_recap(
     pool = await Database.get_pool()
     async with pool.acquire() as conn:
         rows = await conn.fetch("""
-            SELECT m.timestamp, m.message_id, u.username, u.first_name, m.text
+            SELECT m.timestamp, m.message_id, m.user_id, u.username, u.first_name, m.text
             FROM messages m
             LEFT JOIN users u ON m.user_id = u.user_id
             WHERE m.chat_id = $1
@@ -476,16 +485,25 @@ async def get_messages_for_recap(
             ORDER BY m.timestamp ASC
         """, chat_id, start_naive, end_naive)
 
-        return [
-            (
+        # Private mode (/private): hide the sender's name, and @mentions of private
+        # senders inside any message, so the recap cannot name them.
+        private_usernames = {
+            row['username'] for row in rows
+            if row['username'] and privacy.is_private(row.get('user_id'), chat_id)
+        }
+        result = []
+        for row in rows:
+            username, first_name = row['username'], row['first_name']
+            if privacy.is_private(row.get('user_id'), chat_id):
+                username, first_name = None, privacy.ANON_LABEL
+            result.append((
                 row['timestamp'].replace(tzinfo=pytz.UTC).astimezone(local_tz),
                 row['message_id'],
-                row['username'],
-                row['first_name'],
-                row['text']
-            )
-            for row in rows
-        ]
+                username,
+                first_name,
+                privacy.scrub_mentions(row['text'], private_usernames),
+            ))
+        return result
 
 async def get_user_chat_stats(chat_id: int, user_id: int) -> Dict[str, Any]:
     """
@@ -658,7 +676,7 @@ async def get_last_message_for_user_in_chat(chat_id: int, user_id: Optional[int]
         except Exception:
             pass
         row = await conn.fetchrow("""
-            SELECT m.timestamp, u.username, m.text
+            SELECT m.timestamp, m.user_id, u.username, m.text
             FROM messages m
             LEFT JOIN users u ON m.user_id = u.user_id
             WHERE m.chat_id = $1 AND m.user_id = ANY($2::bigint[])
@@ -668,7 +686,8 @@ async def get_last_message_for_user_in_chat(chat_id: int, user_id: Optional[int]
         if row:
             return {
                 'timestamp': row['timestamp'],
-                'username': row['username'] or 'Unknown',
+                'user_id': row.get('user_id'),
+                'username': _sender(chat_id, row),
                 'text': row['text']
             }
         return None 

@@ -56,6 +56,18 @@ CREATE TABLE messages (
 );
 ```
 
+#### `privacy_settings`
+Private mode (`/private`), see [PRIVATE_MODE.md](PRIVATE_MODE.md).
+```sql
+CREATE TABLE privacy_settings (
+    scope VARCHAR(10) NOT NULL CHECK (scope IN ('user', 'chat')), -- 'user': one user, all chats; 'chat': everybody in a chat
+    target_id BIGINT NOT NULL,                                   -- user_id or chat_id
+    enabled BOOLEAN NOT NULL DEFAULT FALSE,
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+    PRIMARY KEY (scope, target_id)
+);
+```
+
 ## Database Cheat Sheet
 
 ### Basic Queries

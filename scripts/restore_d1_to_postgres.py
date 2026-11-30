@@ -149,6 +149,12 @@ TABLES: dict[str, dict[str, Callable[[Any], Any]]] = {
         "last_pinned_message_id": identity,
         "updated_at": to_timestamp,
     },
+    "privacy_settings": {
+        "scope": identity,
+        "target_id": identity,
+        "enabled": to_bool,
+        "updated_at": to_timestamp,
+    },
 }
 SEQUENCES = {"messages": "internal_message_id", "bot_events": "id"}
 
