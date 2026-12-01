@@ -110,6 +110,32 @@ async def _fetch_url_text(url: str) -> Optional[str]:
             return await _fetch_reddit_text(resolved)
         # Fell through (e.g. profile/subreddit page) — try generic fetch below
 
+    html_content = await _fetch_html(url)
+    if html_content is None:
+        return None
+    return _html_to_text(html_content)
+
+
+async def _fetch_html_impersonated(url: str) -> Optional[str]:
+    """Fetch with a real-browser TLS fingerprint (gets past Cloudflare bot checks)."""
+    try:
+        from curl_cffi.requests import AsyncSession
+    except ImportError:
+        return None
+    try:
+        async with AsyncSession(impersonate="chrome", timeout=15) as session:
+            response = await session.get(url, allow_redirects=True)
+        if response.status_code >= 400:
+            error_logger.warning(f"HTTP {response.status_code} fetching {url} (impersonated)")
+            return None
+        return response.text
+    except Exception as e:
+        error_logger.error(f"Failed to fetch URL {url} (impersonated): {e}")
+        return None
+
+
+async def _fetch_html(url: str) -> Optional[str]:
+    """Fetch raw HTML; falls back to browser impersonation when plain httpx is blocked."""
     try:
         async with httpx.AsyncClient(
             timeout=httpx.Timeout(15.0),
@@ -118,8 +144,17 @@ async def _fetch_url_text(url: str) -> Optional[str]:
         ) as http_client:
             response = await http_client.get(url)
             response.raise_for_status()
-            html_content = response.text
+            return response.text
+    except httpx.HTTPStatusError as e:
+        error_logger.warning(f"HTTP {e.response.status_code} fetching {url}; retrying impersonated")
+    except Exception as e:
+        error_logger.warning(f"Failed to fetch URL {url}: {e}; retrying impersonated")
+    return await _fetch_html_impersonated(url)
 
+
+def _html_to_text(html_content: str) -> Optional[str]:
+    """Strip HTML down to plain text, or None if too little is left."""
+    try:
         # Remove script/style blocks before stripping tags
         html_content = re.sub(
             r'<(script|style)[^>]*>.*?</(script|style)>',
@@ -135,11 +170,8 @@ async def _fetch_url_text(url: str) -> Optional[str]:
             text = text[:MAX_CONTENT_LENGTH]
 
         return text if len(text) > 50 else None
-    except httpx.HTTPStatusError as e:
-        error_logger.warning(f"HTTP {e.response.status_code} fetching {url}")
-        return None
     except Exception as e:
-        error_logger.error(f"Failed to fetch URL {url}: {e}")
+        error_logger.error(f"Failed to parse HTML in tldr: {e}")
         return None
 
 
@@ -238,7 +270,7 @@ async def tldr_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         url = url_match.group(0).rstrip(".,;)")
         content = await _fetch_url_text(url)
         if content is None:
-            url_error = f"Не вдалося завантажити сторінку ({url[:60]})."
+            url_error = f"Не вдалося завантажити сторінку ({urlparse(url).netloc or url[:60]})."
 
     # Fallback text is the message minus any bare URL (no point asking GPT to summarize a URL string)
     non_url_text = URL_PATTERN.sub('', replied_text).strip()
