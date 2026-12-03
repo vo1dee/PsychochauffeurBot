@@ -112,6 +112,23 @@ def test_reply_to_bot_gpt_answer_triggers_conversation(history):
     assert needs_gpt_response(update, make_context(), "and its population?") == (True, "mention")
 
 
+def test_reply_to_bot_speech_transcript_triggers_conversation(history):
+    transcript = "🗣️ Recognized speech:\nI'm looking through you. When did you go?"
+    update = make_update("what song is this?", 5, reply_to=make_reply(3, transcript, from_id=BOT_ID))
+
+    assert needs_gpt_response(update, make_context(), "what song is this?") == (True, "mention")
+
+
+@pytest.mark.asyncio
+async def test_reply_to_speech_transcript_puts_transcript_in_context(history):
+    transcript = "🗣️ Recognized speech:\nI'm looking through you."
+    update = make_update("what song is this?", 5, reply_to=make_reply(3, transcript, from_id=BOT_ID))
+
+    messages = await get_context_messages(update, make_context(), "mention")
+
+    assert any("looking through you" in m["content"] for m in messages)
+
+
 def test_reply_to_non_gpt_bot_message_is_ignored(history):
     add(history, 3, "Modified link", is_user=False)
     update = make_update("thanks", 5, reply_to=make_reply(3, "Modified link", from_id=BOT_ID))

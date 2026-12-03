@@ -67,14 +67,23 @@ def needs_gpt_response(update: Update, context: CallbackContext[Any, Any, Any, A
 
     return False, ''
 
+SPEECH_TRANSCRIPT_PREFIX = "🗣️ Recognized speech:"
+
+
 def is_reply_to_bot_gpt_message(update: Update, context: CallbackContext[Any, Any, Any, Any]) -> bool:
-    """Return whether the message replies to a GPT answer previously sent by the bot."""
+    """Return whether the message replies to a bot message that continues a conversation.
+
+    That is a GPT answer previously sent by the bot, or a voice-message transcript
+    (people reply to those to ask about what was said).
+    """
     message = update.message
     reply = message.reply_to_message if message else None
     if not reply or not reply.from_user or not update.effective_chat:
         return False
     if reply.from_user.id != context.bot.id:
         return False
+    if (reply.text or "").startswith(SPEECH_TRANSCRIPT_PREFIX):
+        return True
     from modules.utils import chat_history_manager
     stored = chat_history_manager.find_message(update.effective_chat.id, reply.message_id)
     return bool(stored and stored.get("is_gpt"))
