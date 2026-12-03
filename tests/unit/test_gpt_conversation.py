@@ -105,6 +105,31 @@ async def test_mention_uses_telegram_reply_when_not_in_history(history):
     assert messages == [{"role": "assistant", "content": "Because."}]
 
 
+@pytest.mark.asyncio
+async def test_mention_notes_partial_quote_of_replied_message(history):
+    answer = "Here is Think for Yourself: a gloomy track with fuzz bass."
+    add(history, 3, answer, is_user=False, is_gpt=True)
+    update = make_update("😭", 5, reply_to=make_reply(3, answer, from_id=BOT_ID))
+    update.message.quote.text = "fuzz bass"
+
+    messages = await get_context_messages(update, make_context(), "mention")
+
+    assert messages[-2] == {"role": "assistant", "content": answer}
+    assert messages[-1]["role"] == "system"
+    assert "«fuzz bass»" in messages[-1]["content"]
+
+
+@pytest.mark.asyncio
+async def test_ask_notes_partial_quote_of_replied_message(history):
+    update = make_update("/ask what is this", 2, reply_to=make_reply(1, "bonjour mon ami", from_id=5))
+    update.message.quote.text = "mon ami"
+
+    messages = await get_context_messages(update, make_context(), "command")
+
+    assert len(messages) == 2
+    assert "«mon ami»" in messages[1]["content"]
+
+
 def test_reply_to_bot_gpt_answer_triggers_conversation(history):
     add(history, 3, "Paris.", is_user=False, is_gpt=True)
     update = make_update("and its population?", 5, reply_to=make_reply(3, "Paris.", from_id=BOT_ID))
