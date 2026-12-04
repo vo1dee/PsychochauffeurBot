@@ -579,7 +579,50 @@ class TestVideoDownloaderErrorRecovery:
             
             assert result == (None, None)
             assert mock_session.post.call_count == 1  # No retries for 403
-    
+
+    @async_test(timeout=15.0)
+    async def test_service_download_format_unavailable_falls_back(self):
+        """A 'format not available' answer is retried with a looser format."""
+        self.downloader.service_url = "http://localhost:8000"
+        self.downloader.api_key = "test_api_key"
+
+        test_url = "https://youtube.com/shorts/pOXYj9YZNoc"
+
+        mock_fail_response = AsyncMock()
+        mock_fail_response.status = 200
+        mock_fail_response.json = AsyncMock(return_value={
+            "success": False,
+            "error": "[youtube] pOXYj9YZNoc: Requested format is not available. "
+                     "Use --list-formats for a list of available formats",
+        })
+        mock_success_response = AsyncMock()
+        mock_success_response.status = 200
+        mock_success_response.json = AsyncMock(return_value={
+            "success": True,
+            "file_path": "/tmp/short.mp4",
+            "title": "Short",
+        })
+        mock_file_response = AsyncMock()
+        mock_file_response.status = 200
+        mock_file_response.content.iter_chunked = Mock(return_value=AsyncIteratorMock([b"data"]))
+
+        mock_session = AsyncMock()
+        mock_session.post = Mock(side_effect=[
+            AsyncContextManagerMock(mock_fail_response),
+            AsyncContextManagerMock(mock_success_response),
+        ])
+        mock_session.get = Mock(return_value=AsyncContextManagerMock(mock_file_response))
+
+        with patch('aiohttp.ClientSession') as mock_session_class:
+            mock_session_class.return_value = AsyncContextManagerMock(mock_session)
+            with patch('builtins.open', create=True):
+                result = await self.downloader._download_from_service(test_url)
+
+        assert result[1] == "Short"
+        assert mock_session.post.call_count == 2
+        retry_format = mock_session.post.call_args_list[1].kwargs["json"]["format"]
+        assert retry_format == "bestvideo+bestaudio/best"
+
     @async_test(timeout=15.0)
     async def test_service_download_network_error_recovery(self):
         """Test recovery from network errors during service download."""

@@ -68,6 +68,9 @@ _SERVICE_AUDIO_CHECK_TTL = 300.0
 # Service audio requests are retried once when YouTube returns no formats.
 _SERVICE_AUDIO_ATTEMPTS = 2
 _FORMAT_UNAVAILABLE = "Requested format is not available"
+# Used when the service rejects the preferred (mp4-only) video format, e.g. a
+# Shorts video whose session exposes only webm or muxed formats.
+_SERVICE_FALLBACK_VIDEO_FORMAT = "bestvideo+bestaudio/best"
 # /health normally answers in ~3s; a slower answer means a busy service, not a dead one.
 _SERVICE_HEALTH_TIMEOUT = 10
 # Total time the download service gets before falling back to direct yt-dlp
@@ -518,6 +521,19 @@ class VideoDownloader:
                                     error_logger.error(
                                         f"   Service reported failure: {error_message}"
                                     )
+
+                                    # YouTube may expose no mp4 formats (or only muxed
+                                    # ones) for a session: retry with any format.
+                                    if (
+                                        _FORMAT_UNAVAILABLE in error_message
+                                        and format != _SERVICE_FALLBACK_VIDEO_FORMAT
+                                        and attempt < max_attempts - 1
+                                    ):
+                                        error_logger.info(
+                                            f"   Format unavailable, retrying with: {_SERVICE_FALLBACK_VIDEO_FORMAT}"
+                                        )
+                                        format = _SERVICE_FALLBACK_VIDEO_FORMAT
+                                        continue
 
                                     # For Instagram, continue retrying on certain errors
                                     if is_instagram and any(
