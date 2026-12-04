@@ -634,6 +634,25 @@ def _ask_chat_tool_handler(lines: List[str]) -> Callable[[Dict[str, Any]], Await
     return load_older
 
 
+def _quoted_text(update: Update) -> Optional[str]:
+    """Return the text the current message quotes from the replied-to message (Telegram partial quote), if any."""
+    message = update.message
+    quote = getattr(message, "quote", None) if message else None
+    text = getattr(quote, "text", None) if quote else None
+    return text.strip() if isinstance(text, str) and text.strip() else None
+
+
+def _quote_context_message(quote: str) -> Dict[str, str]:
+    return {
+        "role": "system",
+        "content": (
+            "The user's next message quotes only this part of the message it replies to:\n"
+            f"«{quote}»\n"
+            "It reacts to that quoted part specifically, not to the replied-to message as a whole."
+        ),
+    }
+
+
 def _build_reply_thread(update: Update, chat_history: List[Dict[str, Any]], bot_id: Optional[int]) -> List[Dict[str, Any]]:
     """
     Follow the reply chain of the current message back through the chat history.
@@ -724,6 +743,9 @@ async def get_context_messages(
                     "role": "user",
                     "content": f"The question refers to this message:\n{reply_text}"
                 })
+                quote = _quoted_text(update)
+                if quote:
+                    messages.append(_quote_context_message(quote))
             return messages
 
         # Get chat configuration
@@ -791,6 +813,9 @@ async def get_context_messages(
         messages.extend(
             _format_history_entry(entry, bot_username, thread_chat_id) for entry in thread if entry.get("text")
         )
+        quote = _quoted_text(update)
+        if quote and thread:
+            messages.append(_quote_context_message(quote))
 
     except Exception as e:
         from modules.logger import error_logger
