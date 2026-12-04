@@ -53,7 +53,9 @@ class D1ApiClient:
             response = await self._client.post(path, json=payload)
             data = response.json()
         except (httpx.HTTPError, ValueError) as error:
-            raise D1ApiError(f"D1 API request failed: {error}") from error
+            raise D1ApiError(
+                f"D1 API request failed ({path}): {_describe_error(error)}"
+            ) from error
         if response.is_error:
             detail = (
                 data.get("error", response.text)
@@ -229,6 +231,13 @@ async def close_d1_api_client() -> None:
     if _client is not None:
         await _client.close()
         _client = None
+
+
+def _describe_error(error: BaseException) -> str:
+    """Name the exception type, since httpx timeouts have an empty message."""
+    detail = str(error).strip()
+    name = type(error).__name__
+    return f"{name}: {detail}" if detail else name
 
 
 def serialize_datetime(value: datetime) -> str:
