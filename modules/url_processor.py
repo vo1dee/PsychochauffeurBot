@@ -3,7 +3,7 @@ URL processing module for handling URL-related operations.
 """
 
 import re
-from typing import List, Optional
+from typing import Any, List, Optional
 from urllib.parse import urlparse, urlunparse
 import pyshorteners
 from collections import deque
@@ -11,7 +11,7 @@ import os
 from datetime import datetime
 
 from modules.logger import general_logger, error_logger
-from modules.const import LinkModification
+from modules.const import LinkModification, Stickers
 from modules.error_handler import handle_errors, ErrorHandler, ErrorCategory, ErrorSeverity
 
 # URL shortener cache and rate limiter
@@ -160,6 +160,35 @@ def extract_urls(text: str) -> List[str]:
     urls = re.findall(url_pattern, text)
     general_logger.info(f"Extracted URLs from text: {urls}")
     return urls
+
+ALIEXPRESS_URL_PREFIXES = (
+    'https://aliexpress.com/',
+    'https://www.aliexpress.com/',
+    'https://m.aliexpress.com/',
+    'https://a.aliexpress.com/',
+)
+
+
+def contains_aliexpress_url(text: Optional[str]) -> bool:
+    """Return True if the text contains at least one AliExpress link."""
+    if not text:
+        return False
+    return any(url.lower().startswith(ALIEXPRESS_URL_PREFIXES) for url in extract_urls(text))
+
+
+async def send_aliexpress_sticker_if_needed(message: Any, text: Optional[str]) -> bool:
+    """Reply to the message with the AliExpress sticker if the text has an AliExpress link.
+
+    Returns True if the sticker was sent.
+    """
+    if message is None or not contains_aliexpress_url(text):
+        return False
+    try:
+        await message.reply_sticker(sticker=Stickers.ALIEXPRESS)
+        return True
+    except Exception as e:
+        error_logger.error(f"Failed to send AliExpress sticker: {e}")
+        return False
 
 def is_modified_domain(url: str) -> bool:
     """

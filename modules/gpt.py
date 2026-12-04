@@ -31,6 +31,7 @@ from modules.const import (
     Config
 )
 from modules.diagnostics import run_api_diagnostics
+from modules.url_processor import send_aliexpress_sticker_if_needed
 from modules.logger import general_logger, error_logger, get_daily_log_path, chat_logger
 from modules.error_handler import ErrorHandler, ErrorCategory, ErrorSeverity
 from config_v2.compat import get_shared_config_manager
@@ -1108,6 +1109,8 @@ async def gpt_response(
             sent_message = None
             if update.message:
                 sent_message = await _reply_markdown_or_plain(update.message, response_text)
+                # Same dog sticker as for user messages when the assistant posts an AliExpress link
+                await send_aliexpress_sticker_if_needed(sent_message or update.message, response_text)
 
             # Store bot response in chat history for context; is_gpt lets replies to it continue the conversation
             from modules.utils import chat_history_manager
