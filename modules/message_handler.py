@@ -8,7 +8,7 @@ from .message_processor import (
     needs_gpt_response, update_message_history,
     process_message_content, should_restrict_user
 )
-from .url_processor import extract_urls, shorten_url
+from .url_processor import extract_urls, shorten_url, send_aliexpress_sticker_if_needed
 from .user_management import restrict_user
 from .gpt import gpt_response
 from .const import Stickers
@@ -46,13 +46,7 @@ async def handle_message_logging(update: Update, context: ContextTypes.DEFAULT_T
             )
             
             # --- AliExpress sticker logic ---
-            if update.message.text:
-                urls = extract_urls(update.message.text)
-                if any(url.lower().startswith(('https://aliexpress.com/', 'https://www.aliexpress.com/', 'https://m.aliexpress.com/', 'https://a.aliexpress.com/')) for url in urls):
-                    try:
-                        await update.message.reply_sticker(sticker=Stickers.ALIEXPRESS)
-                    except Exception as e:
-                        error_logger.error(f"Failed to send AliExpress sticker: {e}")
+            await send_aliexpress_sticker_if_needed(update.message, update.message.text)
             # --- End AliExpress sticker logic ---
 
             # --- Reaction to shooshpanchik's messages ---
