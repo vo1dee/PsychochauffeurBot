@@ -61,6 +61,32 @@ def is_private(user_id: Any, chat_id: Any = None) -> bool:
     return is_user_private(user_id) or is_chat_private(chat_id)
 
 
+def is_direct_chat(user_id: Any, chat_id: Any) -> bool:
+    """Whether the chat is the user's private (1:1) chat with the bot.
+
+    Telegram gives a private chat the same id as the user, so the check
+    needs no chat object. There is nobody else to tell who sent a message,
+    so "👤 Від: @user" / "@user хотів відправити:" lines are left out.
+    """
+    uid = _as_int(user_id)
+    return uid is not None and uid == _as_int(chat_id)
+
+
+def hide_sender(user_id: Any, chat_id: Any) -> bool:
+    """Whether to leave out the "sent by" line: private mode or a 1:1 chat."""
+    return is_private(user_id, chat_id) or is_direct_chat(user_id, chat_id)
+
+
+def sender_name(user: Any, chat_id: Any) -> Optional[str]:
+    """
+    Username (else first name) for a "👤 Від: @user" line, or None when the
+    line should be left out: private mode applies or it is a 1:1 chat.
+    """
+    if user is None or is_direct_chat(getattr(user, "id", None), chat_id):
+        return None
+    return user_name(user, chat_id, prefer="username")
+
+
 def display_name(user_id: Any, chat_id: Any, name: Optional[str]) -> str:
     """``name`` or, when private mode applies, ANON_LABEL."""
     if is_private(user_id, chat_id):

@@ -169,8 +169,10 @@ class TextMessageHandler(BaseMessageHandler):
         if not update.message or not update.message.from_user:
             return
         
-        username = update.message.from_user.username or "User"
-        if privacy.is_private(update.message.from_user.id, update.effective_chat.id if update.effective_chat else None):
+        from_user = update.message.from_user
+        chat_id = update.effective_chat.id if update.effective_chat else None
+        username = from_user.username or "User"
+        if privacy.is_private(from_user.id, chat_id):
             username = None
         previous_message = get_previous_message(user_id)
         
@@ -180,7 +182,10 @@ class TextMessageHandler(BaseMessageHandler):
         
         from modules.keyboard_translator import auto_translate_text
         converted_text = auto_translate_text(previous_message)
-        response_text = f"{'@' + username if username else privacy.ANON_LABEL} хотів сказати: {converted_text}"
+        if privacy.is_direct_chat(from_user.id, chat_id):
+            response_text = converted_text  # 1:1 chat: no "хотів сказати" line
+        else:
+            response_text = f"{'@' + username if username else privacy.ANON_LABEL} хотів сказати: {converted_text}"
         await update.message.reply_text(response_text)
     
     async def _should_trigger_random_gpt(self, update: Update, context: CallbackContext[Any, Any, Any, Any], message_text: str, cleaned_text: str) -> bool:
@@ -243,8 +248,8 @@ class TextMessageHandler(BaseMessageHandler):
             return
         
         username = update.message.from_user.username or f"ID:{update.message.from_user.id}"
-        if privacy.is_private(update.message.from_user.id, update.effective_chat.id if update.effective_chat else None):
-            username = None  # private mode (/private): no name in the reply
+        if privacy.hide_sender(update.message.from_user.id, update.effective_chat.id if update.effective_chat else None):
+            username = None  # 1:1 chat or private mode (/private): no name in the reply
         await self._construct_and_send_message(update.effective_chat.id, username, message_text, urls, update, context)
     
     @handle_errors(feedback_message="An error occurred while constructing the message.")
@@ -532,8 +537,8 @@ class MessageHandlerService(ServiceInterface):
             return
         
         username = update.message.from_user.username or f"ID:{update.message.from_user.id}"
-        if privacy.is_private(update.message.from_user.id, update.effective_chat.id if update.effective_chat else None):
-            username = None  # private mode (/private): no name in the reply
+        if privacy.hide_sender(update.message.from_user.id, update.effective_chat.id if update.effective_chat else None):
+            username = None  # 1:1 chat or private mode (/private): no name in the reply
         message_text = update.message.text or ""
         
         if urls and update.effective_chat:

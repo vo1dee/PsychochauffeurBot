@@ -39,6 +39,12 @@ Wherever the bot would print the name, it either drops the line or writes `Ан�
 | `/missing @user` | last-seen info | "користувач увімкнув приватний режим"; never suggested in "did you mean" |
 | `/mute`, `/unmute`, psychopark auto-unmute notice | target name | `Анонім` / neutral text |
 
+In a 1:1 chat with the bot the "who sent it" lines are always left out, without
+`/private`: no `👤 Від: @user` under media and songs, no `@user хотів відправити:`
+above link fixes, and the keyboard-layout fix replies with just the converted text.
+Nobody else is in the chat, so the line says nothing (`privacy.hide_sender` /
+`privacy.sender_name`). Everything else (GPT, stats, …) still uses the name there.
+
 The setting is read when the reply is built, so turning it on also hides names for
 messages that were already in the GPT context or the recap window.
 
@@ -68,7 +74,7 @@ messages that were already in the GPT context or the recap window.
 
 ## Code map
 
-- `modules/privacy.py` — cache, `is_private`, `user_name`, `display_name`, `scrub_mentions`, setters
+- `modules/privacy.py` — cache, `is_private`, `is_direct_chat`, `hide_sender`, `sender_name`, `user_name`, `display_name`, `scrub_mentions`, setters
 - `modules/handlers/privacy_commands.py` — `/private`
 - Applied in: `video_downloader.py`, `handlers/song_command.py`,
   `handlers/reaction_update_handler.py`, `handlers/message_handlers.py`
