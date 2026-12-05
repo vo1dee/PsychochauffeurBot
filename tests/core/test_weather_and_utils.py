@@ -27,6 +27,14 @@ from modules.utils import get_last_used_city
 from modules.weather import WeatherCommand, WeatherData, WeatherCommandHandler
 from modules.const import Weather
 
+def _real_weather(city: str = "Kyiv") -> WeatherData:
+    return WeatherData(
+        city_name=city, country_code="UA", weather_id=801, description="хмарно",
+        temperature=3.4, feels_like=-1.2, humidity=80, pressure=1012,
+        lat=50.4501, lon=30.5234, timezone_offset=7200, local_time=1700000000,
+    )
+
+
 class TestBot(unittest.IsolatedAsyncioTestCase):
 
     def setUp(self) -> None:
@@ -201,14 +209,10 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
         
         # Create WeatherCommandHandler instance with mocked weather_api
         weather_cmd = WeatherCommandHandler()
-        mock_weather_data = MagicMock()
-        mock_weather_data.format_message_raw = AsyncMock(return_value="Weather info for Kyiv")
-        mock_weather_data.get_clothing_advice = AsyncMock(return_value=MagicMock(clothing_advice="Dress warm"))
-        weather_cmd.weather_api.fetch_weather = AsyncMock(return_value=mock_weather_data)  # type: ignore
+        weather_cmd.weather_api.fetch_weather = AsyncMock(return_value=_real_weather("Kyiv"))  # type: ignore
+        weather_cmd.config_manager = MagicMock(get_config=AsyncMock(return_value={}))
 
-        # Mock sent message for edit_text
-        sent_message = MagicMock()
-        sent_message.edit_text = AsyncMock()
+        sent_message = MagicMock(chat_id=456, message_id=789)
         update.message.reply_text = AsyncMock(return_value=sent_message)
 
         # Run the coroutine
@@ -217,9 +221,9 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
         # Verify get_last_used_city was called with both user_id and chat_id (as integer)
         mock_get_city.assert_called_once_with(123, 456)
 
-        # Verify raw message was sent immediately, then edited with advice
+        # One card with buttons, no follow-up edits
         update.message.reply_text.assert_called_once()
-        sent_message.edit_text.assert_called_once()
+        self.assertIn("reply_markup", update.message.reply_text.call_args.kwargs)
     
     @patch('modules.weather.save_user_location')
     def test_weather_command_with_city_arg(self, mock_save_location: Any) -> None:
@@ -238,14 +242,10 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
         
         # Create WeatherCommandHandler instance with mocked weather_api
         weather_cmd = WeatherCommandHandler()
-        mock_weather_data = MagicMock()
-        mock_weather_data.format_message_raw = AsyncMock(return_value="Weather info for Odesa")
-        mock_weather_data.get_clothing_advice = AsyncMock(return_value=MagicMock(clothing_advice="Dress light"))
-        weather_cmd.weather_api.fetch_weather = AsyncMock(return_value=mock_weather_data)  # type: ignore
+        weather_cmd.weather_api.fetch_weather = AsyncMock(return_value=_real_weather("Odesa"))  # type: ignore
+        weather_cmd.config_manager = MagicMock(get_config=AsyncMock(return_value={}))
 
-        # Mock sent message for edit_text
-        sent_message = MagicMock()
-        sent_message.edit_text = AsyncMock()
+        sent_message = MagicMock(chat_id=456, message_id=789)
         update.message.reply_text = AsyncMock(return_value=sent_message)
 
         # Run the coroutine
@@ -254,9 +254,9 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
         # Verify save_user_location was called with user_id, city, and chat_id (as integer)
         mock_save_location.assert_called_once_with(123, "Odesa", 456)
 
-        # Verify raw message was sent immediately, then edited with advice
+        # One card with buttons, no follow-up edits
         update.message.reply_text.assert_called_once()
-        sent_message.edit_text.assert_called_once()
+        self.assertIn("reply_markup", update.message.reply_text.call_args.kwargs)
 
 # Additional tests for core utilities
     def test_remove_links(self) -> None:

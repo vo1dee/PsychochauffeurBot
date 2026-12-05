@@ -118,16 +118,15 @@ class TestCallbackHandlerService:
         )
         
     @pytest.mark.asyncio
-    async def test_handle_weather_details_callback(self, callback_service, mock_update, mock_context):
-        """Weather details are answered once, as a private alert (no pre-answer)."""
-        mock_update.callback_query.data = "wx:h:2:-9:3:n"
+    async def test_handle_weather_callback_answered_by_weather_module(self, callback_service, mock_update, mock_context):
+        """Weather buttons are answered once, by the weather module (no pre-answer)."""
+        mock_update.callback_query.data = "wx:h:2:-9:3:n"  # the removed private-popup button
 
         await callback_service.handle_callback_query(mock_update, mock_context)
 
         mock_update.callback_query.answer.assert_called_once()
-        args, kwargs = mock_update.callback_query.answer.call_args
-        assert kwargs == {"show_alert": True}
-        assert "Середній (2/6)" in args[0]
+        args, _ = mock_update.callback_query.answer.call_args
+        assert "застаріла" in args[0]
         mock_update.callback_query.edit_message_text.assert_not_called()
 
     @pytest.mark.asyncio
