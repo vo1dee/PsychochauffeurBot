@@ -3178,11 +3178,10 @@ class VideoDownloader:
                     return "Shazam"
                 return "Original"
 
-            # None when the sender has private mode on (/private): no "Від" line then
-            username = privacy.user_name(
+            # None in a 1:1 chat or when the sender has private mode on (/private): no "Від" line then
+            username = privacy.sender_name(
                 update.effective_user,
                 update.effective_chat.id if update.effective_chat else None,
-                prefer="username",
             )
 
             tg_title, tg_performer = self._normalize_telegram_audio_metadata(
@@ -3963,11 +3962,10 @@ class VideoDownloader:
         def utf16_len(value: str) -> int:
             return len(value.encode("utf-16-le")) // 2
 
-        # None when the sender has private mode on (/private): no "Від" line then
-        username = privacy.user_name(
+        # None in a 1:1 chat or when the sender has private mode on (/private): no "Від" line then
+        username = privacy.sender_name(
             update.effective_user,
             update.effective_chat.id if update.effective_chat else None,
-            prefer="username",
         )
         caption = f"👤 Від: @{username}" if username else ""
         entities = []

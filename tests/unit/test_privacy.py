@@ -182,6 +182,55 @@ def test_media_caption_hides_sender():
     assert linked == "Посилання"
 
 
+def test_direct_chat_hides_sender_line():
+    # A 1:1 chat with the bot has the same id as the user
+    assert privacy.is_direct_chat(1, 1)
+    assert privacy.is_direct_chat("1", 1)
+    assert not privacy.is_direct_chat(1, -100)
+    assert not privacy.is_direct_chat(None, None)
+    assert privacy.hide_sender(1, 1)
+    assert not privacy.hide_sender(1, -100)
+    assert privacy.sender_name(_user(), 1) is None
+    assert privacy.sender_name(_user(), -100) == "vasya"
+    assert privacy.sender_name(None, -100) is None
+    # Being in a 1:1 chat is not private mode: GPT etc. still see the name
+    assert not privacy.is_private(1, 1)
+    assert privacy.user_name(_user(), 1) == "Vasya"
+
+    privacy._apply(privacy.SCOPE_USER, 1, True)
+    assert privacy.hide_sender(1, -100)
+    assert privacy.sender_name(_user(), -100) is None
+
+
+def test_media_caption_has_no_sender_in_direct_chat():
+    from modules.video_downloader import VideoDownloader
+
+    update = SimpleNamespace(effective_user=_user(), effective_chat=SimpleNamespace(id=1))
+    caption, _ = VideoDownloader._build_media_caption(
+        None, update, "Title", "https://x.com/a/status/1"
+    )
+    assert "Від" not in caption and caption.startswith("🔗 Посилання")
+
+
+@pytest.mark.asyncio
+async def test_translation_in_direct_chat_has_no_name_line():
+    from modules.handlers import message_handlers
+
+    update = MagicMock()
+    update.message.from_user = _user()
+    update.effective_chat = SimpleNamespace(id=1)
+    update.message.reply_text = AsyncMock()
+    with patch.object(message_handlers, "get_previous_message", return_value="ghbdsn"):
+        await message_handlers._handle_translation_command(update, 1)
+    text = update.message.reply_text.await_args.args[0]
+    assert "хотів сказати" not in text and "vasya" not in text
+
+    update.effective_chat = SimpleNamespace(id=-100)
+    with patch.object(message_handlers, "get_previous_message", return_value="ghbdsn"):
+        await message_handlers._handle_translation_command(update, 1)
+    assert update.message.reply_text.await_args.args[0].startswith("@vasya хотів сказати:")
+
+
 def test_gpt_history_author_is_anonymized():
     from modules.gpt import _format_history_entry
 

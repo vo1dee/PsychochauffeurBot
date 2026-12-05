@@ -94,7 +94,7 @@ async def _handle_shorts_download(context, chat_id, message_id, shorts_url, user
     try:
         cached = video_downloader.video_cache.get(watch_url)
         if cached and cached.get("media_kind") == "video":
-            username = privacy.user_name(user, chat_id, prefer="username")
+            username = privacy.sender_name(user, chat_id)
             try:
                 await context.bot.send_video(
                     chat_id=chat_id,
@@ -136,7 +136,7 @@ async def _handle_shorts_download(context, chat_id, message_id, shorts_url, user
                     f"Failed to delete processing message: {del_err}"
                 )
 
-            username = privacy.user_name(user, chat_id, prefer="username")
+            username = privacy.sender_name(user, chat_id)
             caption = build_shorts_caption(title, username, watch_url)
 
             sent = await context.bot.send_video(

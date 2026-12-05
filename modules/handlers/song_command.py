@@ -177,10 +177,9 @@ async def _send_audio_reply(
         f"{tg_performer} - {tg_title}" if tg_performer else tg_title
     )  # for caption text
     escaped_title = _escape_md(display_title or "Audio")
-    username = privacy.user_name(
+    username = privacy.sender_name(
         update.effective_user,
         update.effective_chat.id if update.effective_chat else None,
-        prefer="username",
     )
 
     caption = f"🎵 {escaped_title}"
@@ -346,8 +345,8 @@ async def _send_audio_from_callback(
     escaped_title = _escape_md(display_title or "Audio")
 
     query_chat = query.message.chat if query.message else None
-    username = privacy.user_name(
-        query.from_user, query_chat.id if query_chat else None, prefer="username"
+    username = privacy.sender_name(
+        query.from_user, query_chat.id if query_chat else None
     )
 
     caption = f"🎵 {escaped_title}"
@@ -795,10 +794,9 @@ async def short_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         await update.message.reply_text("Video download service is not available.")
         return
 
-    username = privacy.user_name(
+    username = privacy.sender_name(
         update.effective_user,
         update.effective_chat.id if update.effective_chat else None,
-        prefer="username",
     )
     cached = video_downloader.video_cache.get(watch_url)
     if cached and cached.get("media_kind") == "video":
