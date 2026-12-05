@@ -143,7 +143,7 @@ class CallbackHandlerService(ServiceInterface):
         # /config callbacks answer the query themselves (they use the answer
         # text for toasts like "saved" / "admins only") — a pre-answer here
         # would make those toasts silently disappear.
-        # The same goes for /weather details, which answer with a private alert.
+        # The same goes for /weather card buttons, which answer with their own toasts.
         if not callback_data or not callback_data.startswith(("cfg:", "wx:")):
             await query.answer()
 
@@ -212,9 +212,9 @@ class CallbackHandlerService(ServiceInterface):
         update: Update,
         context: CallbackContext[Any, Any, Any, Any],
     ) -> None:
-        """Delegate /weather details buttons to the weather module."""
-        from modules.weather import handle_weather_details_callback
-        await handle_weather_details_callback(update, context)
+        """Delegate /weather card buttons to the weather module."""
+        from modules.weather import handle_weather_callback
+        await handle_weather_callback(update, context)
 
     async def _handle_speech_recognition_callback(
         self, 

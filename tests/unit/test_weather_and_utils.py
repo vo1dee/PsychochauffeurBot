@@ -27,6 +27,14 @@ from modules.utils import get_last_used_city
 from modules.weather import WeatherCommand, WeatherData, WeatherCommandHandler
 from modules.const import Weather
 
+def _real_weather(city: str = "Kyiv") -> WeatherData:
+    return WeatherData(
+        city_name=city, country_code="UA", weather_id=801, description="хмарно",
+        temperature=3.4, feels_like=-1.2, humidity=80, pressure=1012,
+        lat=50.4501, lon=30.5234, timezone_offset=7200, local_time=1700000000,
+    )
+
+
 class TestBot(unittest.IsolatedAsyncioTestCase):
 
     def setUp(self) -> None:
@@ -201,14 +209,10 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
         
         # Create WeatherCommandHandler instance with mocked weather_api
         weather_cmd = WeatherCommandHandler()
-        mock_weather_data = MagicMock()
-        mock_weather_data.format_message_raw = AsyncMock(return_value="Weather info for Kyiv")
-        mock_weather_data.get_clothing_advice = AsyncMock(return_value=MagicMock(clothing_advice="Dress warm"))
-        weather_cmd.weather_api.fetch_weather = AsyncMock(return_value=mock_weather_data)  # type: ignore
+        weather_cmd.weather_api.fetch_weather = AsyncMock(return_value=_real_weather("Kyiv"))  # type: ignore
+        weather_cmd.config_manager = MagicMock(get_config=AsyncMock(return_value={}))
 
-        # Mock sent message for edit_text
-        sent_message = MagicMock()
-        sent_message.edit_text = AsyncMock()
+        sent_message = MagicMock(chat_id=456, message_id=789)
         update.message.reply_text = AsyncMock(return_value=sent_message)
 
         # Run the coroutine
@@ -217,9 +221,9 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
         # Verify get_last_used_city was called with both user_id and chat_id (as integer)
         mock_get_city.assert_called_once_with(123, 456)
 
-        # Verify raw message was sent immediately, then edited with advice
+        # One card with buttons, no follow-up edits
         update.message.reply_text.assert_called_once()
-        sent_message.edit_text.assert_called_once()
+        self.assertIn("reply_markup", update.message.reply_text.call_args.kwargs)
     
     @patch('modules.weather.save_user_location')
     def test_weather_command_with_city_arg(self, mock_save_location: Any) -> None:
@@ -238,14 +242,10 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
         
         # Create WeatherCommandHandler instance with mocked weather_api
         weather_cmd = WeatherCommandHandler()
-        mock_weather_data = MagicMock()
-        mock_weather_data.format_message_raw = AsyncMock(return_value="Weather info for Odesa")
-        mock_weather_data.get_clothing_advice = AsyncMock(return_value=MagicMock(clothing_advice="Dress light"))
-        weather_cmd.weather_api.fetch_weather = AsyncMock(return_value=mock_weather_data)  # type: ignore
+        weather_cmd.weather_api.fetch_weather = AsyncMock(return_value=_real_weather("Odesa"))  # type: ignore
+        weather_cmd.config_manager = MagicMock(get_config=AsyncMock(return_value={}))
 
-        # Mock sent message for edit_text
-        sent_message = MagicMock()
-        sent_message.edit_text = AsyncMock()
+        sent_message = MagicMock(chat_id=456, message_id=789)
         update.message.reply_text = AsyncMock(return_value=sent_message)
 
         # Run the coroutine
@@ -254,85 +254,10 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
         # Verify save_user_location was called with user_id, city, and chat_id (as integer)
         mock_save_location.assert_called_once_with(123, "Odesa", 456)
 
-        # Verify raw message was sent immediately, then edited with advice
+        # One card with buttons, no follow-up edits
         update.message.reply_text.assert_called_once()
-        sent_message.edit_text.assert_called_once()
+        self.assertIn("reply_markup", update.message.reply_text.call_args.kwargs)
 
-    @patch('modules.weather.save_user_location')
-    def test_weather_command_collapses_headache_explanation(self, mock_save_location: Any) -> None:
-        """Test headache explanation is HTML-escaped inside an expandable blockquote."""
-        from modules.weather import HeadacheRiskAssessment
-
-        update = MagicMock(spec=Update)
-        update.effective_user = MagicMock()
-        update.effective_user.id = 123
-        update.effective_chat = MagicMock()
-        update.effective_chat.id = 456
-
-        context = MagicMock(spec=CallbackContext)
-        context.args = ["Odesa"]
-
-        weather_cmd = WeatherCommandHandler()
-        mock_weather_data = MagicMock()
-        mock_weather_data.format_message_raw = AsyncMock(return_value="Weather <Odesa>")
-        mock_weather_data.get_clothing_advice = AsyncMock(
-            return_value=WeatherCommand(temperature=10, feels_like=8, description="хмарно", clothing_advice="Куртка & шарф")
-        )
-        mock_weather_data.get_headache_risk = AsyncMock(return_value=HeadacheRiskAssessment(
-            risk_level="Середній", risk_score=2, pressure_trend=None, air_quality=None,
-            k_index=None, explanation="Тиск < норми & вітер",
-        ))
-        weather_cmd.weather_api.fetch_weather = AsyncMock(return_value=mock_weather_data)  # type: ignore
-
-        sent_message = MagicMock()
-        sent_message.edit_text = AsyncMock()
-        update.message = MagicMock()
-        update.message.reply_text = AsyncMock(return_value=sent_message)
-
-        asyncio.run(weather_cmd(update, context))
-
-        sent_message.edit_text.assert_called_once()
-        args, kwargs = sent_message.edit_text.call_args
-        text = args[0]
-        self.assertEqual(kwargs.get("parse_mode"), "HTML")
-        self.assertIn("Weather &lt;Odesa&gt;", text)
-        self.assertIn("Куртка &amp; шарф", text)
-        self.assertIn("🧠 Ризик мігрені: 🟡 Середній", text)
-        self.assertIn("<blockquote expandable>Тиск &lt; норми &amp; вітер</blockquote>", text)
-        button = kwargs["reply_markup"].inline_keyboard[0][0]
-        self.assertEqual(button.callback_data, "wx:h:2:n:n:n")
-
-    def test_headache_details_callback_roundtrip(self) -> None:
-        """Test the private details popup text built from callback data."""
-        from modules.weather import (
-            AirQualityData, HeadacheRiskAssessment, PressureTrend,
-            build_headache_details_callback, format_headache_details,
-        )
-        headache = HeadacheRiskAssessment(
-            risk_level="Високий", risk_score=4,
-            pressure_trend=PressureTrend(current_hpa=1010, forecast_hpa=995, delta_hpa=-15.4),
-            air_quality=AirQualityData(aqi=3, pm2_5=20, no2=10, o3=50),
-            k_index=7, explanation="",
-        )
-        data = build_headache_details_callback(headache)
-        self.assertEqual(data, "wx:h:4:-15:3:7")
-        self.assertLessEqual(len(data.encode()), 64)
-
-        text = format_headache_details(data)
-        assert text is not None
-        self.assertIn("Високий (4/6)", text)
-        self.assertIn("↓ 15 гПа за 3 год (+2)", text)
-        self.assertIn("Помірна (AQI 3/5) (+1)", text)
-        self.assertIn("K=7 (+2)", text)
-        self.assertLessEqual(len(text), 200)
-
-        # Pressure just under a threshold must not earn points the score didn't count
-        headache.pressure_trend = PressureTrend(current_hpa=1010, forecast_hpa=1002, delta_hpa=-7.6)
-        self.assertIn("↓ 7 гПа за 3 год\n", format_headache_details(build_headache_details_callback(headache)) or "")
-
-        self.assertIsNone(format_headache_details("wx:h:1:2"))
-        self.assertIsNone(format_headache_details("wx:h:a:b:c:d"))
-        self.assertIsNone(format_headache_details("other:1:2:3:4"))
 
 # Additional tests for core utilities
     def test_remove_links(self) -> None:

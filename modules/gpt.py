@@ -991,7 +991,10 @@ async def gpt_response(
     recent_chat (bare /ask): answer from the latest chat messages, paging back with a tool.
     """
     try:
-        if not update.message or not (update.message.text or message_text_override):
+        if not (message_text_override or (update.message and update.message.text)):
+            return None
+        # Button presses have no message of their own: they can only ask for the text back
+        if not update.message and not return_text:
             return None
 
         # Get chat configuration

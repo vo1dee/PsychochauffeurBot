@@ -1,39 +1,114 @@
-"""Weather module for fetching and displaying weather information."""
+"""Weather module: the interactive /weather card.
+
+/weather sends a card with the current conditions and buttons. The buttons
+switch the same message between views that everyone in the chat sees:
+
+- 👕 what to wear (outfit emojis + AI advice)
+- 🧠 migraine risk (score breakdown + AI explanation)
+- 📅 the next 24 hours
+- 🔄 refresh, ⬅️ back to the card
+"""
 
 import asyncio
 import html
+import random
 import re
-from dataclasses import dataclass
-from typing import Optional, Dict, Tuple, Any
 import time
+from collections import OrderedDict
+from dataclasses import dataclass, replace
+from datetime import datetime, timedelta, timezone
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple, TypeVar
+
 import httpx
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ParseMode
+from telegram.error import BadRequest
 from telegram.ext import CallbackContext
 
 from modules.utils import (
     country_code_to_emoji,
     get_weather_emoji,
     get_city_translation,
-    get_feels_like_emoji,
-    get_humidity_emoji
 )
 from config_v2.compat import get_shared_config_manager
-from modules.const import Config
+from modules.const import Config, Weather
 from modules.logger import error_logger, general_logger
 from modules.user_locations import get_last_used_city, save_user_location
 from modules.gpt import gpt_response
 
 # Cache expiration time in seconds (10 minutes)
 CACHE_EXPIRATION = 600
+# 🔄 refetches only when the cached data is at least this old (OWM updates ~every 10 min)
+REFRESH_MIN_AGE = 60
 
 _AQI_LABELS = {1: "Добра", 2: "Прийнятна", 3: "Помірна", 4: "Погана", 5: "Дуже погана"}
 _RISK_EMOJIS = {"Низький": "🟢", "Середній": "🟡", "Високий": "🔴"}
+_RISK_TAGLINES = {
+    "Низький": "Голова сьогодні у відпустці 🏖",
+    "Середній": "Метеочутливим — пляшку води й знеболювальне під рукою 💊",
+    "Високий": "Метеочутливим — режим енергозбереження 🔋",
+}
+_MAX_RISK_SCORE = 6
 
-# Callback data for the private "details" popup: wx:h:<score>:<delta>:<aqi>:<k>,
-# with "n" for a missing value. Stateless, so it keeps working after restarts.
-WEATHER_DETAILS_CALLBACK_PREFIX = "wx:h:"
-_ALERT_MAX_CHARS = 200  # Telegram limit for callback query alert text
+# Button callback data: wx:<view>:<lat>:<lon>. The coordinates make buttons
+# work even after a restart, when the remembered city query is gone.
+WEATHER_CALLBACK_PREFIX = "wx:"
+VIEW_MAIN, VIEW_CLOTHES, VIEW_MIGRAINE, VIEW_FORECAST, VIEW_REFRESH = "w", "c", "m", "f", "r"
+_VIEWS = {VIEW_MAIN, VIEW_CLOTHES, VIEW_MIGRAINE, VIEW_FORECAST, VIEW_REFRESH}
+_FORECAST_STEPS = 8  # 8 × 3 h = the next 24 hours
+
+# Fun one-liners under the card, by condition
+_VIBES: Dict[str, List[str]] = {
+    "thunder": [
+        "Зевс сьогодні в ударі — тримайся подалі від високих дерев ⚡",
+        "Небо влаштувало рок-концерт. Квитки безкоштовні, але краще слухати з дому",
+        "Ідеальна погода, щоб драматично дивитись у вікно",
+    ],
+    "drizzle": [
+        "Мряка: ніби й не дощ, а зачіска все одно зіпсована",
+        "Небо плаче, але так, по-тихому",
+    ],
+    "rain": [
+        "Парасолька сьогодні — твій найкращий друг ☂️",
+        "Калюжі відкрили сезон. Кеди — у відпустку",
+        "Ідеальний день для чаю, пледу і серіалу",
+    ],
+    "snow": [
+        "Зима прийшла — час діставати шапку, яку мама радила ❄️",
+        "Сніжок! Ліпимо снігову бабу чи скаржимось на дороги?",
+        "Пухнастий сніг: красиво, поки не треба чистити машину",
+    ],
+    "fog": [
+        "Туман як у фільмі жахів. Не йди на дивні звуки 👻",
+        "Видимість — як планів на життя: метрів на п'ять уперед",
+    ],
+    "clear_day": [
+        "Сонце на місці, настрій теж ☀️",
+        "Чисте небо — жодних виправдань сидіти вдома",
+        "Ідеально для прогулянки. Або для того, щоб дивитись на неї з балкона",
+    ],
+    "clear_night": [
+        "Ясна ніч — зорі на місці, можна загадувати бажання ✨",
+        "Місяць світить, мрії наснюються 🌙",
+    ],
+    "clouds": [
+        "Хмари вирішили, що сонцю сьогодні вихідний",
+        "Небо в режимі «сірий понеділок» ☁️",
+        "Не холодно, не жарко — просто хмарно і трохи філософськи",
+    ],
+    "freezing": [
+        "Дубак такий, що навіть пінгвіни вдягли б шарф 🐧",
+        "Мороз кусає за ніс — будь обережний, він не жартує",
+    ],
+    "hot": [
+        "Спека: асфальт плавиться, ти теж. Пий воду 💧",
+        "Сонце вирішило засмажити всіх до золотистої скоринки 🔥",
+    ],
+    "windy": [
+        "Вітер такий, що можна летіти без квитка 🪁",
+        "Тримай шапку — вона мріє про свободу",
+    ],
+}
 
 
 @dataclass
@@ -73,6 +148,18 @@ class HeadacheRiskAssessment:
     explanation: str
 
 
+def format_temp(celsius: float, units: str = "metric") -> str:
+    """Format a °C value in the chat's display units."""
+    if units == "imperial":
+        return f"{round(celsius * 9 / 5 + 32)}°F"
+    return f"{round(celsius)}°C"
+
+
+def _local_dt(unix_ts: int, offset_seconds: int) -> datetime:
+    """Naive datetime in the location's local time."""
+    return datetime.fromtimestamp(unix_ts, timezone.utc).replace(tzinfo=None) + timedelta(seconds=offset_seconds)
+
+
 @dataclass
 class WeatherData:
     """Structure for holding weather information."""
@@ -96,20 +183,32 @@ class WeatherData:
     wind_gust: Optional[float] = None  # m/s
     rain_1h: float = 0.0           # mm over the last hour
     snow_1h: float = 0.0           # mm over the last hour
+    sunrise: int = 0               # unix timestamp (UTC), 0 if unknown
+    sunset: int = 0                # unix timestamp (UTC), 0 if unknown
 
     def _display_temp(self, celsius: float) -> str:
-        if self.units == "imperial":
-            return f"{round(celsius * 9 / 5 + 32)}°F"
-        return f"{round(celsius)}°C"
+        return format_temp(celsius, self.units)
+
+    @property
+    def is_night(self) -> bool:
+        if not self.sunrise or not self.sunset:
+            return False
+        return not (self.sunrise <= self.local_time < self.sunset)
 
     async def get_clothing_advice(self, update: Optional[Update] = None, context: Optional[CallbackContext[Any, Any, Any, Any]] = None) -> WeatherCommand:
-        from datetime import datetime, timedelta
-        local_dt = datetime.utcfromtimestamp(self.local_time) + timedelta(seconds=self.timezone_offset)
-        local_time_str = local_dt.strftime('%H:%M %d.%m.%Y')
-        prompt = f"""Дай коротку пораду, що краще вдягнути при такій погоді в місті {self.city_name}, {self.country_code} о {local_time_str}. 2-3 речення.:
+        local_time_str = _local_dt(self.local_time, self.timezone_offset).strftime('%H:%M %d.%m.%Y')
+        precipitation = []
+        if self.rain_1h:
+            precipitation.append(f"дощ {self.rain_1h} мм/год")
+        if self.snow_1h:
+            precipitation.append(f"сніг {self.snow_1h} мм/год")
+        prompt = f"""Порадь, що вдягнути при такій погоді в місті {self.city_name}, {self.country_code} о {local_time_str}.
+        2-3 речення: практично, але з легким гумором, як порада від дотепного друга.
         Температура: {round(self.temperature)}°C
         Відчувається як: {round(self.feels_like)}°C
         Вологість: {self.humidity}%
+        Вітер: {self.wind_speed} м/с{f', пориви {self.wind_gust} м/с' if self.wind_gust else ''}
+        Опади: {', '.join(precipitation) or 'немає'}
         Погода: {self.description}
         """
         advice: str = ""
@@ -148,13 +247,13 @@ class WeatherData:
 
         pressure_trend: Optional[PressureTrend] = results[0] if isinstance(results[0], PressureTrend) else None
         air_quality: Optional[AirQualityData] = results[1] if isinstance(results[1], AirQualityData) else None
-        geo_data = results[2] if not isinstance(results[2], Exception) else None
+        geo_data = results[2] if not isinstance(results[2], BaseException) else None
 
-        if isinstance(results[0], Exception):
+        if isinstance(results[0], BaseException):
             error_logger.error(f"Pressure trend fetch failed: {results[0]}")
-        if isinstance(results[1], Exception):
+        if isinstance(results[1], BaseException):
             error_logger.error(f"Air quality fetch failed: {results[1]}")
-        if isinstance(results[2], Exception):
+        if isinstance(results[2], BaseException):
             error_logger.error(f"Geomagnetic fetch failed: {results[2]}")
 
         k_index: Optional[int] = geo_data.current_value if geo_data else None
@@ -183,31 +282,6 @@ class WeatherData:
             explanation=explanation,
         )
 
-    async def format_message_raw(self) -> str:
-        """Format weather data into a readable message without AI advice."""
-        weather_emoji = await get_weather_emoji(self.weather_id)
-        country_flag = country_code_to_emoji(self.country_code)
-        feels_like_emoji = await get_feels_like_emoji(self.feels_like)
-        humidity_emoji = await get_humidity_emoji(self.humidity)
-        from datetime import datetime, timedelta
-        local_dt = datetime.utcfromtimestamp(self.local_time) + timedelta(seconds=self.timezone_offset)
-        local_time_str = local_dt.strftime('%H:%M %d.%m.%Y')
-
-        return (
-            f"Погода в {self.city_name}, {self.country_code} {country_flag} (місцевий час: {local_time_str}):\n"
-            f"{weather_emoji} {self.description.capitalize()}\n"
-            f"🌡 Температура: {self._display_temp(self.temperature)}\n"
-            f"{feels_like_emoji} Відчувається як: {self._display_temp(self.feels_like)}\n"
-            f"{humidity_emoji} Вологість: {self.humidity}%\n"
-            f"📊 Тиск: {self.pressure} гПа"
-        )
-
-    async def format_message(self, update: Optional[Update] = None, context: Optional[CallbackContext[Any, Any, Any, Any]] = None) -> str:
-        """Format weather data into a readable message with AI clothing advice."""
-        raw = await self.format_message_raw()
-        clothing_advice = await self.get_clothing_advice(update, context)
-        return f"{raw}\n\n👕 {clothing_advice.clothing_advice}"
-
 
 def _compute_headache_risk_score(pressure_delta: float, aqi: int, k_index: Optional[int]) -> int:
     score = 0
@@ -234,59 +308,6 @@ def _risk_level_from_score(score: int) -> str:
     elif score <= 3:
         return "Середній"
     return "Високий"
-
-
-def build_headache_details_callback(headache: HeadacheRiskAssessment) -> str:
-    """Encode the headache factors into callback data (fits the 64-byte limit)."""
-    # Truncate (not round) so integer thresholds give the same points as the risk score
-    delta = int(headache.pressure_trend.delta_hpa) if headache.pressure_trend else None
-    aqi = headache.air_quality.aqi if headache.air_quality else None
-    values = [headache.risk_score, delta, aqi, headache.k_index]
-    return WEATHER_DETAILS_CALLBACK_PREFIX + ":".join("n" if v is None else str(v) for v in values)
-
-
-def format_headache_details(callback_data: str) -> Optional[str]:
-    """Build the popup text from callback data, or None if the data is malformed."""
-    if not callback_data.startswith(WEATHER_DETAILS_CALLBACK_PREFIX):
-        return None
-    parts = callback_data[len(WEATHER_DETAILS_CALLBACK_PREFIX):].split(":")
-    if len(parts) != 4:
-        return None
-    try:
-        score, delta, aqi, k_index = (None if p == "n" else int(p) for p in parts)
-    except ValueError:
-        return None
-    if score is None:
-        return None
-
-    def points(value: int, medium: int, high: int) -> str:
-        return " (+2)" if value >= high else " (+1)" if value >= medium else ""
-
-    level = _risk_level_from_score(score)
-    lines = [f"🧠 Ризик мігрені: {level} ({score}/6)"]
-    if delta is not None:
-        arrow = "↓" if delta < 0 else "↑" if delta > 0 else "→"
-        lines.append(f"📊 Тиск: {arrow} {abs(delta)} гПа за 3 год{points(abs(delta), 8, 15)}")
-    else:
-        lines.append("📊 Тиск: немає прогнозу")
-    if aqi is not None:
-        lines.append(f"💨 Повітря: {_AQI_LABELS.get(aqi, 'невідома')} (AQI {aqi}/5){points(aqi, 3, 4)}")
-    else:
-        lines.append("💨 Повітря: немає даних")
-    if k_index is not None:
-        lines.append(f"🧲 Геомагнітна активність: K={k_index}{points(k_index, 4, 6)}")
-    else:
-        lines.append("🧲 Геомагнітна активність: немає даних")
-    return "\n".join(lines)[:_ALERT_MAX_CHARS]
-
-
-async def handle_weather_details_callback(update: Update, context: CallbackContext[Any, Any, Any, Any]) -> None:
-    """Show headache risk factors as an alert visible only to the user who tapped."""
-    query = update.callback_query
-    if not query:
-        return
-    text = format_headache_details(query.data or "")
-    await query.answer(text or "Дані недоступні.", show_alert=True)
 
 
 async def _get_headache_explanation(
@@ -325,6 +346,276 @@ async def _get_headache_explanation(
     except Exception as e:
         error_logger.error(f"Error getting headache explanation: {e}")
         return ""
+
+
+# --- Card rendering ---------------------------------------------------------
+
+def _condition(weather_id: int) -> str:
+    """OpenWeatherMap condition code → coarse category."""
+    if 200 <= weather_id < 300:
+        return "thunder"
+    if 300 <= weather_id < 400:
+        return "drizzle"
+    if 500 <= weather_id < 600:
+        return "rain"
+    if 600 <= weather_id < 700:
+        return "snow"
+    if 700 <= weather_id < 800:
+        return "fog"
+    if weather_id == 800:
+        return "clear"
+    return "clouds"
+
+
+def pick_vibe(weather: WeatherData, rng: Optional[random.Random] = None) -> str:
+    """A fun one-liner for the conditions; extremes beat the sky."""
+    rng = rng or random.Random()
+    condition = _condition(weather.weather_id)
+    if condition in ("thunder", "snow"):
+        key = condition
+    elif weather.feels_like <= -10:
+        key = "freezing"
+    elif weather.feels_like >= 30:
+        key = "hot"
+    elif max(weather.wind_speed, weather.wind_gust or 0) >= 12:
+        key = "windy"
+    elif condition == "clear":
+        key = "clear_night" if weather.is_night else "clear_day"
+    else:
+        key = condition
+    return rng.choice(_VIBES[key])
+
+
+def outfit_emojis(weather: WeatherData) -> str:
+    """Quick outfit as emojis, by feels-like temperature and conditions."""
+    t = weather.feels_like
+    if t <= -10:
+        items = ["🧥", "🧣", "🧤", "🧢", "🥾"]
+    elif t <= 0:
+        items = ["🧥", "🧣", "🧤", "🥾"]
+    elif t <= 10:
+        items = ["🧥", "👖", "👟"]
+    elif t <= 18:
+        items = ["👔", "👖", "👟"]
+    elif t <= 25:
+        items = ["👕", "👖", "👟"]
+    else:
+        items = ["👕", "🩳", "🩴"]
+    condition = _condition(weather.weather_id)
+    if condition in ("rain", "drizzle", "thunder"):
+        items.append("☂️")
+    if condition == "clear" and not weather.is_night and t >= 15:
+        items.append("🕶")
+    if t >= 25:
+        items.append("🧴")
+    return " ".join(items)
+
+
+def _meter(level: int, filled: str, total: int = 5, empty: str = "▫️") -> str:
+    return filled * level + empty * (total - level)
+
+
+def temperature_meter(feels_like: float) -> Optional[str]:
+    """Дубак-метр for the cold, спеко-метр for the heat, None in between."""
+    if feels_like <= 5:
+        level = sum(feels_like <= edge for edge in (5, 0, -5, -10, -18))
+        return f"🥶 Дубак-метр: {_meter(level, '❄️')}"
+    if feels_like >= 25:
+        level = sum(feels_like >= edge for edge in (25, 28, 31, 34, 38))
+        return f"🥵 Спеко-метр: {_meter(level, '🔥')}"
+    return None
+
+
+def _wind_label(speed: float) -> str:
+    if speed < 1:
+        return "штиль"
+    if speed < 4:
+        return "легкий"
+    if speed < 8:
+        return "помірний"
+    if speed < 14:
+        return "сильний"
+    return "штормовий"
+
+
+async def _sky_emoji(weather_id: int, is_night: bool) -> str:
+    if is_night and weather_id == 800:
+        return "🌙"
+    try:
+        return await get_weather_emoji(weather_id)
+    except Exception as e:  # emoji overrides live in config; never lose the card over them
+        general_logger.warning(f"Weather emoji lookup failed: {e}")
+        return next((e for r, e in Weather.CONDITION_EMOJIS.items() if weather_id in r), "🌈")
+
+
+async def format_main_view(weather: WeatherData, rng: Optional[random.Random] = None) -> str:
+    """The card itself (HTML)."""
+    esc = html.escape
+    flag = country_code_to_emoji(weather.country_code)
+    sky = await _sky_emoji(weather.weather_id, weather.is_night)
+    local_time = _local_dt(weather.local_time, weather.timezone_offset).strftime("%H:%M")
+
+    lines = [
+        f"{flag} <b>{esc(weather.city_name)}</b>, {esc(weather.country_code)} · 🕒 {local_time}",
+        "",
+        f"{sky} <b>{format_temp(weather.temperature, weather.units)}</b> · {esc(weather.description.capitalize())}",
+        f"🤔 Відчувається як {format_temp(weather.feels_like, weather.units)}",
+    ]
+    meter = temperature_meter(weather.feels_like)
+    if meter:
+        lines.append(meter)
+    lines.append("")
+
+    wind = f"💨 Вітер {_wind_label(weather.wind_speed)}, {weather.wind_speed:.0f} м/с"
+    if weather.wind_gust and weather.wind_gust - weather.wind_speed >= 2:
+        wind += f" (пориви до {weather.wind_gust:.0f})"
+    lines += [wind, f"💧 Вологість {weather.humidity}% · 📊 {weather.pressure} гПа"]
+    if weather.rain_1h:
+        lines.append(f"☔ Дощ {weather.rain_1h:g} мм за годину")
+    if weather.snow_1h:
+        lines.append(f"🌨 Сніг {weather.snow_1h:g} мм за годину")
+    if weather.sunrise and weather.sunset:
+        sunrise = _local_dt(weather.sunrise, weather.timezone_offset).strftime("%H:%M")
+        sunset = _local_dt(weather.sunset, weather.timezone_offset).strftime("%H:%M")
+        lines.append(f"🌅 {sunrise} · 🌇 {sunset}")
+
+    lines += ["", f"<i>{esc(pick_vibe(weather, rng))}</i>"]
+    return "\n".join(lines)
+
+
+def _view_header(weather: WeatherData, title: str) -> str:
+    return f"{title} · <b>{html.escape(weather.city_name)}</b> {country_code_to_emoji(weather.country_code)}"
+
+
+def format_clothes_view(weather: WeatherData, advice: Optional[str]) -> str:
+    """👕 view: outfit emojis and the AI advice (None while it loads)."""
+    lines = [
+        _view_header(weather, "👕 <b>Що вдягнути</b>"),
+        "",
+        f"🌡 {format_temp(weather.temperature, weather.units)}, відчувається як {format_temp(weather.feels_like, weather.units)}",
+        f"Образ дня: {outfit_emojis(weather)}",
+        "",
+    ]
+    if advice is None:
+        lines.append("⏳ <i>Стиліст думає…</i>")
+    elif advice:
+        lines.append(html.escape(advice.strip()))
+    else:
+        lines.append("<i>Стиліст сьогодні на лікарняному — орієнтуйся на образ вище 🤷</i>")
+    return "\n".join(lines)
+
+
+def _points(value: int, medium: int, high: int) -> str:
+    return " <b>+2</b>" if value >= high else " <b>+1</b>" if value >= medium else ""
+
+
+def format_migraine_view(weather: WeatherData, headache: Optional[HeadacheRiskAssessment]) -> str:
+    """🧠 view: score, factor breakdown and the AI explanation (None while it loads)."""
+    header = _view_header(weather, "🧠 <b>Ризик мігрені</b>")
+    if headache is None:
+        return f"{header}\n\n⏳ <i>Міряю тиск, повітря і магнітні бурі…</i>"
+
+    score = headache.risk_score
+    emoji = _RISK_EMOJIS.get(headache.risk_level, "⚪")
+    lines = [
+        header,
+        "",
+        f"{emoji} <b>{headache.risk_level}</b> — {score}/{_MAX_RISK_SCORE}",
+        "▰" * score + "▱" * (_MAX_RISK_SCORE - score),
+        f"<i>{_RISK_TAGLINES.get(headache.risk_level, '')}</i>",
+        "",
+    ]
+    trend = headache.pressure_trend
+    if trend:
+        # Truncate (not round) so integer thresholds give the same points as the risk score
+        delta = int(trend.delta_hpa)
+        arrow = "↓" if delta < 0 else "↑" if delta > 0 else "→"
+        lines.append(f"📊 Тиск: {arrow} {abs(delta)} гПа за 3 год{_points(abs(delta), 8, 15)}")
+    else:
+        lines.append("📊 Тиск: немає прогнозу")
+    aq = headache.air_quality
+    if aq:
+        lines.append(f"🌫 Повітря: {_AQI_LABELS.get(aq.aqi, 'невідома')} (AQI {aq.aqi}/5){_points(aq.aqi, 3, 4)}")
+    else:
+        lines.append("🌫 Повітря: немає даних")
+    if headache.k_index is not None:
+        lines.append(f"🧲 Магнітні бурі: K={headache.k_index}{_points(headache.k_index, 4, 6)}")
+    else:
+        lines.append("🧲 Магнітні бурі: немає даних")
+
+    if headache.explanation:
+        lines += ["", f"<blockquote expandable>{html.escape(headache.explanation.strip())}</blockquote>"]
+    return "\n".join(lines)
+
+
+async def format_forecast_view(weather: WeatherData, forecast: Optional[Dict[str, Any]]) -> str:
+    """📅 view: the next 24 hours in 3-hour steps."""
+    header = _view_header(weather, "📅 <b>Найближчі 24 години</b>")
+    entries = (forecast or {}).get("list", [])[:_FORECAST_STEPS]
+    if not entries:
+        return f"{header}\n\n<i>Прогноз зараз недоступний — синоптики пішли на каву ☕</i>"
+
+    offset = (forecast or {}).get("city", {}).get("timezone", weather.timezone_offset)
+    emoji_cache: Dict[Tuple[int, bool], str] = {}
+    lines = [header, ""]
+    temps: List[float] = []
+    for item in entries:
+        ts = item.get("dt", 0)
+        wid = item.get("weather", [{}])[0].get("id", 0)
+        # Forecast entries carry "pod": "d"/"n" (part of day)
+        night = item.get("sys", {}).get("pod") == "n"
+        if (wid, night) not in emoji_cache:
+            emoji_cache[(wid, night)] = await _sky_emoji(wid, night)
+        temp = item.get("main", {}).get("temp", 0.0)
+        temps.append(temp)
+        line = f"<code>{_local_dt(ts, offset).strftime('%H:%M')}</code> {emoji_cache[(wid, night)]} {format_temp(temp, weather.units)}"
+        pop = round(item.get("pop", 0.0) * 100)
+        if pop >= 20:
+            line += f" · ☔ {pop}%"
+        lines.append(line)
+
+    lines += ["", f"🔻 {format_temp(min(temps), weather.units)} · 🔺 {format_temp(max(temps), weather.units)}"]
+    if any(item.get("pop", 0.0) >= 0.5 for item in entries):
+        lines.append("<i>Парасольку краще взяти ☂️</i>")
+    return "\n".join(lines)
+
+
+def build_weather_callback(view: str, lat: float, lon: float) -> str:
+    """Callback data for a card button (well under Telegram's 64-byte limit)."""
+    return f"{WEATHER_CALLBACK_PREFIX}{view}:{lat:.4f}:{lon:.4f}"
+
+
+def parse_weather_callback(data: str) -> Optional[Tuple[str, float, float]]:
+    """(view, lat, lon) from callback data, or None if it isn't a card button."""
+    if not data or not data.startswith(WEATHER_CALLBACK_PREFIX):
+        return None
+    parts = data[len(WEATHER_CALLBACK_PREFIX):].split(":")
+    if len(parts) != 3 or parts[0] not in _VIEWS:
+        return None
+    try:
+        lat, lon = float(parts[1]), float(parts[2])
+    except ValueError:
+        return None
+    if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+        return None
+    return parts[0], lat, lon
+
+
+def build_keyboard(view: str, lat: float, lon: float) -> InlineKeyboardMarkup:
+    """Buttons for a view: the other sections, plus back (or refresh on the card)."""
+    def button(text: str, target: str) -> InlineKeyboardButton:
+        return InlineKeyboardButton(text, callback_data=build_weather_callback(target, lat, lon))
+
+    sections = [
+        button("👕 Що вдягнути", VIEW_CLOTHES),
+        button("🧠 Мігрень", VIEW_MIGRAINE),
+        button("📅 24 години", VIEW_FORECAST),
+    ]
+    targets = (VIEW_CLOTHES, VIEW_MIGRAINE, VIEW_FORECAST)
+    if view == VIEW_MAIN:
+        return InlineKeyboardMarkup([sections[:2], [sections[2], button("🔄 Оновити", VIEW_REFRESH)]])
+    others = [b for b, t in zip(sections, targets) if t != view]
+    return InlineKeyboardMarkup([others, [button("⬅️ Назад", VIEW_MAIN)]])
 
 
 _COORDS_RE = re.compile(r"^\s*(-?\d{1,2}(?:\.\d+)?)\s*[,;\s]\s*(-?\d{1,3}(?:\.\d+)?)\s*$")
@@ -373,6 +664,18 @@ class WeatherAPI:
             return False
         _, timestamp = self.cache[city]
         return (time.time() - timestamp) < CACHE_EXPIRATION
+
+    def invalidate(self, city: str, min_age: float = 0) -> bool:
+        """Drop the city's cached weather and forecast if at least min_age seconds old.
+
+        Returns False (keeping the cache) when the data is fresher than that.
+        """
+        cached = self.cache.get(city)
+        if cached and time.time() - cached[1] < min_age:
+            return False
+        self.cache.pop(city, None)
+        self._city_forecast_cache.pop(city, None)
+        return True
 
     async def fetch_weather(self, city: str) -> Optional[WeatherData]:
         """Fetch weather data from OpenWeatherMap API."""
@@ -427,6 +730,8 @@ class WeatherAPI:
                 wind_gust=data.get("wind", {}).get("gust"),
                 rain_1h=data.get("rain", {}).get("1h", 0.0),
                 snow_1h=data.get("snow", {}).get("1h", 0.0),
+                sunrise=data.get("sys", {}).get("sunrise", 0),
+                sunset=data.get("sys", {}).get("sunset", 0),
             )
 
             self.cache[city] = (weather_data, time.time())
@@ -539,21 +844,105 @@ class WeatherAPI:
             return None
 
 
+T = TypeVar("T")
+
+_active_handler: Optional["WeatherCommandHandler"] = None
+
+
+def get_weather_handler() -> "WeatherCommandHandler":
+    """The handler serving /weather (so buttons share its caches)."""
+    global _active_handler
+    if _active_handler is None:
+        _active_handler = WeatherCommandHandler()
+    return _active_handler
+
+
+def _place(lat: float, lon: float) -> str:
+    return f"{lat:.2f},{lon:.2f}"
+
+
 class WeatherCommandHandler:
-    """Handler for weather-related telegram commands."""
+    """Handler for /weather and its card buttons."""
+
+    _MAX_CARDS = 1000
 
     def __init__(self) -> None:
+        global _active_handler
         self.weather_api = WeatherAPI()
         self.config_manager = get_shared_config_manager()
         from modules.geomagnetic import GeomagneticAPI
         self.geo_api = GeomagneticAPI()
+        # (chat_id, message_id) -> the city query a card was made for. Lost on
+        # restart; buttons then fall back to the coordinates in their data.
+        self._cards: "OrderedDict[Tuple[Any, Any], str]" = OrderedDict()
+        # (kind, place) -> (task, started_at): AI results shared by every tap
+        # (and every card for the same place) for CACHE_EXPIRATION.
+        self._insights: Dict[Tuple[str, str], Tuple["asyncio.Future[Any]", float]] = {}
+        _active_handler = self
+
+    # --- state ---------------------------------------------------------------
+
+    def _remember_card(self, key: Tuple[Any, Any], city: str) -> None:
+        self._cards[key] = city
+        self._cards.move_to_end(key)
+        while len(self._cards) > self._MAX_CARDS:
+            self._cards.popitem(last=False)
+
+    def _insight_ready(self, kind: str, place: str) -> bool:
+        entry = self._insights.get((kind, place))
+        if not entry or time.time() - entry[1] >= CACHE_EXPIRATION:
+            return False
+        task = entry[0]
+        return task.done() and not task.cancelled() and task.exception() is None
+
+    def _drop_insights(self, place: str) -> None:
+        for key in [k for k in self._insights if k[1] == place]:
+            del self._insights[key]
+
+    async def _insight(
+        self,
+        kind: str,
+        place: str,
+        factory: Callable[[], Awaitable[T]],
+        keep: Callable[[T], bool],
+    ) -> T:
+        """Run factory once per (kind, place) and share the result; drop it unless keep(result)."""
+        now = time.time()
+        for key, (task, started) in list(self._insights.items()):
+            if task.done() and now - started >= CACHE_EXPIRATION:
+                del self._insights[key]
+
+        entry = self._insights.get((kind, place))
+        if entry is None or now - entry[1] >= CACHE_EXPIRATION:
+            entry = (asyncio.ensure_future(factory()), now)
+            self._insights[(kind, place)] = entry
+        try:
+            result: T = await asyncio.shield(entry[0])
+        except Exception:
+            if self._insights.get((kind, place)) is entry:
+                del self._insights[(kind, place)]
+            raise
+        if not keep(result) and self._insights.get((kind, place)) is entry:
+            del self._insights[(kind, place)]  # e.g. GPT failed: let the next tap retry
+        return result
+
+    async def _with_chat_units(self, weather: WeatherData, update: Update) -> WeatherData:
+        """A copy of the (shared, cached) data in the chat's display units (config: weather.units)."""
+        units = "metric"
+        try:
+            chat = update.effective_chat
+            weather_cfg = await self.config_manager.get_config(
+                str(chat.id if chat else None), chat.type if chat else "private", module_name="weather"
+            )
+            units = weather_cfg.get("overrides", {}).get("units", "metric")
+        except Exception as e:
+            general_logger.warning(f"Failed to read weather units config: {e}")
+        return replace(weather, units=units)
+
+    # --- /weather --------------------------------------------------------------
 
     async def __call__(self, update: Update, context: CallbackContext[Any, Any, Any, Any]) -> None:
-        """Handle /weather command.
-
-        Sends raw weather data immediately, then edits the message once
-        with clothing advice and headache risk assessment.
-        """
+        """Handle /weather: send the card with its buttons."""
         user_id: Optional[int] = update.effective_user.id if update.effective_user else None
         chat_id: Optional[int] = update.effective_chat.id if update.effective_chat else None
 
@@ -572,7 +961,7 @@ class WeatherCommandHandler:
             weather_data = await self.weather_api.fetch_weather(city)
             if not weather_data:
                 if update.message:
-                    await update.message.reply_text("Не вдалося отримати дані про погоду.")
+                    await update.message.reply_text("Не вдалося отримати дані про погоду 😕 Перевірте назву міста.")
                 return
 
             # Remember the city only once it is known to work
@@ -582,68 +971,16 @@ class WeatherCommandHandler:
                 except Exception as e:
                     error_logger.error(f"Failed to save weather location: {e}")
 
-            # Apply the chat's display units preference (config: weather.units)
-            try:
-                chat_type = update.effective_chat.type if update.effective_chat else "private"
-                weather_cfg = await self.config_manager.get_config(
-                    str(chat_id), chat_type, module_name="weather"
-                )
-                weather_data.units = weather_cfg.get("overrides", {}).get("units", "metric")
-            except Exception as e:
-                general_logger.warning(f"Failed to read weather units config: {e}")
-
-            raw_message = await weather_data.format_message_raw()
             if not update.message:
                 return
-            sent_message = await update.message.reply_text(
-                f"{raw_message}\n\n⏳ Завантаження рекомендацій..."
+            weather = await self._with_chat_units(weather_data, update)
+            sent = await update.message.reply_text(
+                await format_main_view(weather),
+                parse_mode=ParseMode.HTML,
+                reply_markup=build_keyboard(VIEW_MAIN, weather.lat, weather.lon),
             )
-
-            try:
-                clothing, headache = await asyncio.gather(
-                    weather_data.get_clothing_advice(update, context),
-                    weather_data.get_headache_risk(self.weather_api, self.geo_api, update, context),
-                    return_exceptions=True,
-                )
-
-                full_message = html.escape(raw_message)
-
-                # Append pressure trend detail if available
-                if isinstance(headache, HeadacheRiskAssessment) and headache.pressure_trend:
-                    trend = headache.pressure_trend
-                    if trend.delta_hpa != 0:
-                        arrow = "↓" if trend.delta_hpa < 0 else "↑"
-                        full_message += f" ({arrow} {abs(trend.delta_hpa):.0f} гПа/3год)"
-
-                # Clothing advice
-                if isinstance(clothing, WeatherCommand) and clothing.clothing_advice:
-                    full_message += f"\n\n👕 {html.escape(clothing.clothing_advice)}"
-
-                # Headache risk
-                if isinstance(headache, HeadacheRiskAssessment):
-                    emoji = _RISK_EMOJIS.get(headache.risk_level, "⚪")
-                    risk_line = f"\n\n🧠 Ризик мігрені: {emoji} {headache.risk_level}"
-                    if headache.explanation:
-                        # Collapsed by default to keep the message short
-                        risk_line += (
-                            f"\n<blockquote expandable>"
-                            f"{html.escape(headache.explanation.strip())}</blockquote>"
-                        )
-                    full_message += risk_line
-
-                # Air quality and the risk breakdown live in a popup only the tapper sees
-                reply_markup = None
-                if isinstance(headache, HeadacheRiskAssessment):
-                    reply_markup = InlineKeyboardMarkup([[InlineKeyboardButton(
-                        "🧠 Деталі (бачите лише ви)",
-                        callback_data=build_headache_details_callback(headache),
-                    )]])
-
-                await sent_message.edit_text(full_message, parse_mode=ParseMode.HTML, reply_markup=reply_markup)
-
-            except Exception as e:
-                error_logger.error(f"Error fetching weather advice: {e}")
-                await sent_message.edit_text(raw_message)
+            if sent is not None:
+                self._remember_card((sent.chat_id, sent.message_id), city)
 
         except httpx.HTTPStatusError as e:
             error_logger.error(f"HTTP status error in weather command: {e}")
@@ -661,3 +998,112 @@ class WeatherCommandHandler:
             error_logger.error(f"Unexpected error in weather command: {e}")
             if update.message:
                 await update.message.reply_text(f"Виникла несподівана помилка при отриманні погоди. {e}.")
+
+    # --- buttons ---------------------------------------------------------------
+
+    async def handle_callback(
+        self,
+        update: Update,
+        context: CallbackContext[Any, Any, Any, Any],
+        view: str,
+        lat: float,
+        lon: float,
+    ) -> None:
+        """Switch the card to another view. Answers the query exactly once."""
+        query = update.callback_query
+        if not query:
+            return
+        answered = False
+
+        async def answer(text: Optional[str] = None) -> None:
+            nonlocal answered
+            if not answered:
+                answered = True
+                await query.answer(text)
+
+        async def edit(text: str, target_view: str, lat_: float, lon_: float, with_keyboard: bool = True) -> None:
+            try:
+                await query.edit_message_text(
+                    text,
+                    parse_mode=ParseMode.HTML,
+                    reply_markup=build_keyboard(target_view, lat_, lon_) if with_keyboard else None,
+                )
+            except BadRequest as e:
+                if "not modified" not in str(e).lower():
+                    raise
+
+        try:
+            message = query.message
+            card_key = (message.chat.id, message.message_id) if message else None
+            city = (self._cards.get(card_key) if card_key else None) or f"{lat},{lon}"
+            place = _place(lat, lon)
+
+            refreshed = False
+            if view == VIEW_REFRESH:
+                refreshed = self.weather_api.invalidate(city, min_age=REFRESH_MIN_AGE)
+                if refreshed:
+                    self._drop_insights(place)
+
+            weather_data = await self.weather_api.fetch_weather(city)
+            if weather_data is None:
+                await answer("Не вдалося отримати погоду 😕 Спробуйте пізніше.")
+                return
+            weather = await self._with_chat_units(weather_data, update)
+            if card_key:
+                self._remember_card(card_key, city)
+            wlat, wlon = weather.lat, weather.lon
+
+            if view in (VIEW_MAIN, VIEW_REFRESH):
+                if view == VIEW_REFRESH:
+                    await answer("🔄 Оновлено" if refreshed else "Дані й так свіжі ✨")
+                await edit(await format_main_view(weather), VIEW_MAIN, wlat, wlon)
+
+            elif view == VIEW_FORECAST:
+                forecast = await self.weather_api.fetch_forecast(city)
+                await edit(await format_forecast_view(weather, forecast), VIEW_FORECAST, wlat, wlon)
+
+            elif view == VIEW_CLOTHES:
+                if not self._insight_ready("clothes", place):
+                    await answer("👕 Підбираю образ…")
+                    await edit(format_clothes_view(weather, None), VIEW_CLOTHES, wlat, wlon, with_keyboard=False)
+                clothing = await self._insight(
+                    "clothes", place,
+                    lambda: weather.get_clothing_advice(update, context),
+                    keep=lambda result: bool(result.clothing_advice),
+                )
+                await edit(format_clothes_view(weather, clothing.clothing_advice), VIEW_CLOTHES, wlat, wlon)
+
+            elif view == VIEW_MIGRAINE:
+                if not self._insight_ready("migraine", place):
+                    await answer("🧠 Рахую ризик…")
+                    await edit(format_migraine_view(weather, None), VIEW_MIGRAINE, wlat, wlon, with_keyboard=False)
+                headache = await self._insight(
+                    "migraine", place,
+                    lambda: weather.get_headache_risk(self.weather_api, self.geo_api, update, context),
+                    keep=lambda result: bool(result.explanation),
+                )
+                await edit(format_migraine_view(weather, headache), VIEW_MIGRAINE, wlat, wlon)
+
+            await answer()
+        except Exception as e:
+            error_logger.error(f"Error handling weather button {view}: {e}", exc_info=True)
+            if not answered:
+                await answer("Щось пішло не так 😕 Спробуйте ще раз.")
+            else:
+                # Don't leave the card stuck on a loading view without buttons
+                try:
+                    await query.edit_message_reply_markup(reply_markup=build_keyboard(VIEW_MAIN, lat, lon))
+                except Exception:
+                    pass
+
+
+async def handle_weather_callback(update: Update, context: CallbackContext[Any, Any, Any, Any]) -> None:
+    """Route a /weather card button press."""
+    query = update.callback_query
+    if not query:
+        return
+    parsed = parse_weather_callback(query.data or "")
+    if not parsed:
+        await query.answer("Ця кнопка застаріла — викличте /weather ще раз.")
+        return
+    await get_weather_handler().handle_callback(update, context, *parsed)
