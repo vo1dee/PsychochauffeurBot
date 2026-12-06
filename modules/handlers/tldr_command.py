@@ -1,33 +1,21 @@
 """TLDR command handler — fetches URL content or summarizes replied message text."""
 
-import html as html_lib
 import re
 from typing import Optional
-from urllib.parse import urlparse, urlunparse
+from urllib.parse import urlparse
 
-import httpx
 from telegram import Update
 from telegram.ext import ContextTypes
 
 from modules.gpt import GPT_MODEL_TEXT, client
+from modules.link_reader import fetch_url_text, fetch_x_post_text
+from modules.social_images import is_x_url
 from modules.logger import error_logger
 from config_v2.compat import get_shared_config_manager
 
 CHUNK_SIZE = 4000
 MAX_CONTENT_LENGTH = 40_000
 URL_PATTERN = re.compile(r'https?://\S+')
-REDDIT_DOMAIN_PATTERN = re.compile(r'https?://(?:www\.)?reddit\.com/', re.IGNORECASE)
-REDDIT_POST_PATTERN = re.compile(r'https?://(?:www\.)?reddit\.com/r/\w+/comments/\w+', re.IGNORECASE)
-
-_BROWSER_HEADERS = {
-    "User-Agent": (
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-        "AppleWebKit/537.36 (KHTML, like Gecko) "
-        "Chrome/124.0.0.0 Safari/537.36"
-    ),
-    "Accept-Language": "en-US,en;q=0.9",
-    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-}
 
 _SYSTEM_PROMPTS = {
     "ukrainian": "Ти асистент, який підсумовує контент. Надай стислий та інформативний підсумок українською мовою.",
@@ -48,131 +36,11 @@ _MERGE_PROMPTS = {
 }
 
 
-async def _fetch_reddit_text(url: str) -> Optional[str]:
-    """Fetch a Reddit post via the public JSON API."""
-    try:
-        parsed = urlparse(url)
-        clean = urlunparse(parsed._replace(query='', fragment=''))
-        json_url = clean.rstrip('/') + '.json'
-        async with httpx.AsyncClient(
-            timeout=httpx.Timeout(15.0),
-            follow_redirects=True,
-            headers={"User-Agent": "TLDRBot/1.0 (summarization; contact: bot@example.com)"},
-        ) as http_client:
-            response = await http_client.get(json_url)
-            response.raise_for_status()
-            data = response.json()
-
-        post = data[0]['data']['children'][0]['data']
-        title = post.get('title', '')
-        selftext = post.get('selftext', '').strip()
-
-        parts = [title]
-        if selftext and selftext != '[removed]' and selftext != '[deleted]':
-            parts.append(selftext)
-
-        # Include top-level comments (up to 10) for context
-        comments = data[1]['data']['children']
-        comment_texts = []
-        for child in comments[:10]:
-            body = child.get('data', {}).get('body', '').strip()
-            if body and body not in ('[removed]', '[deleted]'):
-                comment_texts.append(body)
-        if comment_texts:
-            parts.append("Top comments:\n" + "\n".join(f"- {c}" for c in comment_texts))
-
-        text = '\n\n'.join(parts)
-        if len(text) > MAX_CONTENT_LENGTH:
-            text = text[:MAX_CONTENT_LENGTH]
-        return text if len(text) > 20 else None
-    except Exception as e:
-        error_logger.error(f"Failed to fetch Reddit URL {url}: {e}")
-        return None
-
-
 async def _fetch_url_text(url: str) -> Optional[str]:
-    """Fetch a webpage and return cleaned plain text, or None on failure."""
-    if REDDIT_DOMAIN_PATTERN.match(url):
-        # Follow redirects first (share links use /s/ and redirect to the actual post)
-        resolved = url
-        if not REDDIT_POST_PATTERN.match(url):
-            try:
-                async with httpx.AsyncClient(
-                    timeout=httpx.Timeout(10.0),
-                    follow_redirects=True,
-                    headers={"User-Agent": "TLDRBot/1.0 (summarization; contact: bot@example.com)"},
-                ) as http_client:
-                    resp = await http_client.head(url)
-                    resolved = str(resp.url)
-            except Exception:
-                resolved = url
-        if REDDIT_POST_PATTERN.match(resolved):
-            return await _fetch_reddit_text(resolved)
-        # Fell through (e.g. profile/subreddit page) — try generic fetch below
-
-    html_content = await _fetch_html(url)
-    if html_content is None:
-        return None
-    return _html_to_text(html_content)
-
-
-async def _fetch_html_impersonated(url: str) -> Optional[str]:
-    """Fetch with a real-browser TLS fingerprint (gets past Cloudflare bot checks)."""
-    try:
-        from curl_cffi.requests import AsyncSession
-    except ImportError:
-        return None
-    try:
-        async with AsyncSession(impersonate="chrome", timeout=15) as session:
-            response = await session.get(url, allow_redirects=True)
-        if response.status_code >= 400:
-            error_logger.warning(f"HTTP {response.status_code} fetching {url} (impersonated)")
-            return None
-        return response.text
-    except Exception as e:
-        error_logger.error(f"Failed to fetch URL {url} (impersonated): {e}")
-        return None
-
-
-async def _fetch_html(url: str) -> Optional[str]:
-    """Fetch raw HTML; falls back to browser impersonation when plain httpx is blocked."""
-    try:
-        async with httpx.AsyncClient(
-            timeout=httpx.Timeout(15.0),
-            follow_redirects=True,
-            headers=_BROWSER_HEADERS,
-        ) as http_client:
-            response = await http_client.get(url)
-            response.raise_for_status()
-            return response.text
-    except httpx.HTTPStatusError as e:
-        error_logger.warning(f"HTTP {e.response.status_code} fetching {url}; retrying impersonated")
-    except Exception as e:
-        error_logger.warning(f"Failed to fetch URL {url}: {e}; retrying impersonated")
-    return await _fetch_html_impersonated(url)
-
-
-def _html_to_text(html_content: str) -> Optional[str]:
-    """Strip HTML down to plain text, or None if too little is left."""
-    try:
-        # Remove script/style blocks before stripping tags
-        html_content = re.sub(
-            r'<(script|style)[^>]*>.*?</(script|style)>',
-            ' ',
-            html_content,
-            flags=re.DOTALL | re.IGNORECASE,
-        )
-        text = re.sub(r'<[^>]+>', ' ', html_content)
-        text = html_lib.unescape(text)
-        text = re.sub(r'\s+', ' ', text).strip()
-
-        if len(text) > MAX_CONTENT_LENGTH:
-            text = text[:MAX_CONTENT_LENGTH]
-
-        return text if len(text) > 50 else None
-    except Exception as e:
-        error_logger.error(f"Failed to parse HTML in tldr: {e}")
-        return None
+    """Readable text of the linked page (X post, Reddit post or web page), or None."""
+    if is_x_url(url):
+        return await fetch_x_post_text(url, timeout=15)
+    return await fetch_url_text(url, MAX_CONTENT_LENGTH, timeout=15.0)
 
 
 async def _gpt_call(system_prompt: str, user_content: str) -> Optional[str]:
