@@ -54,6 +54,7 @@ from modules.web_search_tool import (
     WEB_SEARCH_TOOL_RULES,
     make_web_search_handler,
 )
+from modules.link_reader import linked_content_context, message_link_texts
 
 from modules.chat_analysis import (
     get_messages_for_chat_today,
@@ -442,6 +443,10 @@ CONVERSATION_TYPES = {"mention", "private"}
 # Response types that reply to users directly; LANGUAGE_RULE is always appended to their
 # system prompt so that a chat or global config prompt cannot drop it
 USER_FACING_TYPES = {"command", "mention", "private", "random"}
+# Response types that read the links shared in the conversation before answering
+# (random replies don't: they shouldn't pay for page fetches)
+LINK_READER_TYPES = {"command", "mention", "private"}
+LINK_READER_ENABLED = os.getenv("LINK_READER_ENABLED", "1").lower() not in {"0", "false", "no", ""}
 LANGUAGE_RULE = (
     "Language: reply in Ukrainian by default. Short or ambiguous messages that read the same "
     "in Ukrainian and Russian (e.g. \"Ясно\", \"Ок\", \"Да\") count as Ukrainian. "
@@ -693,6 +698,26 @@ def _build_reply_thread(update: Update, chat_history: List[Dict[str, Any]], bot_
 
     thread.reverse()
     return thread
+
+
+async def _link_context_message(
+    update: Update, current_message: str, context_messages: List[Dict[str, Any]]
+) -> Optional[Dict[str, str]]:
+    """Content of the links in the current message, the replied-to message and the reply
+    thread (nearest first), as a system message for the model; None if there are no links."""
+    message = update.message
+    texts: List[Optional[str]] = [current_message, *message_link_texts(message)]
+    texts.extend(message_link_texts(getattr(message, "reply_to_message", None)))
+    # The reply thread / replied-to text, newest first; the last entry is the current message
+    texts.extend(
+        entry.get("content") for entry in reversed(context_messages[:-1])
+        if entry.get("role") in ("user", "assistant")
+    )
+    try:
+        return await linked_content_context(texts)
+    except Exception as e:
+        error_logger.error(f"Reading linked content failed: {e}")
+        return None
 
 
 async def get_context_messages(
@@ -1065,6 +1090,12 @@ async def gpt_response(
             # Add current message to the end of context messages
             context_messages.append(current_user_message)
         
+        # Read the links in the current message and the conversation it continues
+        if LINK_READER_ENABLED and response_type in LINK_READER_TYPES and update.message:
+            link_context = await _link_context_message(update, current_message, context_messages)
+            if link_context:
+                context_messages.insert(len(context_messages) - 1, link_context)
+
         # Prepare messages for GPT
         messages = [
             {"role": "system", "content": system_prompt},

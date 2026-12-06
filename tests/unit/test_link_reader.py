@@ -1,0 +1,238 @@
+"""Tests for reading shared links into the GPT conversation context."""
+
+import functools
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import httpx
+import pytest
+
+from modules import link_reader
+from modules.gpt import _link_context_message
+
+
+@pytest.fixture(autouse=True)
+def clear_cache():
+    link_reader._cache.clear()
+    yield
+    link_reader._cache.clear()
+
+
+class TestFindUrls:
+    def test_finds_urls_in_order_without_trailing_punctuation(self):
+        urls = link_reader.find_urls(["see https://example.com/a.", "and (https://news.site/b)"])
+        assert urls == ["https://example.com/a", "https://news.site/b"]
+
+    def test_same_tweet_on_different_mirrors_counts_once(self):
+        urls = link_reader.find_urls([
+            "https://x.com/IntCyberDigest/status/2129580872013844522?a=ynG&s=20",
+            "@vo1dee хотів відправити:\nhttps://fixupx.com/IntCyberDigest/status/2129580872013844522",
+        ])
+        assert urls == ["https://x.com/IntCyberDigest/status/2129580872013844522?a=ynG&s=20"]
+
+    def test_limit(self):
+        texts = [f"https://site{i}.com/" for i in range(10)]
+        assert len(link_reader.find_urls(texts)) == link_reader.MAX_LINKS
+
+    def test_ignores_non_strings(self):
+        assert link_reader.find_urls([None, 5, MagicMock()]) == []
+
+
+def test_message_link_texts_includes_hidden_text_links():
+    entity = SimpleNamespace(type="text_link", url="https://hidden.example/page")
+    other = SimpleNamespace(type="bold", url=None)
+    message = SimpleNamespace(text="read this", caption=None, entities=[entity, other], caption_entities=None)
+
+    assert link_reader.message_link_texts(message) == ["read this", "https://hidden.example/page"]
+    assert link_reader.message_link_texts(None) == []
+
+
+class TestExtractPageText:
+    PAGE = """
+    <html><head>
+      <title>Fallback title</title>
+      <meta property="og:title" content="Big &amp; important news">
+      <meta name="description" content="Summary of the article">
+      <style>.x{color:red}</style><script>var tracking = 1;</script>
+    </head><body>
+      <nav>Home | World | Sport</nav>
+      <header>Site header</header>
+      <article><h1>Headline</h1><p>First paragraph of the article that matters a lot.</p>
+      <p>Second paragraph with more details about what happened today in the city.</p>
+      <p>Third paragraph explaining the consequences for everyone involved here.</p></article>
+      <footer>Copyright</footer>
+    </body></html>
+    """
+
+    def test_keeps_title_description_and_article_text(self):
+        text = link_reader.extract_page_text(self.PAGE)
+        assert text.startswith("Title: Big & important news\nDescription: Summary of the article")
+        assert "First paragraph of the article" in text
+        assert "Third paragraph" in text
+
+    def test_drops_navigation_scripts_and_styles(self):
+        text = link_reader.extract_page_text(self.PAGE)
+        for junk in ("Home | World", "Site header", "Copyright", "tracking", "color:red"):
+            assert junk not in text
+
+    def test_truncates(self):
+        page = "<html><body><p>" + "word " * 5000 + "</p></body></html>"
+        text = link_reader.extract_page_text(page, max_chars=500)
+        assert len(text) <= 501 and text.endswith("…")
+
+    def test_empty_page(self):
+        assert link_reader.extract_page_text("<html><body></body></html>") is None
+
+
+class TestFormatTweets:
+    def test_fxtwitter_with_quote_and_media(self):
+        data = {
+            "code": 200,
+            "tweet": {
+                "text": "Major breach disclosed",
+                "created_at": "Sat Dec 06 14:00:00 +0000 2026",
+                "author": {"name": "Cyber Digest", "screen_name": "IntCyberDigest"},
+                "media": {"all": [{"type": "photo", "url": "u", "altText": "Screenshot of a leak"}]},
+                "quote": {"text": "Original report", "author": {"name": "Researcher", "screen_name": "res"}},
+            },
+        }
+        text = link_reader.format_fxtwitter(data)
+        assert "Author: Cyber Digest (@IntCyberDigest)" in text
+        assert "Text: Major breach disclosed" in text
+        assert "1 photo(s)" in text and "Screenshot of a leak" in text
+        assert "Quoted post:" in text and "Original report" in text
+
+    def test_fxtwitter_without_tweet(self):
+        assert link_reader.format_fxtwitter({"code": 404}) is None
+
+    def test_vxtwitter(self):
+        data = {"text": "hello", "user_name": "A", "user_screen_name": "a", "media_extended": [{"type": "video"}]}
+        text = link_reader.format_vxtwitter(data)
+        assert "Author: A (@a)" in text and "Text: hello" in text and "1 video(s)" in text
+
+    @pytest.mark.asyncio
+    async def test_fetch_falls_back_to_vxtwitter(self):
+        responses = [{"code": 404}, {"text": "from vx", "user_screen_name": "a"}]
+        with patch.object(link_reader, "_get_json", AsyncMock(side_effect=responses)) as get_json:
+            text = await link_reader.fetch_x_post_text("https://fixupx.com/a/status/123")
+        assert "from vx" in text
+        assert "api.fxtwitter.com/status/123" in get_json.await_args_list[0].args[0]
+
+
+class TestPublicUrls:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("url", [
+        "http://127.0.0.1/admin", "http://localhost:8080/", "http://10.0.0.5/", "http://192.168.1.1/",
+        "http://169.254.169.254/latest/meta-data/", "http://[::1]/", "ftp://example.com/", "http://printer.local/",
+    ])
+    async def test_refuses_private_hosts(self, url):
+        assert not await link_reader.is_public_url(url)
+
+    @pytest.mark.asyncio
+    async def test_accepts_public_ip(self):
+        assert await link_reader.is_public_url("https://93.184.215.14/page")
+
+
+def _mock_client(handler):
+    return functools.partial(httpx.AsyncClient, transport=httpx.MockTransport(handler))
+
+
+class TestFetchHtml:
+    @pytest.mark.asyncio
+    async def test_reads_html_page(self):
+        def handler(request):
+            return httpx.Response(200, headers={"content-type": "text/html"}, text="<p>hi</p>")
+
+        with patch.object(link_reader.httpx, "AsyncClient", _mock_client(handler)), \
+                patch.object(link_reader, "is_public_url", AsyncMock(return_value=True)):
+            assert await link_reader.fetch_html("https://example.com/") == "<p>hi</p>"
+
+    @pytest.mark.asyncio
+    async def test_redirect_to_private_address_is_refused(self):
+        requested = []
+
+        def handler(request):
+            requested.append(str(request.url))
+            return httpx.Response(302, headers={"location": "http://127.0.0.1/secret"})
+
+        async def public(url):
+            return "127.0.0.1" not in url
+
+        with patch.object(link_reader.httpx, "AsyncClient", _mock_client(handler)), \
+                patch.object(link_reader, "is_public_url", public):
+            assert await link_reader.fetch_html("https://example.com/go") is None
+        assert requested == ["https://example.com/go"]
+
+    @pytest.mark.asyncio
+    async def test_skips_non_text_content(self):
+        def handler(request):
+            return httpx.Response(200, headers={"content-type": "image/png"}, content=b"\x89PNG")
+
+        with patch.object(link_reader.httpx, "AsyncClient", _mock_client(handler)), \
+                patch.object(link_reader, "is_public_url", AsyncMock(return_value=True)):
+            assert await link_reader.fetch_html("https://example.com/pic") is None
+
+
+class TestLinkedContentContext:
+    @pytest.mark.asyncio
+    async def test_no_links(self):
+        assert await link_reader.linked_content_context(["just text"]) is None
+
+    @pytest.mark.asyncio
+    async def test_routes_tweets_and_pages(self):
+        with patch.object(link_reader, "fetch_x_post_text", AsyncMock(return_value="Text: tweet body")), \
+                patch.object(link_reader, "fetch_url_text", AsyncMock(return_value="Title: Article")):
+            message = await link_reader.linked_content_context([
+                "https://fixupx.com/a/status/1 and https://news.example/story",
+            ])
+        assert message["role"] == "system"
+        assert "Text: tweet body" in message["content"]
+        assert "Title: Article" in message["content"]
+
+    @pytest.mark.asyncio
+    async def test_failed_link_is_reported(self):
+        with patch.object(link_reader, "fetch_url_text", AsyncMock(return_value=None)):
+            message = await link_reader.linked_content_context(["https://news.example/story"])
+        assert "could not be loaded" in message["content"]
+
+    @pytest.mark.asyncio
+    async def test_media_files_are_skipped(self):
+        assert await link_reader.linked_content_context(["https://cdn.example/cat.jpg"]) is None
+
+    @pytest.mark.asyncio
+    async def test_results_are_cached(self):
+        fetch = AsyncMock(return_value="Title: Article")
+        with patch.object(link_reader, "fetch_url_text", fetch):
+            await link_reader.read_link("https://news.example/story")
+            await link_reader.read_link("https://news.example/story")
+        assert fetch.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_gpt_reads_link_from_replied_bot_message():
+    """The chat case: '@bot нам пізда?' in reply to the bot's fixupx repost."""
+    reply = SimpleNamespace(
+        text="@vo1dee хотів відправити:\nhttps://fixupx.com/IntCyberDigest/status/2129580872013844522",
+        caption=None, entities=None, caption_entities=None,
+    )
+    update = MagicMock()
+    update.message = SimpleNamespace(
+        text="@psychochauffeur_bot нам пізда?", caption=None, entities=None,
+        caption_entities=None, reply_to_message=reply,
+    )
+    context_messages = [
+        {"role": "system", "content": "Recent messages: https://unrelated.example/x"},
+        {"role": "assistant", "content": reply.text},
+        {"role": "user", "content": "Maksym: нам пізда?"},
+    ]
+    seen = []
+
+    async def fake_read(url):
+        seen.append(url)
+        return "Text: tweet body"
+
+    with patch.object(link_reader, "read_link", fake_read):
+        message = await _link_context_message(update, "Maksym: нам пізда?", context_messages)
+
+    assert seen == ["https://fixupx.com/IntCyberDigest/status/2129580872013844522"]
+    assert "tweet body" in message["content"]
