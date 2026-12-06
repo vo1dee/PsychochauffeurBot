@@ -15,7 +15,8 @@ import hashlib
 from PIL import Image
 import httpx
 import pytz
-from telegram import Update
+from telegram import Update, ReactionTypeEmoji
+from telegram.constants import ReactionEmoji
 from telegram.error import BadRequest, TelegramError
 from telegram.ext import CallbackContext
 from typing import Any
@@ -447,6 +448,28 @@ USER_FACING_TYPES = {"command", "mention", "private", "random"}
 # (random replies don't: they shouldn't pay for page fetches)
 LINK_READER_TYPES = {"command", "mention", "private"}
 LINK_READER_ENABLED = os.getenv("LINK_READER_ENABLED", "1").lower() not in {"0", "false", "no", ""}
+# Response types that may put a Telegram reaction on the message they answer, with or
+# instead of a text reply (a reply that starts with REACTION_MARKER, or is a lone emoji)
+REACTION_TYPES = {"mention", "private", "random"}
+# Free reaction emoji Telegram accepts, keyed without the U+FE0F variation selector
+# that models tend to add (e.g. "❤️" for "❤")
+_REACTION_EMOJI = {e.value.replace("\ufe0f", ""): e.value for e in ReactionEmoji}
+_REACTION_MARKER_RE = re.compile(r"\[react:\s*([^\]\s]+)\s*\]", re.IGNORECASE)
+REACTION_RULE = (
+    "Reactions: you can put a Telegram reaction on the message you are answering by "
+    "starting your reply with [react:EMOJI], using one emoji from this list: "
+    + " ".join(_REACTION_EMOJI.values())
+    + ". Use them now and then, the way people do in a chat, not on every reply: e.g. 🔥 for "
+    "good news, 🤣 for a joke, ❤ or 🙏 for thanks, 🤯 for something surprising, 👍 or 👌 for "
+    "agreement. When the latest message needs no answer because it only acknowledges or wraps "
+    "up the exchange (e.g. \"ок\", \"ага, поняв\", \"дякую\", \"лол\"), reply with the "
+    "reaction alone, e.g. \"[react:👍]\", and no text. If it asks something or adds anything "
+    "to discuss, answer in text as usual (with or without a reaction)."
+)
+RANDOM_REACTION_RULE = (
+    "Nobody asked you to join, so a reaction alone is often enough; add text only when "
+    "you have something worth saying."
+)
 LANGUAGE_RULE = (
     "Language: reply in Ukrainian by default. Short or ambiguous messages that read the same "
     "in Ukrainian and Russian (e.g. \"Ясно\", \"Ок\", \"Да\") count as Ukrainian. "
@@ -990,6 +1013,31 @@ async def _complete_with_tools(
     return (response["choices"][0]["message"].get("content") or "").strip()
 
 
+def _split_reaction(text: str) -> Tuple[Optional[str], str]:
+    """Split a reply into the reaction it asks for (see REACTION_RULE) and the text to send.
+    A reply that is a lone reaction emoji counts as a reaction too."""
+    text = text or ""
+    match = _REACTION_MARKER_RE.search(text)
+    if match:
+        emoji = _REACTION_EMOJI.get(match.group(1).replace("\ufe0f", ""))
+        rest = re.sub(r"[ \t]{2,}", " ", text[:match.start()] + text[match.end():]).strip()
+        # An emoji Telegram does not offer as a reaction is kept as the text when nothing else is left
+        return emoji, rest or ("" if emoji else match.group(1))
+    emoji = _REACTION_EMOJI.get(text.strip().replace("\ufe0f", ""))
+    if emoji:
+        return emoji, ""
+    return None, text
+
+
+async def _react_to_message(message: Any, emoji: str) -> bool:
+    """Put a reaction on the message; False if Telegram refused (e.g. reactions are limited in the chat)."""
+    try:
+        return bool(await message.set_reaction(ReactionTypeEmoji(emoji)))
+    except TelegramError as e:
+        general_logger.info(f"Could not react with {emoji}, replying with text instead: {e}")
+        return False
+
+
 async def _reply_markdown_or_plain(message: Any, text: str) -> Any:
     """Reply with Markdown; if Telegram rejects the entities, resend as plain text."""
     try:
@@ -1112,6 +1160,11 @@ async def gpt_response(
             )
             if _needs_privacy_rule(update, messages):
                 messages[0]["content"] = f"{messages[0]['content']}\n\n{PRIVACY_RULE}"
+        can_react = effective_response_type in REACTION_TYPES and bool(update.message) and not return_text
+        if can_react:
+            messages[0]["content"] = f"{messages[0]['content']}\n\n{REACTION_RULE}"
+            if effective_response_type == "random":
+                messages[0]["content"] = f"{messages[0]['content']} {RANDOM_REACTION_RULE}"
 
         # Call GPT API (with the weather tool for conversational response types)
         if effective_response_type in WEATHER_TOOL_RESPONSE_TYPES:
@@ -1143,6 +1196,7 @@ async def gpt_response(
             )
             response_text = (response["choices"][0]["message"].get("content") or "").strip()
         response_text = sanitize_response_text(response_text, keep_cjk=_asks_for_cjk(messages))
+        reaction, response_text = _split_reaction(response_text) if can_react else (None, response_text)
         
         # Check if response is too long for Telegram
         if len(response_text) > MAX_TELEGRAM_MESSAGE_LENGTH:
@@ -1154,7 +1208,7 @@ async def gpt_response(
         # Log the response
         bot_username = context.bot.username if context.bot and context.bot.username else "PsychochauffeurBot"
         chat_logger.info(
-            response_text,
+            f"[react:{reaction}] {response_text}".strip() if reaction else response_text,
             extra={
                 'chat_id': update.effective_chat.id if update.effective_chat else "unknown",
                 'chattitle': update.effective_chat.title if update.effective_chat and update.effective_chat.title else f"Private_{chat_id}",
@@ -1167,7 +1221,11 @@ async def gpt_response(
             return str(response_text) if response_text else None
         else:
             sent_message = None
-            if update.message:
+            if update.message and reaction and not await _react_to_message(update.message, reaction):
+                # Reactions refused in this chat: a reaction-only reply is sent as the emoji instead
+                response_text = response_text or reaction
+                reaction = None
+            if update.message and response_text:
                 sent_message = await _reply_markdown_or_plain(update.message, response_text)
                 # Same dog sticker as for user messages when the assistant posts an AliExpress link
                 await send_aliexpress_sticker_if_needed(sent_message or update.message, response_text)
@@ -1175,8 +1233,9 @@ async def gpt_response(
             # Store bot response in chat history for context; is_gpt lets replies to it continue the conversation
             from modules.utils import chat_history_manager
             if update.effective_chat:
+                # Kept in REACTION_RULE's form so later turns see which reactions the bot gave
                 chat_history_manager.add_message(update.effective_chat.id, {
-                    'text': response_text,
+                    'text': f"[react:{reaction}] {response_text}".strip() if reaction else response_text,
                     'is_user': False,
                     'is_gpt': True,
                     'user_id': None,
