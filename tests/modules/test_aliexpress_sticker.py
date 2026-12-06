@@ -20,6 +20,10 @@ class TestContainsAliexpressUrl:
         "https://a.aliexpress.com/_abc",
         "https://WWW.AliExpress.com/item/1.html",
         "[товар](https://www.aliexpress.com/item/1.html)",
+        "ось NanoKVM: https://ja.aliexpress.com/i/1005008597602453.html",
+        "NanoKVM-PCIe: https://de.aliexpress.com/item/1005008498803039.html",
+        "https://aliexpress.ru/item/1.html",
+        "https://aliexpress.com",
     ])
     def test_detects_aliexpress_links(self, text):
         assert contains_aliexpress_url(text)
@@ -30,6 +34,7 @@ class TestContainsAliexpressUrl:
         "без посилань",
         "https://example.com/aliexpress.com/item",
         "https://notaliexpress.com/item",
+        "https://aliexpress.com.evil.example/item",
         "aliexpress.com без протоколу",
     ])
     def test_ignores_other_text(self, text):
@@ -129,7 +134,7 @@ class TestAssistantReplySticker:
     @pytest.mark.asyncio
     async def test_sticker_sent_after_reply_with_aliexpress_link(self):
         update, sent_message = await self._run_gpt_response(
-            "Ось варіант: https://www.aliexpress.com/item/1005001.html"
+            "Ось NanoKVM на Алі: https://ja.aliexpress.com/i/1005008597602453.html"
         )
         sent_message.reply_sticker.assert_awaited_once_with(sticker=Stickers.ALIEXPRESS)
         update.message.reply_sticker.assert_not_awaited()

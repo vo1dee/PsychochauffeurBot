@@ -161,19 +161,24 @@ def extract_urls(text: str) -> List[str]:
     general_logger.info(f"Extracted URLs from text: {urls}")
     return urls
 
-ALIEXPRESS_URL_PREFIXES = (
-    'https://aliexpress.com/',
-    'https://www.aliexpress.com/',
-    'https://m.aliexpress.com/',
-    'https://a.aliexpress.com/',
-)
+# Any subdomain counts: www., m., a., and language versions such as ja., de., es.
+ALIEXPRESS_DOMAINS = ('aliexpress.com', 'aliexpress.ru', 'aliexpress.us')
+
+
+def is_aliexpress_url(url: str) -> bool:
+    """Return True if the URL points to AliExpress (any subdomain)."""
+    try:
+        host = (urlparse(url).hostname or '').lower()
+    except ValueError:
+        return False
+    return any(host == domain or host.endswith('.' + domain) for domain in ALIEXPRESS_DOMAINS)
 
 
 def contains_aliexpress_url(text: Optional[str]) -> bool:
     """Return True if the text contains at least one AliExpress link."""
     if not text:
         return False
-    return any(url.lower().startswith(ALIEXPRESS_URL_PREFIXES) for url in extract_urls(text))
+    return any(is_aliexpress_url(url) for url in extract_urls(text))
 
 
 async def send_aliexpress_sticker_if_needed(message: Any, text: Optional[str]) -> bool:
