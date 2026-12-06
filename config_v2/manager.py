@@ -374,6 +374,16 @@ class ConfigManager:
             ),
             "max_tokens": 1500,
         }),
+        ("gpt", "command", {
+            "system_prompt": (
+                "You are a helpful assistant answering one-off questions sent with "
+                "the /ask command. Give a concise, direct answer: 1-3 short sentences "
+                "or a brief list. Skip preambles, disclaimers and follow-up questions "
+                "unless the user explicitly asks for detail. If the user's request "
+                "appears to be in Russian, respond in Ukrainian instead. Do not reply "
+                "in Russian under any circumstance."
+            ),
+        }),
         ("gpt", "mention", {
             "system_prompt": (
                 "You are a helpful assistant who responds to mentions in group chats. "

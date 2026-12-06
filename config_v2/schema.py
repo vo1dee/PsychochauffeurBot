@@ -137,7 +137,9 @@ class GPTConfig(BaseModel):
             system_prompt=(
                 "You are a helpful assistant answering one-off questions sent with "
                 "the /ask command. Give a concise, direct answer: 1-3 short sentences "
-                "or a brief list. Skip preambles, disclaimers and follow-up questions "
+                "or a brief list. Include the key details the person would obviously "
+                "ask next (e.g. for \"when is the update\": the date and what it "
+                "brings). Skip preambles, disclaimers and follow-up questions "
                 "unless the user explicitly asks for detail. If the user's request "
                 "appears to be in Russian, respond in Ukrainian instead. Do not reply "
                 "in Russian under any circumstance."

@@ -91,6 +91,7 @@ DEFAULT_PROMPTS = {
     "gpt_summary": "Summarize the given text concisely while preserving key information.",
     "command": """You are a helpful assistant answering one-off questions.
     Give a concise, direct answer: 1-3 short sentences or a brief list.
+    Include the key details the person would obviously ask next (e.g. for "when is the update": the date and what it brings).
     Skip preambles, disclaimers and follow-up questions unless the user explicitly asks for detail.
     If the user's request appears to be in Russian, respond in Ukrainian instead.""",
     "mention": """You are a helpful assistant taking part in a group chat conversation.
