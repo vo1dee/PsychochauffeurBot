@@ -298,3 +298,35 @@ async def test_web_search_handler_enforces_per_request_budget():
 
     assert search.await_count == 2
     assert "error" in results[2]
+
+
+@pytest.mark.asyncio
+async def test_ask_reply_includes_reply_chain_and_background(history):
+    add(history, 1, "older chatter", author="Max")
+    add(history, 2, "ікарус апгрейдять на UE5", author="Stinger")
+    add(history, 3, "може швидше дуплитиметься", author="Stinger")
+    add(history, 4, "а коли апдейт?", reply_to=2, author="Daria")
+    reply = make_reply(4, "а коли апдейт?", from_id=5)
+    update = make_update("/ask", 5, reply_to=reply)
+
+    messages = await get_context_messages(update, make_context(), "command")
+
+    background, question = messages
+    assert background["role"] == "system"
+    assert "Max: older chatter" in background["content"]
+    assert "Stinger: може швидше дуплитиметься" in background["content"]
+    # the replied-to chain is not repeated as background
+    assert "UE5" not in background["content"]
+    assert question["role"] == "user"
+    assert question["content"].index("Stinger: ікарус апгрейдять на UE5") < question["content"].index(
+        "Daria: а коли апдейт?"
+    )
+
+
+@pytest.mark.asyncio
+async def test_ask_reply_not_in_history_uses_telegram_text(history):
+    update = make_update("/ask", 2, reply_to=make_reply(1, "а коли апдейт?", from_id=5))
+
+    messages = await get_context_messages(update, make_context(), "command")
+
+    assert messages == [{"role": "user", "content": "The question refers to this message:\nа коли апдейт?"}]
