@@ -45,6 +45,13 @@ class TestDateParserComprehensive:
         ("2024/01/15", date(2024, 1, 15), "%Y/%m/%d"),
         ("31/12/2023", date(2023, 12, 31), "%d/%m/%Y"),
         ("2023/12/31", date(2023, 12, 31), "%Y/%m/%d"),
+        
+        # Dot-separated European format (DD.MM.YYYY)
+        ("15.01.2024", date(2024, 1, 15), "%d.%m.%Y"),
+        
+        # Single-digit day or month
+        ("2024-1-15", date(2024, 1, 15), "%Y-%m-%d"),
+        ("2024-01-1", date(2024, 1, 1), "%Y-%m-%d"),
     ]
     
     INVALID_DATE_STRINGS = [
@@ -60,11 +67,8 @@ class TestDateParserComprehensive:
         "2024-01-00",      # Invalid day (zero)
         
         # Wrong formats
-        "15.01.2024",      # Dots instead of dashes/slashes
         "15 01 2024",      # Spaces
         "Jan 15, 2024",    # Text format
-        "2024-1-15",       # Single digit month
-        "2024-01-1",       # Single digit day
         "24-01-15",        # Two-digit year
         
         # Completely invalid
@@ -187,7 +191,7 @@ class TestDateParserComprehensive:
             ("32-01-2024", None),
             ("", None),
             (None, None),
-            ("15.01.2024", None),
+            ("15.01.2024", "%d.%m.%Y"),
             ("Jan 15, 2024", None),
         ]
         

@@ -96,20 +96,24 @@ class TestApplicationBootstrapper:
             await bootstrapper.configure_services()
     
     @patch('modules.application_bootstrapper.Config')
+    @patch('modules.database.Database')
+    @patch('modules.bot_application.BotApplication')
     @pytest.mark.asyncio
     async def test_configure_services_missing_channel(
         self,
+        mock_bot_app: Mock,
+        mock_database: Mock,
         mock_config: Mock,
         bootstrapper: ApplicationBootstrapper
     ) -> None:
-        """Test service configuration with missing error channel."""
-        # Setup mock with missing channel
+        """The error channel is optional: without one, services still configure."""
         mock_config.TELEGRAM_BOT_TOKEN = "test_token"
         mock_config.ERROR_CHANNEL_ID = ""
         
-        # Execute and verify exception
-        with pytest.raises(RuntimeError, match="Service configuration failed"):
-            await bootstrapper.configure_services()
+        service_registry = await bootstrapper.configure_services()
+        
+        service_config = service_registry.get_service('service_config')
+        assert service_config.error_channel_id is None
     
     @patch('modules.application_bootstrapper.ServiceRegistry')
     @pytest.mark.asyncio

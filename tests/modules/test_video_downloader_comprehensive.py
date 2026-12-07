@@ -691,8 +691,9 @@ class TestVideoDownloaderErrorRecovery:
             
             with patch('os.listdir', return_value=["test_video.mp4"]):
                 with patch('os.path.getsize', return_value=1024):
-                    with patch.object(self.downloader, '_get_video_title', return_value="Test Title"):
-                        # First attempt should fail
+                    with patch.object(self.downloader, '_get_video_title', return_value="Test Title"), \
+                            patch.object(self.downloader, '_fetch_tikwm_data', new=AsyncMock(return_value=None)):
+                        # First attempt should fail (yt-dlp fails; the tikwm fallback has no data)
                         result1 = await self.downloader._download_tiktok_ytdlp(test_url)
                         assert result1 == (None, None)
                         

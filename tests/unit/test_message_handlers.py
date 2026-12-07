@@ -8,6 +8,7 @@ async def test_handle_message_command_ignored() -> None:
     update = MagicMock()
     update.message.text = "/start"
     context = MagicMock()
+    context.bot.send_chat_action = AsyncMock()  # typing indicator
     await message_handlers.handle_message(update, context)  # Should return early, nothing called
 
 @pytest.mark.asyncio
@@ -16,6 +17,7 @@ async def test_handle_message_translation_command(mock_update: typing.Any, mock_
     update.message.text = "бля!"
     update.message.from_user.id = 1
     context = MagicMock()
+    context.bot.send_chat_action = AsyncMock()  # typing indicator
     
     # Mock the service registry in context
     mock_service_registry = MagicMock()
@@ -32,6 +34,7 @@ async def test_handle_message_restriction(mock_update: typing.Any, mock_context:
     update.message.text = "Ы forbidden"
     update.message.from_user.id = 1
     context = MagicMock()
+    context.bot.send_chat_action = AsyncMock()  # typing indicator
     
     # Mock the service registry in context
     mock_service_registry = MagicMock()
@@ -48,6 +51,7 @@ async def test_handle_message_gpt_response(mock_update: typing.Any, mock_context
     update.message.text = "hello bot"
     update.message.from_user.id = 1
     context = MagicMock()
+    context.bot.send_chat_action = AsyncMock()  # typing indicator
     
     # Mock the service registry in context
     mock_service_registry = MagicMock()
@@ -66,6 +70,7 @@ async def test_handle_message_random_gpt(mock_update: typing.Any, mock_context: 
     update.message.from_user.id = 1
     update.effective_chat.type = "group"  # Set chat type to group
     context = MagicMock()
+    context.bot.send_chat_action = AsyncMock()  # typing indicator
     
     # Mock the service registry in context
     mock_service_registry = MagicMock()
@@ -84,6 +89,7 @@ async def test_handle_message_modified_links(mock_update: typing.Any, mock_conte
     update.message.text = "check this link"
     update.message.from_user.id = 1
     context = MagicMock()
+    context.bot.send_chat_action = AsyncMock()  # typing indicator
     
     # Mock the service registry in context
     mock_service_registry = MagicMock()
@@ -124,6 +130,7 @@ async def test_process_urls_calls_construct_and_send_message() -> None:
     update.effective_chat.id = 1
     update.message.from_user.username = "user"
     context = MagicMock()
+    context.bot.send_chat_action = AsyncMock()  # typing indicator
     with patch("modules.handlers.message_handlers.construct_and_send_message", new=AsyncMock()) as mock_send:
         await message_handlers.process_urls(update, context, ["http://example.com"], "msg")
         mock_send.assert_awaited_once() 

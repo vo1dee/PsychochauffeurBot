@@ -101,7 +101,9 @@ class TestMessageHandlerServiceIntegration:
         
         # Verify the flow
         mock_update_history.assert_called_once_with(12345, "Hello, this is a test message")
-        mock_should_restrict.assert_called_once_with("Hello, this is a test message")
+        mock_should_restrict.assert_called_once_with(
+            "Hello, this is a test message", ban_words=[], ban_symbols=[]
+        )
         mock_process_content.assert_called_once_with("Hello, this is a test message")
         mock_needs_gpt.assert_called_once()
         mock_chat_history.add_message.assert_called_once()

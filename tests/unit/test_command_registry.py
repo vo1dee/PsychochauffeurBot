@@ -7,6 +7,8 @@ Tests command registration, categorization, discovery, and help generation.
 import pytest
 import pytest_asyncio
 from unittest.mock import Mock, AsyncMock, patch
+
+from telegram.constants import ChatAction
 from typing import Any, List
 
 from modules.command_registry import CommandRegistry, CommandInfo, CommandCategory
@@ -45,12 +47,16 @@ class TestCommandRegistry:
     
     @pytest.mark.asyncio
     async def test_initialization(self, command_registry):
-        """Test CommandRegistry initialization."""
-        await command_registry.initialize()
-        
+        """A new registry is empty; initialize() registers all the bot's commands."""
         assert command_registry._commands == {}
         assert all(len(commands) == 0 for commands in command_registry._categories.values())
         assert command_registry._aliases == {}
+
+        await command_registry.initialize()
+
+        assert {"start", "help", "ask", "analyze", "mystats"} <= set(command_registry._commands)
+        for category, names in command_registry._categories.items():
+            assert all(command_registry._commands[name].category == category for name in names)
     
     @pytest.mark.asyncio
     async def test_shutdown(self, command_registry):
@@ -88,7 +94,8 @@ class TestCommandRegistry:
             admin_only=False,
             group_only=False,
             private_only=False,
-            rate_limit=None
+            rate_limit=None,
+            chat_action=ChatAction.TYPING
         )
     
     def test_register_command_with_aliases(self, command_registry, mock_command_processor):
@@ -138,7 +145,8 @@ class TestCommandRegistry:
             admin_only=True,
             group_only=True,
             private_only=False,
-            rate_limit=60
+            rate_limit=60,
+            chat_action=ChatAction.TYPING
         )
     
     def test_register_duplicate_command(self, command_registry, sample_command_info):
@@ -187,7 +195,7 @@ class TestCommandRegistry:
         """Test registration of GPT commands."""
         with patch('modules.handlers.gpt_commands.ask_gpt_command') as mock_ask, \
              patch('modules.handlers.gpt_commands.analyze_command') as mock_analyze, \
-             patch('modules.handlers.gpt_commands.mystats_command') as mock_stats:
+             patch('modules.stats_command.mystats_command') as mock_stats:
             
             await command_registry.register_gpt_commands()
             
@@ -385,6 +393,7 @@ class TestCommandRegistry:
         assert CommandCategory.GPT in categories
         assert CommandCategory.UTILITY in categories
         assert CommandCategory.SPEECH in categories
+        assert CommandCategory.RECAP in categories
         assert CommandCategory.ADMIN in categories
     
     def test_get_category_stats(self, command_registry, sample_command_info):
@@ -524,14 +533,16 @@ class TestCommandCategory:
         assert CommandCategory.GPT.value == "gpt"
         assert CommandCategory.UTILITY.value == "utility"
         assert CommandCategory.SPEECH.value == "speech"
+        assert CommandCategory.RECAP.value == "recap"
         assert CommandCategory.ADMIN.value == "admin"
     
     def test_category_enumeration(self):
         """Test that we can enumerate all categories."""
         categories = list(CommandCategory)
-        assert len(categories) == 5
+        assert len(categories) == 6
         assert CommandCategory.BASIC in categories
         assert CommandCategory.GPT in categories
         assert CommandCategory.UTILITY in categories
         assert CommandCategory.SPEECH in categories
+        assert CommandCategory.RECAP in categories
         assert CommandCategory.ADMIN in categories

@@ -67,7 +67,7 @@ class TestLocationHandler(unittest.IsolatedAsyncioTestCase):
 
     @patch('modules.handlers.message_handlers.error_logger')
     async def test_handle_location_sticker_failure_fallback(self, mock_error_logger: Any) -> None:
-        """Test that handle_location falls back to text when sticker fails."""
+        """Test that handle_location reports the error in text when the sticker fails."""
         # Make reply_sticker raise an exception
         self.message.reply_sticker.side_effect = Exception("Sticker error")
         
@@ -79,8 +79,10 @@ class TestLocationHandler(unittest.IsolatedAsyncioTestCase):
         # Verify that error was logged
         mock_error_logger.error.assert_called_once()
         
-        # Verify that fallback text was sent
-        self.message.reply_text.assert_called_once_with("📍 Location received!")
+        # Verify that the error notice was sent instead
+        self.message.reply_text.assert_called_once_with(
+            "❌ Error occurred. This has been reported to the developer."
+        )
 
     async def test_handle_location_logs_coordinates(self) -> None:
         """Test that handle_location logs the location coordinates."""

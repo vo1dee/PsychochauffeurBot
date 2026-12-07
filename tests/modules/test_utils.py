@@ -42,13 +42,16 @@ class TestDateParser:
         assert DateParser.parse_date("  2024-01-15  ") == date(2024, 1, 15)
         assert DateParser.parse_date("\t15-01-2024\n") == date(2024, 1, 15)
         
+    def test_parse_date_single_digit_and_dot_formats(self):
+        """Single-digit days/months and dot-separated dates are accepted."""
+        assert DateParser.parse_date("2024-1-15") == date(2024, 1, 15)
+        assert DateParser.parse_date("15-1-2024") == date(2024, 1, 15)
+        assert DateParser.parse_date("2024/1/15") == date(2024, 1, 15)
+        assert DateParser.parse_date("15.01.2024") == date(2024, 1, 15)
+
     def test_parse_date_invalid_formats(self):
         """Test parsing dates with invalid formats raises ValueError."""
         invalid_dates = [
-            "2024-1-15",      # Single digit month
-            "15-1-2024",      # Single digit month
-            "2024/1/15",      # Single digit month with slash
-            "15.01.2024",     # Dot separator
             "Jan 15, 2024",   # Text format
             "15 Jan 2024",    # Text format
             "2024-13-01",     # Invalid month

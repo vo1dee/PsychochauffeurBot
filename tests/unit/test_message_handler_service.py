@@ -145,7 +145,7 @@ class TestTextMessageHandler:
         
         # Verify
         mock_update_history.assert_called_once_with(123, "Test message")
-        mock_should_restrict.assert_called_once_with("Test message")
+        mock_should_restrict.assert_called_once_with("Test message", ban_words=[], ban_symbols=[])
         mock_process_content.assert_called_once_with("Test message")
         mock_needs_gpt.assert_called_once()
     

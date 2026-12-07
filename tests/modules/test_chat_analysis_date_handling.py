@@ -42,11 +42,12 @@ async def test_get_messages_for_chat_single_date_timezone_handling():
     ])
     
     # Create a mock pool that returns our mock connection
-    mock_pool = AsyncMock()
-    mock_pool.acquire = AsyncMock(return_value=AsyncContextManagerMock(mock_conn))
+    mock_pool = MagicMock()
+    # asyncpg's pool.acquire() returns an async context manager (not a coroutine)
+    mock_pool.acquire = MagicMock(return_value=AsyncContextManagerMock(mock_conn))
     
     # Patch the database pool
-    with patch('modules.chat_analysis.Database.get_pool', return_value=mock_pool):
+    with patch('modules.chat_analysis.Database.get_pool', new=AsyncMock(return_value=mock_pool)):
         result = await get_messages_for_chat_single_date(
             chat_id=12345,
             target_date=date(2025, 8, 20)
@@ -69,10 +70,11 @@ async def test_get_messages_for_chat_single_date_empty_result():
     mock_conn.fetch = AsyncMock(return_value=[])
     
     # Create a mock pool that returns our mock connection
-    mock_pool = AsyncMock()
-    mock_pool.acquire = AsyncMock(return_value=AsyncContextManagerMock(mock_conn))
+    mock_pool = MagicMock()
+    # asyncpg's pool.acquire() returns an async context manager (not a coroutine)
+    mock_pool.acquire = MagicMock(return_value=AsyncContextManagerMock(mock_conn))
     
-    with patch('modules.chat_analysis.Database.get_pool', return_value=mock_pool):
+    with patch('modules.chat_analysis.Database.get_pool', new=AsyncMock(return_value=mock_pool)):
         result = await get_messages_for_chat_single_date(
             chat_id=12345,
             target_date=date(2025, 1, 1)
@@ -92,10 +94,11 @@ async def test_get_messages_for_chat_single_date_string_input():
     ])
     
     # Create a mock pool that returns our mock connection
-    mock_pool = AsyncMock()
-    mock_pool.acquire = AsyncMock(return_value=AsyncContextManagerMock(mock_conn))
+    mock_pool = MagicMock()
+    # asyncpg's pool.acquire() returns an async context manager (not a coroutine)
+    mock_pool.acquire = MagicMock(return_value=AsyncContextManagerMock(mock_conn))
     
-    with patch('modules.chat_analysis.Database.get_pool', return_value=mock_pool):
+    with patch('modules.chat_analysis.Database.get_pool', new=AsyncMock(return_value=mock_pool)):
         # Test with string date
         result = await get_messages_for_chat_single_date(
             chat_id=54321,

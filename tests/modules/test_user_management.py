@@ -10,7 +10,7 @@ from telegram import Update, Chat, Message, User, ChatPermissions
 from telegram.ext import CallbackContext
 from telegram.error import TelegramError
 
-from modules.user_management import restrict_user, LOCAL_TZ, RESTRICT_DURATION_RANGE
+from modules.user_management import restrict_user, RESTRICT_DURATION_RANGE
 
 
 class TestUserManagement:
@@ -30,11 +30,6 @@ class TestUserManagement:
     def mock_context(self):
         """Create a mock context."""
         return Mock(spec=CallbackContext)
-    
-    def test_local_timezone_constant(self):
-        """Test that LOCAL_TZ is properly configured."""
-        assert LOCAL_TZ.zone == 'Europe/Kyiv'
-        assert isinstance(LOCAL_TZ, pytz.BaseTzInfo)
     
     def test_restrict_duration_range_constant(self):
         """Test that RESTRICT_DURATION_RANGE is properly configured."""
@@ -96,7 +91,7 @@ class TestUserManagementIntegration:
         
         context = Mock(spec=CallbackContext)
         
-        with patch('modules.user_management.config_manager') as mock_config:
+        with patch('modules.user_management.get_shared_config_manager') as mock_config:
             with patch('modules.user_management.general_logger'):
                 await restrict_user(update, context)
                 # Should not raise any errors
@@ -107,22 +102,8 @@ class TestUserManagementIntegration:
         import modules.user_management as um
         
         # Test that constants are available
-        assert hasattr(um, 'LOCAL_TZ')
         assert hasattr(um, 'RESTRICT_DURATION_RANGE')
         
         # Test that functions are available
         assert hasattr(um, 'restrict_user')
         assert callable(um.restrict_user)
-    
-    def test_timezone_functionality(self):
-        """Test timezone functionality."""
-        now = datetime.now()
-        kyiv_time = LOCAL_TZ.localize(now)
-        assert kyiv_time.tzinfo.zone == LOCAL_TZ.zone
-        
-        # Test that we can work with timedeltas
-        future_time = kyiv_time + timedelta(minutes=5)
-        assert future_time > kyiv_time
-        
-        # Test timezone zone property
-        assert LOCAL_TZ.zone == 'Europe/Kyiv'

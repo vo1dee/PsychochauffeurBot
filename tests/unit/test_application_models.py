@@ -60,11 +60,12 @@ class TestServiceConfiguration:
     
     def test_empty_error_channel_id(self) -> None:
         """Test configuration with empty error channel ID."""
-        with pytest.raises(ValueError, match="error_channel_id is required"):
-            ServiceConfiguration(
-                telegram_token="test_token",
-                error_channel_id=""
-            )
+        # The error channel is optional
+        config = ServiceConfiguration(
+            telegram_token="test_token",
+            error_channel_id=""
+        )
+        assert config.error_channel_id == ""
     
     def test_none_telegram_token(self) -> None:
         """Test configuration with None telegram token."""
@@ -76,11 +77,12 @@ class TestServiceConfiguration:
     
     def test_none_error_channel_id(self) -> None:
         """Test configuration with None error channel ID."""
-        with pytest.raises(ValueError, match="error_channel_id is required"):
-            ServiceConfiguration(
-                telegram_token="test_token",
-                error_channel_id=None  # type: ignore
-            )
+        # The error channel is optional
+        config = ServiceConfiguration(
+            telegram_token="test_token",
+            error_channel_id=None  # type: ignore
+        )
+        assert config.error_channel_id is None
 
 
 class TestMessageContext:

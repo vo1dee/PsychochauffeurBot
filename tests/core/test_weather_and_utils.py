@@ -35,6 +35,16 @@ def _real_weather(city: str = "Kyiv") -> WeatherData:
     )
 
 
+@pytest.fixture(autouse=True)
+def empty_weather_config():
+    """No chat config store in tests: weather helpers fall back to the constants in modules.const."""
+    manager = MagicMock()
+    manager.get_config = AsyncMock(return_value={})
+    with patch('modules.utils.get_shared_config_manager', return_value=manager), \
+            patch('modules.weather.get_shared_config_manager', return_value=manager):
+        yield manager
+
+
 class TestBot(unittest.IsolatedAsyncioTestCase):
 
     def setUp(self) -> None:

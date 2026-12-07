@@ -570,6 +570,9 @@ class TestCommandProcessorIntegration:
         )
         update = Update(update_id=1, message=message)
         context = Mock(spec=CallbackContext)
+        # Commands show a "typing" indicator while they run
+        context.bot = Mock()
+        context.bot.send_chat_action = AsyncMock()
         
         # Get the handler and execute it
         telegram_handlers = processor.get_telegram_handlers()

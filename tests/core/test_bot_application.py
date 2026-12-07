@@ -14,6 +14,19 @@ from modules.service_registry import ServiceRegistry
 from modules.const import Config
 
 
+
+class _FakeApplicationBuilder:
+    """ApplicationBuilder stand-in: every configuration call chains, build() returns app."""
+
+    def __init__(self, app):
+        self._app = app
+
+    def build(self):
+        return self._app
+
+    def __getattr__(self, name):
+        return lambda *args, **kwargs: self
+
 class TestBotApplication:
     """Test cases for BotApplication."""
     
@@ -54,7 +67,7 @@ class TestBotApplication:
         with patch('modules.bot_application.ApplicationBuilder') as mock_builder:
             mock_app = Mock(spec=Application)
             mock_app.bot = Mock(spec=Bot)
-            mock_builder.return_value.token.return_value.build.return_value = mock_app
+            mock_builder.return_value = _FakeApplicationBuilder(mock_app)
             
             # Mock handler registry
             mock_handler_registry = Mock()
@@ -87,7 +100,7 @@ class TestBotApplication:
         with patch('modules.bot_application.ApplicationBuilder') as mock_builder:
             mock_app = Mock(spec=Application)
             mock_app.bot = Mock(spec=Bot)
-            mock_builder.return_value.token.return_value.build.return_value = mock_app
+            mock_builder.return_value = _FakeApplicationBuilder(mock_app)
             
             with patch.object(Config, 'TELEGRAM_BOT_TOKEN', 'test_token'):
                 with pytest.raises(RuntimeError, match="Service init failed"):
@@ -176,7 +189,9 @@ class TestBotApplication:
             await bot_app.shutdown()
             
             mock_app.stop.assert_called_once()
-            mock_service_registry.shutdown_services.assert_called_once()
+            # The bootstrapper shuts the service registry down; BotApplication is one of
+            # its services, so calling it from here would recurse
+            mock_service_registry.shutdown_services.assert_not_called()
             mock_shutdown.assert_called_once()
             assert bot_app.is_running is False
     

@@ -1,63 +1,56 @@
 """Integration tests for the analyze command."""
 import pytest
-from datetime import datetime, date, timedelta
-from unittest.mock import AsyncMock, patch, MagicMock
-
-from telegram import Update, Message, Chat, User
-from telegram.ext import CallbackContext
+from datetime import datetime, date
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from modules.gpt import analyze_command
 
+
 @pytest.fixture
 def update_fixture():
-    """Fixture for creating a test update."""
-    update = Update(
-        update_id=1,
-        message=Message(
-            message_id=1,
-            date=datetime.now(),
-            chat=Chat(id=-10012345678, type='group'),
-            from_user=User(id=12345, first_name='Test', is_bot=False, username='testuser'),
-            text='/analyze date 2025-08-20'
-        )
-    )
+    """A /analyze date message in a group."""
+    update = MagicMock()
+    update.effective_chat.id = -10012345678
+    update.effective_user.id = 12345
+    update.effective_user.username = "testuser"
+    update.message.text = "/analyze date 2025-08-20"
+    update.message.reply_text = AsyncMock(return_value=MagicMock(edit_text=AsyncMock()))
     return update
+
 
 @pytest.fixture
 def context_fixture():
-    """Fixture for creating a test context."""
-    context = MagicMock(spec=CallbackContext)
-    context.args = ['date', '2025-08-20']
+    context = MagicMock()
+    context.args = ["date", "2025-08-20"]
     return context
+
 
 @pytest.mark.asyncio
 async def test_analyze_command_date(update_fixture, context_fixture):
-    """Test the full flow of the analyze command with a date parameter."""
-    # Mock the database response
+    """/analyze date <date> reads that day's messages, analyzes them and replies with the result."""
     mock_messages = [
-        (datetime(2025, 8, 20, 10, 30, 0), 'testuser', 'Test message 1'),
-        (datetime(2025, 8, 20, 11, 30, 0), 'testuser', 'Test message 2'),
+        (datetime(2025, 8, 20, 10, 30, 0), "testuser", "Test message 1"),
+        (datetime(2025, 8, 20, 11, 30, 0), "testuser", "Test message 2"),
     ]
-    
-    # Patch the message retrieval and GPT analysis
-    with (
-        patch('modules.chat_analysis.get_messages_for_chat_single_date', 
-             return_value=mock_messages) as mock_get_messages,
-        patch('modules.gpt.analyze_with_gpt', 
-             return_value="Test analysis result") as mock_analyze
-    ):
-        
+    config_manager = MagicMock()
+    config_manager.get_analysis_cache_config.return_value = {"enabled": False, "ttl": 0}
+
+    with patch("modules.gpt.Database.health_check", new=AsyncMock(return_value=True)), \
+            patch("modules.gpt.get_shared_config_manager", return_value=config_manager), \
+            patch("modules.gpt.get_messages_for_chat_single_date",
+                  new=AsyncMock(return_value=mock_messages)) as mock_get_messages, \
+            patch("modules.gpt.gpt_response",
+                  new=AsyncMock(return_value="Test analysis result")) as mock_analyze, \
+            patch("modules.gpt._reply_markdown_or_plain", new=AsyncMock()) as mock_reply:
+
         await analyze_command(update_fixture, context_fixture)
-        
-        # Verify the message retrieval was called with correct parameters
-        mock_get_messages.assert_called_once_with(
-            chat_id=-10012345678,
-            target_date=date(2025, 8, 20)
-        )
-        
-        # Verify the analysis was performed
-        mock_analyze.assert_called_once()
-        
-        # Verify the result was sent to the chat
-        update_fixture.message.reply_text.assert_called_once()
-        assert "Test analysis result" in update_fixture.message.reply_text.call_args[0][0]
+
+        mock_get_messages.assert_awaited_once_with(-10012345678, date(2025, 8, 20))
+
+        mock_analyze.assert_awaited_once()
+        analysis_kwargs = mock_analyze.call_args.kwargs
+        assert analysis_kwargs["response_type"] == "analyze"
+        assert "[10:30] testuser: Test message 1" in analysis_kwargs["message_text_override"]
+        assert "[11:30] testuser: Test message 2" in analysis_kwargs["message_text_override"]
+
+        mock_reply.assert_awaited_once_with(update_fixture.message, "Test analysis result")
