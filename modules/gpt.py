@@ -32,6 +32,7 @@ from modules.const import (
 )
 from modules.diagnostics import run_api_diagnostics
 from modules.url_processor import send_aliexpress_sticker_if_needed
+from modules.telegram_markdown import markdown_to_telegram_html, strip_markdown
 from modules.logger import general_logger, error_logger, get_daily_log_path, chat_logger
 from modules.error_handler import ErrorHandler, ErrorCategory, ErrorSeverity
 from config_v2.compat import get_shared_config_manager
@@ -965,15 +966,47 @@ async def _complete_with_tools(
     return (response["choices"][0]["message"].get("content") or "").strip()
 
 
+ANALYZE_FORMAT_RULES = (
+    "Formatting and wording: write 2-4 short paragraphs of plain prose, no headings or lists. "
+    "Mark each username in bold as **username** without the @ sign, and only the username, never the words around it. "
+    "Refer to this bot as \"бот\", never by its @username. "
+    "Write natural, grammatical Ukrainian: no calques from Russian or English, no run-on sentences, "
+    "and keep each sentence about one thing."
+)
+
+
+def _plural_uk(n: int, one: str, few: str, many: str) -> str:
+    """Pick the Ukrainian plural form for n (1 повідомлення, 2 повідомлення, 5 повідомлень)."""
+    if n % 10 == 1 and n % 100 != 11:
+        return one
+    if 2 <= n % 10 <= 4 and not 12 <= n % 100 <= 14:
+        return few
+    return many
+
+
+def _analysis_scope(count: int, date_str: str) -> str:
+    """"86 повідомлень з останніх 110" for /analyze last N messages, else "86 повідомлень за сьогодні"."""
+    word = _plural_uk(count, "повідомлення", "повідомлення", "повідомлень")
+    last_n = re.fullmatch(r"останні (\d+) повідомлень", date_str)
+    if last_n:
+        return f"{count} {word} з останніх {last_n.group(1)}"
+    return f"{count} {word} за {date_str}"
+
+
+def _analysis_done_text(analyzed: int, date_str: str) -> str:
+    """Status line once /analyze is done, e.g. "📊 Готово: проаналізовано 86 повідомлень з останніх 110."."""
+    return f"📊 Готово: проаналізовано {_analysis_scope(analyzed, date_str)}."
+
+
 async def _reply_markdown_or_plain(message: Any, text: str) -> Any:
-    """Reply with Markdown; if Telegram rejects the entities, resend as plain text."""
+    """Reply with the model's Markdown rendered as Telegram HTML; if Telegram rejects it, resend as plain text."""
     try:
-        return await message.reply_text(text, parse_mode="Markdown")
+        return await message.reply_text(markdown_to_telegram_html(text), parse_mode="HTML")
     except BadRequest as e:
         if "parse entities" not in str(e).lower():
             raise
-        error_logger.warning(f"Markdown send failed, retrying as plain text: {e}")
-        return await message.reply_text(text)
+        error_logger.warning(f"HTML send failed, retrying as plain text: {e}")
+        return await message.reply_text(strip_markdown(text))
 
 
 async def gpt_response(
@@ -1030,6 +1063,9 @@ async def gpt_response(
 
             # Get system prompt from config
             system_prompt = await get_system_prompt(effective_response_type, chat_config)
+
+        if response_type == "analyze":
+            system_prompt = f"{system_prompt}\n\n{ANALYZE_FORMAT_RULES}"
         
         # If the response type is a mention, clean the text to remove the bot's username
         if response_type == 'mention' and message_text_override:
@@ -1515,7 +1551,7 @@ async def analyze_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
                 elif unit == "days":
                     general_logger.info(f"Analyzing last {number} days for chat {chat_id}")
                     messages = await get_messages_for_chat_last_n_days(chat_id, number)
-                    date_str = f"останні {number} днів"
+                    date_str = f"останні {number} {_plural_uk(number, 'день', 'дні', 'днів')}"
                     time_period_key = f"last_{number}_days"
                 else:
                     error_message = (
@@ -1684,7 +1720,7 @@ async def analyze_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         try:
             if update.message:
                 status_message = await update.message.reply_text(
-                    f"🔄 Аналізую {len(messages_text)} повідомлень за {date_str}..."
+                    f"🔄 Аналізую {_analysis_scope(len(messages_text), date_str)}..."
                 )
         except Exception as status_error:
             error_logger.warning(f"Failed to send status message: {status_error}")
@@ -1725,20 +1761,14 @@ async def analyze_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         # Update status message
         try:
             if status_message:
-                await status_message.edit_text(
-                    f"📊 Аналіз повідомлень за {date_str} ({len(messages_text)} повідомлень) завершено."
-                )
+                await status_message.edit_text(_analysis_done_text(len(messages_text), date_str))
         except Exception as edit_error:
             error_logger.warning(f"Failed to edit status message: {edit_error}")
 
         # Send the analysis result
         try:
             if update.message and gpt_result:
-                try:
-                    await update.message.reply_text(gpt_result, parse_mode="Markdown")
-                except Exception as markdown_error:
-                    error_logger.warning(f"Markdown send failed, retrying as plain text: {markdown_error}")
-                    await update.message.reply_text(gpt_result)
+                await _reply_markdown_or_plain(update.message, gpt_result)
 
                 # Log successful completion
                 execution_time = (datetime.now() - start_time).total_seconds()
