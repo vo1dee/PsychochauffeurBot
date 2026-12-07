@@ -49,14 +49,12 @@ jobs:
         run: python -c "import main"
 
   tests:
-    # Report-only until the pre-existing test failures are fixed; then drop
-    # continue-on-error and add this job to `build.needs`.
-    name: Test suite (non-blocking)
+    name: Test suite
     # Already ran on the PR; re-running on the merge push adds nothing.
     if: github.event_name != 'push'
     runs-on: ubuntu-latest
-    continue-on-error: true
-    timeout-minutes: 45
+    # The suite takes ~5 minutes; anything far longer is a hang.
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -85,8 +83,14 @@ jobs:
 
   build:
     name: Build image
-    needs: checks
-    if: github.event_name != 'workflow_dispatch' || inputs.image_tag == ''
+    needs: [checks, tests]
+    # tests is skipped on push (it already ran on the PR), and a skipped need would
+    # skip this job too, so accept "skipped" explicitly; a failed run blocks the build.
+    if: >-
+      !cancelled() &&
+      needs.checks.result == 'success' &&
+      (needs.tests.result == 'success' || needs.tests.result == 'skipped') &&
+      (github.event_name != 'workflow_dispatch' || inputs.image_tag == '')
     runs-on: ubuntu-latest
     permissions:
       contents: read
