@@ -2381,3 +2381,115 @@ class TestAsksForCjk:
             {"role": "user", "content": "яка погода в Києві?"},
         ]
         assert not gpt._asks_for_cjk(messages)
+
+
+class TestSplitReaction:
+    """Tests for reading the reaction a model reply asks for."""
+
+    def test_marker_with_text(self):
+        assert gpt._split_reaction("[react:🔥] Круто, вітаю!") == ("🔥", "Круто, вітаю!")
+
+    def test_marker_alone(self):
+        assert gpt._split_reaction("[react:👍]") == ("👍", "")
+
+    def test_lone_emoji_is_a_reaction(self):
+        assert gpt._split_reaction(" 👍 ") == ("👍", "")
+
+    def test_variation_selector_is_ignored(self):
+        assert gpt._split_reaction("[react:❤️] дякую") == ("❤", "дякую")
+        assert gpt._split_reaction("❤️") == ("❤", "")
+
+    def test_marker_at_the_end(self):
+        assert gpt._split_reaction("Ну це сильно [react:🤯]") == ("🤯", "Ну це сильно")
+
+    def test_unsupported_emoji_is_dropped_from_text(self):
+        assert gpt._split_reaction("[react:🦖] Ого") == (None, "Ого")
+
+    def test_unsupported_emoji_alone_is_kept_as_text(self):
+        assert gpt._split_reaction("[react:🦖]") == (None, "🦖")
+
+    def test_plain_text_and_emoji_inside_text(self):
+        assert gpt._split_reaction("Ок 👍") == (None, "Ок 👍")
+        assert gpt._split_reaction("🤔🤔") == (None, "🤔🤔")
+
+
+class TestReactionReplies:
+    """gpt_response puts the requested reaction on the message it answers."""
+
+    @staticmethod
+    def _update(chat_type: str = "private"):
+        update = Mock(spec=Update)
+        update.message = Mock(spec=Message)
+        update.message.text = "ага, поняв"
+        update.message.message_id = 7
+        update.message.date = datetime.now(timezone.utc)
+        update.message.reply_text = AsyncMock()
+        update.message.set_reaction = AsyncMock(return_value=True)
+        update.effective_chat = Mock(spec=Chat)
+        update.effective_chat.id = 1
+        update.effective_chat.type = chat_type
+        update.effective_chat.title = None
+        update.effective_user = Mock(spec=User)
+        update.effective_user.id = 2
+        update.effective_user.first_name = "Max"
+        update.effective_user.username = "max"
+        return update
+
+    async def _run(self, update, model_reply: str, response_type: str = "private"):
+        context = Mock(spec=CallbackContext)
+        context.bot = Mock()
+        context.bot.username = "TestBot"
+        context.bot_data = {}
+        config = Mock()
+        config.get_config = AsyncMock(return_value={})
+        with patch("modules.gpt.get_shared_config_manager", return_value=config), \
+             patch("modules.gpt.get_context_messages", AsyncMock(return_value=[])), \
+             patch("modules.gpt._link_context_message", AsyncMock(return_value=None)), \
+             patch("modules.gpt._complete_with_tools", AsyncMock(return_value=model_reply)) as complete, \
+             patch("modules.gpt.send_aliexpress_sticker_if_needed", AsyncMock()), \
+             patch("modules.utils.chat_history_manager") as history:
+            await gpt_response(update, context, response_type=response_type)
+        return complete.call_args[0][1][0]["content"], history.add_message.call_args[0][1]
+
+    @pytest.mark.asyncio
+    async def test_reaction_only_reply_sends_no_text(self):
+        update = self._update()
+        system_prompt, stored = await self._run(update, "[react:👍]")
+        assert gpt.REACTION_RULE in system_prompt
+        update.message.set_reaction.assert_awaited_once()
+        assert update.message.set_reaction.call_args[0][0].emoji == "👍"
+        update.message.reply_text.assert_not_called()
+        assert stored["text"] == "[react:👍]"
+
+    @pytest.mark.asyncio
+    async def test_reaction_with_text(self):
+        update = self._update()
+        _, stored = await self._run(update, "[react:🔥] Вітаю!")
+        assert update.message.set_reaction.call_args[0][0].emoji == "🔥"
+        assert update.message.reply_text.call_args[0][0] == "Вітаю!"
+        assert stored["text"] == "[react:🔥] Вітаю!"
+
+    @pytest.mark.asyncio
+    async def test_refused_reaction_falls_back_to_text(self):
+        from telegram.error import BadRequest
+        update = self._update()
+        update.message.set_reaction = AsyncMock(side_effect=BadRequest("Reaction_invalid"))
+        _, stored = await self._run(update, "👍")
+        assert update.message.reply_text.call_args[0][0] == "👍"
+        assert stored["text"] == "👍"
+
+    @pytest.mark.asyncio
+    async def test_random_replies_can_react(self):
+        update = self._update("group")
+        system_prompt, _ = await self._run(update, "[react:🤣]", response_type="random")
+        assert gpt.RANDOM_REACTION_RULE in system_prompt
+        assert update.message.set_reaction.call_args[0][0].emoji == "🤣"
+        update.message.reply_text.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_commands_do_not_react(self):
+        update = self._update()
+        system_prompt, _ = await self._run(update, "👍", response_type="command")
+        assert gpt.REACTION_RULE not in system_prompt
+        update.message.set_reaction.assert_not_called()
+        assert update.message.reply_text.call_args[0][0] == "👍"
