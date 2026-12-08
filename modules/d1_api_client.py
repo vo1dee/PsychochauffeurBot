@@ -14,6 +14,7 @@ from datetime import datetime
 from typing import Any
 
 import httpx
+import orjson
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +32,7 @@ class D1ApiClient:
             base_url=self._base_url,
             headers={"Authorization": f"Bearer {token}"},
             timeout=timeout,
+            http2=True,
         )
 
     @classmethod
@@ -50,8 +52,12 @@ class D1ApiClient:
 
     async def _post(self, path: str, payload: dict[str, Any]) -> dict[str, Any]:
         try:
-            response = await self._client.post(path, json=payload)
-            data = response.json()
+            response = await self._client.post(
+                path,
+                content=orjson.dumps(payload),
+                headers={"Content-Type": "application/json"},
+            )
+            data = orjson.loads(response.content)
         except (httpx.HTTPError, ValueError) as error:
             raise D1ApiError(f"D1 API request failed ({path}): {_describe_error(error)}") from error
         if response.is_error:

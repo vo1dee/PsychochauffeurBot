@@ -25,8 +25,9 @@ from typing import Any
 from urllib.parse import urlparse
 
 import aiofiles
-import aiohttp
+import httpx
 
+from modules.http_client import get_http_client
 from modules.logger import error_logger
 from modules.telegram_files import max_upload_bytes
 
@@ -202,17 +203,17 @@ def parse_vxtwitter(data: dict[str, Any]) -> ImagePost | None:
 
 async def _get_json(url: str, timeout: float = 15) -> dict[str, Any] | None:
     try:
-        async with aiohttp.ClientSession() as session:
-            async with session.get(
-                url,
-                headers={"User-Agent": _BROWSER_UA, "Accept": "application/json"},
-                timeout=aiohttp.ClientTimeout(total=timeout),
-            ) as response:
-                if response.status != 200:
-                    error_logger.warning(f"{url} returned HTTP {response.status}")
-                    return None
-                return await response.json(content_type=None)
-    except (TimeoutError, aiohttp.ClientError, ValueError) as e:
+        client = get_http_client()
+        response = await client.get(
+            url,
+            headers={"User-Agent": _BROWSER_UA, "Accept": "application/json"},
+            timeout=timeout,
+        )
+        if response.status_code != 200:
+            error_logger.warning(f"{url} returned HTTP {response.status_code}")
+            return None
+        return response.json()
+    except (TimeoutError, httpx.HTTPError, ValueError) as e:
         error_logger.warning(f"JSON fetch failed for {url}: {e!r}")
         return None
 
@@ -277,7 +278,7 @@ async def download_media(items: list[MediaItem], download_dir: str, prefix: str,
         headers["Referer"] = referer
     semaphore = asyncio.Semaphore(4)
 
-    async def fetch_one(session: aiohttp.ClientSession, index: int, item: MediaItem) -> None:
+    async def fetch_one(client: httpx.AsyncClient, index: int, item: MediaItem) -> None:
         limit = max_upload_bytes() if item.kind == "video" else MAX_PHOTO_BYTES
         stem = os.path.join(download_dir, f"{prefix}_{uuid.uuid4().hex[:8]}_{index:02d}")
         dest_path = f"{stem}.mp4" if item.kind == "video" else f"{stem}.tmp"
@@ -285,26 +286,31 @@ async def download_media(items: list[MediaItem], download_dir: str, prefix: str,
         downloaded_ok = False
         async with semaphore:
             try:
-                async with session.get(
+                async with client.stream(
+                    "GET",
                     item.url,
                     headers=headers,
-                    timeout=aiohttp.ClientTimeout(total=120 if item.kind == "video" else 30),
+                    timeout=120.0 if item.kind == "video" else 30.0,
                 ) as response:
-                    if response.status != 200:
-                        error_logger.warning(f"Media {index} download returned HTTP {response.status}")
+                    if response.status_code != 200:
+                        error_logger.warning(f"Media {index} download returned HTTP {response.status_code}")
                         return
-                    if (response.content_length or 0) > limit:
+                    try:
+                        content_length = int(response.headers.get("content-length") or 0)
+                    except ValueError:
+                        content_length = 0
+                    if content_length > limit:
                         error_logger.warning(f"Media {index} too large for Telegram, skipped")
                         return
                     async with aiofiles.open(dest_path, "wb") as f:
-                        async for chunk in response.content.iter_chunked(65536):
+                        async for chunk in response.aiter_bytes(65536):
                             total_bytes += len(chunk)
                             if total_bytes > limit:
                                 error_logger.warning(f"Media {index} too large for Telegram, skipped")
                                 return
                             await f.write(chunk)
                     downloaded_ok = total_bytes > 0
-            except (TimeoutError, aiohttp.ClientError, OSError) as e:
+            except (TimeoutError, httpx.HTTPError, OSError) as e:
                 error_logger.warning(f"Media {index} download failed: {e!r}")
                 return
             finally:
@@ -331,26 +337,27 @@ async def download_media(items: list[MediaItem], download_dir: str, prefix: str,
         finally:
             _remove_quietly(dest_path)
 
-    async with aiohttp.ClientSession() as session:
-        await asyncio.gather(*(fetch_one(session, i, m) for i, m in enumerate(items)))
+    client = get_http_client()
+    await asyncio.gather(*(fetch_one(client, i, m) for i, m in enumerate(items)))
 
 
 async def download_file(url: str, path: str, timeout: float = 60) -> bool:
     """Stream a URL to disk. Returns True when a non-empty file was written."""
     try:
-        async with aiohttp.ClientSession() as session:
-            async with session.get(
-                url,
-                headers={"User-Agent": _BROWSER_UA},
-                timeout=aiohttp.ClientTimeout(total=timeout),
-            ) as response:
-                if response.status != 200:
-                    error_logger.warning(f"Download {url[:80]} returned HTTP {response.status}")
-                    return False
-                async with aiofiles.open(path, "wb") as f:
-                    async for chunk in response.content.iter_chunked(65536):
-                        await f.write(chunk)
-    except (TimeoutError, aiohttp.ClientError, OSError) as e:
+        client = get_http_client()
+        async with client.stream(
+            "GET",
+            url,
+            headers={"User-Agent": _BROWSER_UA},
+            timeout=timeout,
+        ) as response:
+            if response.status_code != 200:
+                error_logger.warning(f"Download {url[:80]} returned HTTP {response.status_code}")
+                return False
+            async with aiofiles.open(path, "wb") as f:
+                async for chunk in response.aiter_bytes(65536):
+                    await f.write(chunk)
+    except (TimeoutError, httpx.HTTPError, OSError) as e:
         _remove_quietly(path)
         error_logger.warning(f"Download {url[:80]} failed: {e!r}")
         return False

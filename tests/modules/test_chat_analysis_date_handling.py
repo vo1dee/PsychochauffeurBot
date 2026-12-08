@@ -59,7 +59,7 @@ async def test_get_messages_for_chat_single_date_timezone_handling():
         assert username == "testuser"
         assert text == "Test message"
         assert timestamp.tzinfo is not None
-        assert timestamp.tzinfo.zone == "Europe/Kyiv"
+        assert timestamp.tzinfo.key == "Europe/Kyiv"
 
 
 @pytest.mark.asyncio
@@ -107,4 +107,4 @@ async def test_get_messages_for_chat_single_date_string_input():
         assert username == "santa"
         assert text == "Merry Christmas!"
         assert timestamp.tzinfo is not None
-        assert timestamp.tzinfo.zone == "Europe/Kyiv"
+        assert timestamp.tzinfo.key == "Europe/Kyiv"

@@ -10,9 +10,10 @@ from datetime import datetime
 from logging.handlers import RotatingFileHandler
 from typing import Any
 
-import pytz
 from telegram import Bot
 from telegram.error import BadRequest, NetworkError
+
+from modules.const import KYIV_TZ
 
 # --- Configuration ---
 LOG_LEVEL_CONSOLE = logging.INFO
@@ -24,7 +25,6 @@ LOG_FILE_BACKUP_COUNT = 3
 TELEGRAM_ERROR_RATE_LIMIT = 2  # Seconds between messages
 
 # --- Constants ---
-KYIV_TZ = pytz.timezone("Europe/Kyiv")
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA_DIR = os.path.join(PROJECT_ROOT, "data")
 LOG_DIR = os.path.join(PROJECT_ROOT, "logs")

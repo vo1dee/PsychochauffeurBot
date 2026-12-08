@@ -55,6 +55,13 @@ class TestOpenAIAsyncClient:
         client = OpenAIAsyncClient(api_key="test-key", base_url="https://api.openai.com/v1/")
         assert client.base_url == "https://api.openai.com/v1"
 
+    def test_client_enables_http2(self):
+        """Test that OpenAIAsyncClient configures httpx.AsyncClient with http2=True."""
+        with patch("modules.gpt.httpx.AsyncClient") as mock_async_client:
+            OpenAIAsyncClient(api_key="test-key", base_url="https://api.openai.com/v1")
+            mock_async_client.assert_called_once()
+            assert mock_async_client.call_args.kwargs.get("http2") is True
+
     @pytest.mark.asyncio
     async def test_chat_completions_create_success(self, client):
         """Test successful chat completion creation."""
@@ -531,13 +538,12 @@ class TestConnectivityAndDiagnostics:
     @pytest.mark.asyncio
     async def test_check_api_health_success(self):
         """Test successful API health check."""
-        with patch("httpx.AsyncClient") as mock_client_class:
-            mock_client = AsyncMock()
-            mock_response = Mock()
-            mock_response.status_code = 200
-            mock_client.get.return_value = mock_response
-            mock_client_class.return_value.__aenter__.return_value = mock_client
+        mock_client = AsyncMock()
+        mock_response = Mock()
+        mock_response.status_code = 200
+        mock_client.get.return_value = mock_response
 
+        with patch("modules.gpt.get_http_client", return_value=mock_client):
             result = await check_api_health()
 
             assert result is True
@@ -545,13 +551,12 @@ class TestConnectivityAndDiagnostics:
     @pytest.mark.asyncio
     async def test_check_api_health_failure(self):
         """Test API health check failure."""
-        with patch("httpx.AsyncClient") as mock_client_class:
-            mock_client = AsyncMock()
-            mock_response = Mock()
-            mock_response.status_code = 500
-            mock_client.get.return_value = mock_response
-            mock_client_class.return_value.__aenter__.return_value = mock_client
+        mock_client = AsyncMock()
+        mock_response = Mock()
+        mock_response.status_code = 500
+        mock_client.get.return_value = mock_response
 
+        with patch("modules.gpt.get_http_client", return_value=mock_client):
             result = await check_api_health()
 
             assert result is False
@@ -559,11 +564,10 @@ class TestConnectivityAndDiagnostics:
     @pytest.mark.asyncio
     async def test_check_api_health_exception(self):
         """Test API health check with exception."""
-        with patch("httpx.AsyncClient") as mock_client_class:
-            mock_client = AsyncMock()
-            mock_client.get.side_effect = Exception("Connection timeout")
-            mock_client_class.return_value.__aenter__.return_value = mock_client
+        mock_client = AsyncMock()
+        mock_client.get.side_effect = Exception("Connection timeout")
 
+        with patch("modules.gpt.get_http_client", return_value=mock_client):
             result = await check_api_health()
 
             assert result is False
@@ -1389,18 +1393,17 @@ class TestRetryMechanisms:
     @pytest.mark.asyncio
     async def test_api_health_check_retry_behavior(self):
         """Test API health check behavior on failures."""
-        with patch("httpx.AsyncClient") as mock_client_class:
-            mock_client = AsyncMock()
+        mock_client = AsyncMock()
 
-            # First call fails, second succeeds
-            mock_response_fail = Mock()
-            mock_response_fail.status_code = 500
-            mock_response_success = Mock()
-            mock_response_success.status_code = 200
+        # First call fails, second succeeds
+        mock_response_fail = Mock()
+        mock_response_fail.status_code = 500
+        mock_response_success = Mock()
+        mock_response_success.status_code = 200
 
-            mock_client.get.side_effect = [mock_response_fail, mock_response_success]
-            mock_client_class.return_value.__aenter__.return_value = mock_client
+        mock_client.get.side_effect = [mock_response_fail, mock_response_success]
 
+        with patch("modules.gpt.get_http_client", return_value=mock_client):
             # First call should return False
             result1 = await check_api_health()
             assert result1 is False

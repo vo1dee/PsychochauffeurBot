@@ -2,8 +2,6 @@ import logging
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 
-import pytz
-
 from modules import privacy
 from modules.const import KYIV_TZ
 from modules.database import Database
@@ -219,15 +217,12 @@ async def get_messages_for_chat_single_date(chat_id: int, target_date: date | st
         if isinstance(target_date, str):
             target_date = datetime.strptime(target_date, "%Y-%m-%d").date()
 
-        # Create date range in local timezone (Kyiv)
-        local_tz = pytz.timezone("Europe/Kyiv")
-
         # Log the input parameters
         logger.info(f"Getting messages for chat_id: {chat_id}, date: {target_date}")
 
         # Create start of day and start of next day in local timezone
-        local_start = local_tz.localize(datetime.combine(target_date, time.min))
-        local_end = local_tz.localize(datetime.combine(target_date + timedelta(days=1), time.min))
+        local_start = datetime.combine(target_date, time.min, tzinfo=KYIV_TZ)
+        local_end = datetime.combine(target_date + timedelta(days=1), time.min, tzinfo=KYIV_TZ)
 
         # Convert to UTC for database query
         start_utc = local_start.astimezone(UTC)
@@ -272,7 +267,7 @@ async def get_messages_for_chat_single_date(chat_id: int, target_date: date | st
                     if timestamp.tzinfo is None:
                         timestamp = timestamp.replace(tzinfo=UTC)
 
-                    local_time = timestamp.astimezone(local_tz)
+                    local_time = timestamp.astimezone(KYIV_TZ)
                     messages.append(
                         (
                             local_time,
@@ -315,13 +310,12 @@ async def get_messages_for_recap(
         List of tuples containing (local timestamp, message_id, username,
         first_name, text), oldest first. Bot messages, commands and GPT replies are excluded.
     """
-    local_tz = pytz.timezone("Europe/Kyiv")
     day_start = time(hour=RECAP_DAY_START_HOUR)
-    local_start = local_tz.localize(datetime.combine(target_date, day_start))
-    local_end = local_tz.localize(datetime.combine(target_date + timedelta(days=1), day_start))
+    local_start = datetime.combine(target_date, day_start, tzinfo=KYIV_TZ)
+    local_end = datetime.combine(target_date + timedelta(days=1), day_start, tzinfo=KYIV_TZ)
 
-    start_naive = local_start.astimezone(pytz.UTC).replace(tzinfo=None)
-    end_naive = local_end.astimezone(pytz.UTC).replace(tzinfo=None)
+    start_naive = local_start.astimezone(UTC).replace(tzinfo=None)
+    end_naive = local_end.astimezone(UTC).replace(tzinfo=None)
 
     pool = await Database.get_pool()
     async with pool.acquire() as conn:
@@ -357,7 +351,7 @@ async def get_messages_for_recap(
                 username, first_name = None, privacy.ANON_LABEL
             result.append(
                 (
-                    row["timestamp"].replace(tzinfo=pytz.UTC).astimezone(local_tz),
+                    row["timestamp"].replace(tzinfo=UTC).astimezone(KYIV_TZ),
                     row["message_id"],
                     username,
                     first_name,

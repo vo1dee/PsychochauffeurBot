@@ -1,60 +1,24 @@
-import asyncio
 import csv
 import os
 import re
-import subprocess
-import uuid
 from collections import OrderedDict, deque
 from datetime import date, datetime
-from datetime import time as dt_time
-from typing import Any, Optional
+from typing import Any
 
-import aiofiles
-import aiohttp
-import imgkit
-import pytz
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ParseMode
 from telegram.ext import CallbackContext
 
-from modules.const import Config, Weather
+from modules.const import KYIV_TZ, Weather
+from modules.flares_card import fetch_and_render_flares_card
+from modules.http_client import get_http_client
 from modules.logger import error_logger, general_logger
 from modules.url_processor import extract_urls  # noqa: F401 - re-exported for callers
 
 # Constants
-PLAYWRIGHT_AVAILABLE = True
-try:
-    from playwright.async_api import async_playwright
-except ImportError:
-    PLAYWRIGHT_AVAILABLE = False
-    error_logger.warning(
-        "Playwright not available. Install with 'pip install playwright && playwright install' for screenshot functionality."
-    )
-
-try:
-    from PIL import Image as _PILImage
-
-    PIL_AVAILABLE = True
-except ImportError:
-    PIL_AVAILABLE = False
-
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA_DIR = os.path.join(PROJECT_ROOT, "data")
 CITY_DATA_FILE = os.path.join(DATA_DIR, "user_locations.csv")
-WEATHER_API_URL = "https://api.meteoagent.com/widgets/v1/kindex"
-WKHTMLTOIMAGE_PATH = "/usr/bin/wkhtmltoimage"
-
-# Define imgkit options once to avoid duplication
-# Imgkit options that match the working direct command
-IMGKIT_OPTIONS = {
-    "format": "png",
-    "width": 1024,  # Use integer instead of string
-    "height": 768,  # Use integer instead of string
-    "enable-javascript": None,
-    "javascript-delay": 5000,  # Use integer instead of string
-    "quality": 100,
-    "encoding": "UTF-8",
-}
 
 _CLOCK_EMOJIS = [
     "🕛",
@@ -391,522 +355,20 @@ async def cat_command(update: Update, context: CallbackContext[Any, Any, Any, An
         context: Callback context
     """
     try:
-        async with aiohttp.ClientSession() as session:
-            async with session.get("https://api.thecatapi.com/v1/images/search") as response:
-                if response.status == 200:
-                    data = await response.json()
-                    cat_image_url = data[0]["url"]
-                    if update.message:
-                        await update.message.reply_photo(cat_image_url)
-                else:
-                    if update.message:
-                        await update.message.reply_text("Sorry, I could not fetch a cat image at the moment.")
+        client = get_http_client()
+        response = await client.get("https://api.thecatapi.com/v1/images/search", timeout=15.0)
+        if response.status_code == 200:
+            data = response.json()
+            cat_image_url = data[0]["url"]
+            if update.message:
+                await update.message.reply_photo(cat_image_url)
+        else:
+            if update.message:
+                await update.message.reply_text("Sorry, I could not fetch a cat image at the moment.")
     except Exception as e:
         error_logger.error(f"Error fetching cat image: {e}")
         if update.message:
             await update.message.reply_text("An error occurred while fetching a cat image.")
-
-
-def _crop_screenshot_top(path: str, fraction: float = 0.45) -> None:
-    """Keep only the top `fraction` of the screenshot height."""
-    if not PIL_AVAILABLE:
-        return
-    try:
-        img = _PILImage.open(path)
-        new_height = int(img.height * fraction)
-        img.crop((0, 0, img.width, new_height)).save(path)
-        general_logger.info(f"Cropped screenshot to top {int(fraction * 100)}%: {img.width}x{new_height}")
-    except Exception as e:
-        error_logger.warning(f"Screenshot crop failed, using original: {e}")
-
-
-# Screenshot functionality
-class ScreenshotManager:
-    _instance: Optional["ScreenshotManager"] = None
-    _initialized: bool
-    timezone: Any
-    schedule_time: dt_time
-    config: Any
-
-    # Screenshot freshness threshold (6 hours)
-    FRESHNESS_THRESHOLD_HOURS = 6
-
-    def __new__(cls) -> "ScreenshotManager":
-        if cls._instance is None:
-            cls._instance = super().__new__(cls)
-            cls._instance._initialized = False
-        return cls._instance
-
-    def __init__(self) -> None:
-        if not self._initialized:
-            self.timezone = pytz.timezone("Europe/Kyiv")
-            self.schedule_time = dt_time(2, 0)  # 2 AM Kyiv time
-            self.config = self._initialize_config()
-            self._initialized = True
-
-    def _initialize_config(self) -> Any | None:
-        """Initialize wkhtmltoimage configuration with error handling."""
-        try:
-            # Check if wkhtmltoimage tool is available
-            if not self._check_wkhtmltoimage_availability():
-                error_logger.error("wkhtmltoimage tool is not available")
-                return None
-
-            return imgkit.config(wkhtmltoimage=WKHTMLTOIMAGE_PATH)
-        except Exception as e:
-            error_logger.error(f"Error initializing wkhtmltoimage config: {e}")
-            return None
-
-    def _check_wkhtmltoimage_availability(self) -> bool:
-        """Check if wkhtmltoimage tool is available and executable."""
-        if not os.path.exists(WKHTMLTOIMAGE_PATH):
-            error_logger.error(f"wkhtmltoimage not found at: {WKHTMLTOIMAGE_PATH}")
-            return False
-
-        if not os.access(WKHTMLTOIMAGE_PATH, os.X_OK):
-            error_logger.error(f"wkhtmltoimage not executable: {WKHTMLTOIMAGE_PATH}")
-            return False
-
-        try:
-            result = subprocess.run(
-                [WKHTMLTOIMAGE_PATH, "--version"], capture_output=True, text=True, timeout=10, check=True
-            )
-            general_logger.info(f"wkhtmltoimage version: {result.stdout.strip()}")
-            return True
-        except (subprocess.TimeoutExpired, FileNotFoundError) as e:
-            error_logger.error(f"wkhtmltoimage command failed: {e}")
-            return False
-        except subprocess.CalledProcessError as e:
-            error_logger.error(f"wkhtmltoimage command failed with exit code {e.returncode}: {e.stderr}")
-            return False
-        except Exception as e:
-            error_logger.error(f"An unexpected error occurred while checking wkhtmltoimage: {e}")
-            return False
-
-    async def ensure_screenshot_directory(self) -> bool:
-        """Ensure screenshot directory exists with proper permissions and comprehensive error handling."""
-        try:
-            # Check if directory already exists
-            if await asyncio.to_thread(os.path.exists, Config.SCREENSHOT_DIR):
-                # Verify it's actually a directory
-                if not await asyncio.to_thread(os.path.isdir, Config.SCREENSHOT_DIR):
-                    error_logger.error(f"Screenshot path exists but is not a directory: {Config.SCREENSHOT_DIR}")
-                    return False
-
-                # Verify directory permissions
-                if not await asyncio.to_thread(os.access, Config.SCREENSHOT_DIR, os.R_OK | os.W_OK | os.X_OK):
-                    error_logger.error(f"Screenshot directory lacks required permissions: {Config.SCREENSHOT_DIR}")
-                    try:
-                        # Attempt to fix permissions
-                        await asyncio.to_thread(os.chmod, Config.SCREENSHOT_DIR, 0o755)
-                        general_logger.info(f"Fixed permissions for screenshot directory: {Config.SCREENSHOT_DIR}")
-                    except Exception as perm_e:
-                        error_logger.error(f"Failed to fix directory permissions: {perm_e}")
-                        return False
-
-                general_logger.debug(
-                    f"Screenshot directory already exists with proper permissions: {Config.SCREENSHOT_DIR}"
-                )
-                return True
-
-            # Create directory with proper permissions
-            general_logger.info(f"Creating screenshot directory: {Config.SCREENSHOT_DIR}")
-            await asyncio.to_thread(os.makedirs, Config.SCREENSHOT_DIR, mode=0o755, exist_ok=True)
-
-            # Double-check the directory was created successfully
-            if not await asyncio.to_thread(os.path.exists, Config.SCREENSHOT_DIR):
-                error_logger.error(
-                    f"Directory creation appeared to succeed but directory does not exist: {Config.SCREENSHOT_DIR}"
-                )
-                return False
-
-            # Verify all required permissions
-            required_permissions = os.R_OK | os.W_OK | os.X_OK
-            if not await asyncio.to_thread(os.access, Config.SCREENSHOT_DIR, required_permissions):
-                error_logger.error(
-                    f"Screenshot directory created but lacks required permissions: {Config.SCREENSHOT_DIR}"
-                )
-                try:
-                    # Attempt to set correct permissions
-                    await asyncio.to_thread(os.chmod, Config.SCREENSHOT_DIR, 0o755)
-                    general_logger.info(f"Set permissions for new screenshot directory: {Config.SCREENSHOT_DIR}")
-                except Exception as perm_e:
-                    error_logger.error(f"Failed to set directory permissions: {perm_e}")
-                    return False
-
-            # Test write access by creating and removing a test file
-            test_file_path = os.path.join(Config.SCREENSHOT_DIR, f".write_test_{uuid.uuid4().hex}")
-            try:
-                async with aiofiles.open(test_file_path, "w") as test_file:
-                    await test_file.write("test")
-                await asyncio.to_thread(os.remove, test_file_path)
-                general_logger.debug(f"Write test successful for screenshot directory: {Config.SCREENSHOT_DIR}")
-            except Exception as write_e:
-                error_logger.error(f"Write test failed for screenshot directory: {write_e}")
-                return False
-
-            general_logger.info(
-                f"Screenshot directory successfully ensured with proper permissions: {Config.SCREENSHOT_DIR}"
-            )
-            return True
-
-        except PermissionError as e:
-            error_logger.error(f"Permission error ensuring screenshot directory: {e}")
-            return False
-        except OSError as e:
-            error_logger.error(f"OS error ensuring screenshot directory: {e}")
-            return False
-        except Exception as e:
-            error_logger.error(f"Unexpected error ensuring screenshot directory: {e}")
-            return False
-
-    def get_screenshot_path(self) -> str:
-        """Constructs a path for storing screenshots with a timestamp."""
-        # Ensure timezone is correctly handled
-        if not self.timezone:
-            self.timezone = pytz.timezone("Europe/Kyiv")  # Fallback
-
-        kyiv_time = datetime.now(self.timezone)
-        date_str = kyiv_time.strftime("%Y-%m-%d")
-        return os.path.join(Config.SCREENSHOT_DIR, f"flares_{date_str}_kyiv.png")
-
-    async def capture_meteoagent_widget(self) -> str | None:
-        """
-        Capture the MeteoAgent widget as an image using Playwright.
-
-        Returns:
-            Optional[str]: Path to the captured image, or None if failed
-        """
-        if not PLAYWRIGHT_AVAILABLE:
-            error_logger.error(
-                "Playwright is not available. Install it with 'pip install playwright && playwright install'"
-            )
-            return None
-
-        # Ensure screenshot directory exists
-        if not await self.ensure_screenshot_directory():
-            error_logger.error("Failed to ensure screenshot directory exists")
-            return None
-
-        # Generate a unique filename
-        filename = f"meteoagent_widget_{uuid.uuid4().hex}.png"
-        screenshot_path = os.path.join(Config.SCREENSHOT_DIR, filename)
-
-        try:
-            async with async_playwright() as p:
-                # Launch browser in headless mode
-                browser = await p.chromium.launch(headless=True, args=["--no-sandbox", "--disable-setuid-sandbox"])
-                context = await browser.new_context(
-                    viewport={"width": 1200, "height": 1000},
-                    device_scale_factor=2.0,  # For better quality
-                    user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36",
-                )
-
-                # Create a new page
-                page = await context.new_page()
-
-                # Set a longer timeout for the page load
-                page.set_default_timeout(60000)  # 60 seconds
-
-                try:
-                    # Navigate to the widget URL
-                    # 'networkidle' never fires on pages that keep polling, so wait
-                    # for 'load' and give the widget's scripts time to render.
-                    await page.goto(WEATHER_API_URL, wait_until="load")
-                    await page.wait_for_timeout(3000)
-
-                    # Wait for the widget to load (use a more general selector if needed)
-                    try:
-                        await page.wait_for_selector("body", state="visible", timeout=10000)
-                    except Exception as e:
-                        error_logger.warning(f"Page content not fully loaded: {e}")
-
-                    # Take a screenshot of the whole page (or adjust selector as needed)
-                    await page.screenshot(path=screenshot_path, full_page=True, type="png")
-
-                except Exception as e:
-                    error_logger.error(f"Error during page interaction: {e}")
-                    return None
-                finally:
-                    # Always close the browser
-                    await context.close()
-                    await browser.close()
-
-                # Verify the screenshot was created
-                if (
-                    await asyncio.to_thread(os.path.exists, screenshot_path)
-                    and await asyncio.to_thread(os.path.getsize, screenshot_path) > 0
-                ):
-                    _crop_screenshot_top(screenshot_path)
-                    general_logger.info(f"Successfully captured MeteoAgent widget to {screenshot_path}")
-                    return screenshot_path
-
-                error_logger.error(f"Failed to capture MeteoAgent widget: empty or missing file at {screenshot_path}")
-                return None
-
-        except Exception as e:
-            error_logger.error(f"Error in capture_meteoagent_widget: {str(e)}", exc_info=True)
-            return None
-
-    async def take_screenshot_simple(self, url: str, output_path: str) -> str | None:
-        """
-        Take a screenshot with minimal options that match the working direct command.
-
-        Args:
-            url: URL to capture
-            output_path: Path to save the screenshot
-
-        Returns:
-            Optional[str]: Path to saved screenshot or None on failure
-        """
-        try:
-            if not self.config:
-                return None
-
-            general_logger.info(f"Taking simple screenshot of {url}")
-
-            # Use the exact same options as the working direct command
-            simple_options = {"width": "1024", "height": "768", "enable-javascript": None, "javascript-delay": "5000"}
-
-            # Use a temporary file to ensure atomic operations
-            temp_path = output_path + ".tmp"
-
-            # Run in thread pool
-            loop = asyncio.get_event_loop()
-            await loop.run_in_executor(
-                None, lambda: imgkit.from_url(url, temp_path, options=simple_options, config=self.config)
-            )
-
-            # Wait a moment and move temp file to final location
-            await asyncio.sleep(0.2)
-            if await asyncio.to_thread(os.path.exists, temp_path):
-                await asyncio.to_thread(os.rename, temp_path, output_path)
-
-            if await asyncio.to_thread(os.path.exists, output_path):
-                file_size = await asyncio.to_thread(os.path.getsize, output_path)
-                if file_size > 1000:
-                    general_logger.info(f"Simple screenshot created: {file_size} bytes")
-                    return output_path
-            return None
-
-        except Exception as e:
-            error_logger.error(f"Error in simple screenshot: {e}")
-            return None
-
-    async def take_screenshot(self, url: str, output_path: str, max_retries: int = 3) -> str | None:
-        """
-        Take a screenshot of the given URL and save it to the output path with comprehensive error handling.
-
-        Args:
-            url: URL to capture
-            output_path: Path to save the screenshot
-            max_retries: Maximum number of retry attempts
-
-        Returns:
-            Optional[str]: Path to saved screenshot or None on failure
-        """
-        general_logger.info(f"Starting screenshot generation for URL: {url}")
-
-        # Validate inputs
-        if not url or not output_path:
-            error_logger.error("Invalid URL or output path provided")
-            return None
-
-        # Check if wkhtmltoimage is available before attempting
-        if not self._check_wkhtmltoimage_availability():
-            error_logger.error("wkhtmltoimage tool is not available - cannot generate screenshot")
-            return None
-
-        # Ensure directory exists with proper permissions
-        if not await self.ensure_screenshot_directory():
-            error_logger.error("Failed to ensure screenshot directory - cannot proceed")
-            return None
-
-        # First try simple approach with minimal options
-        general_logger.info("Attempting simple screenshot generation")
-        simple_result = await self.take_screenshot_simple(url, output_path)
-        if simple_result and self._validate_screenshot_content(simple_result):
-            general_logger.info("Simple screenshot generation successful")
-            return simple_result
-        else:
-            general_logger.warning("Simple screenshot generation failed, trying advanced approach")
-
-        # If simple approach fails, try with full options and retries
-        for attempt in range(max_retries):
-            try:
-                # Double-check configuration is available
-                if not self.config:
-                    error_logger.error("wkhtmltoimage configuration not available")
-                    return None
-
-                general_logger.info(f"Taking advanced screenshot of {url} (attempt {attempt + 1}/{max_retries})")
-
-                # Clean up any existing files from previous attempts
-                for cleanup_path in [output_path, output_path + ".tmp"]:
-                    if await asyncio.to_thread(os.path.exists, cleanup_path):
-                        try:
-                            await asyncio.to_thread(os.remove, cleanup_path)
-                            general_logger.debug(f"Cleaned up existing file: {cleanup_path}")
-                        except OSError as e:
-                            general_logger.warning(f"Could not clean up {cleanup_path}: {e}")
-
-                # Use a temporary file to ensure atomic operations
-                temp_path = output_path + ".tmp"
-
-                # Run imgkit in a thread pool to avoid blocking
-                general_logger.debug(f"Executing imgkit with options: {IMGKIT_OPTIONS}")
-                loop = asyncio.get_event_loop()
-                await loop.run_in_executor(
-                    None, lambda p=temp_path: imgkit.from_url(url, p, options=IMGKIT_OPTIONS, config=self.config)
-                )
-
-                # Wait a moment to ensure file is completely written
-                await asyncio.sleep(0.5)
-
-                # Verify temp file was created
-                if not await asyncio.to_thread(os.path.exists, temp_path):
-                    error_logger.warning(f"Temporary screenshot file was not created: {temp_path}")
-                    if attempt < max_retries - 1:
-                        await asyncio.sleep(3 * (attempt + 1))
-                        continue
-                    else:
-                        return None
-
-                # Move temp file to final location atomically
-                try:
-                    await asyncio.to_thread(os.rename, temp_path, output_path)
-                    general_logger.debug(f"Moved temporary file to final location: {output_path}")
-                except OSError as e:
-                    error_logger.error(f"Failed to move temporary file to final location: {e}")
-                    if attempt < max_retries - 1:
-                        await asyncio.sleep(3 * (attempt + 1))
-                        continue
-                    else:
-                        return None
-
-                # Verify screenshot was created successfully and contains valid content
-                if await asyncio.to_thread(os.path.exists, output_path) and self._validate_screenshot_content(
-                    output_path
-                ):
-                    file_size = await asyncio.to_thread(os.path.getsize, output_path)
-                    general_logger.info(
-                        f"Screenshot saved and validated successfully: {output_path} ({file_size} bytes)"
-                    )
-                    return output_path
-                else:
-                    error_logger.warning(f"Screenshot validation failed (attempt {attempt + 1}/{max_retries})")
-                    if attempt < max_retries - 1:
-                        # Wait before retry, increasing delay each time
-                        retry_delay = 3 * (attempt + 1)
-                        general_logger.info(f"Retrying in {retry_delay} seconds...")
-                        await asyncio.sleep(retry_delay)
-                        continue
-                    else:
-                        error_logger.error("All screenshot attempts failed - validation failed")
-                        return None
-
-            except Exception as e:
-                error_logger.error(f"Error taking screenshot (attempt {attempt + 1}/{max_retries}): {str(e)}")
-                if attempt < max_retries - 1:
-                    # Wait before retry, increasing delay each time
-                    retry_delay = 2 * (attempt + 1)
-                    general_logger.info(f"Retrying in {retry_delay} seconds after error...")
-                    await asyncio.sleep(retry_delay)
-                    continue
-                else:
-                    error_logger.error("All screenshot attempts failed due to errors")
-                    return None
-
-        error_logger.error("Screenshot generation completely failed after all attempts")
-        return None
-
-    def _validate_screenshot_content(self, screenshot_path: str) -> bool:
-        """
-        Validate that the screenshot contains expected content with comprehensive checks.
-
-        Args:
-            screenshot_path: Path to the screenshot file
-
-        Returns:
-            bool: True if screenshot appears to contain valid content
-        """
-        try:
-            # Check if file exists
-            if not os.path.exists(screenshot_path):
-                general_logger.warning(f"Screenshot validation failed: file does not exist: {screenshot_path}")
-                return False
-
-            # Check if it's actually a file (not a directory)
-            if not os.path.isfile(screenshot_path):
-                general_logger.warning(f"Screenshot validation failed: path is not a file: {screenshot_path}")
-                return False
-
-            # Check file permissions
-            if not os.access(screenshot_path, os.R_OK):
-                general_logger.warning(f"Screenshot validation failed: file is not readable: {screenshot_path}")
-                return False
-
-            # Check file size - should be reasonable for a chart
-            file_size = os.path.getsize(screenshot_path)
-            min_size = 50000  # 50KB minimum (reduced from 100KB for more flexibility)
-            max_size = 25000000  # 25MB maximum (increased slightly for high-res charts)
-
-            if file_size < min_size:
-                general_logger.warning(
-                    f"Screenshot validation failed: file too small ({file_size} bytes, minimum {min_size})"
-                )
-                return False
-
-            if file_size > max_size:
-                general_logger.warning(
-                    f"Screenshot validation failed: file too large ({file_size} bytes, maximum {max_size})"
-                )
-                return False
-
-            # Validate PNG header to ensure it's a proper image file
-            try:
-                with open(screenshot_path, "rb") as f:
-                    header = f.read(8)
-                    if len(header) < 8:
-                        general_logger.warning("Screenshot validation failed: file too short to contain PNG header")
-                        return False
-
-                    if not header.startswith(b"\x89PNG\r\n\x1a\n"):
-                        general_logger.warning(f"Screenshot validation failed: invalid PNG header: {header.hex()}")
-                        return False
-
-                    # Read a bit more to ensure it's not just a header
-                    additional_data = f.read(100)
-                    if len(additional_data) < 50:
-                        general_logger.warning("Screenshot validation failed: PNG file appears truncated")
-                        return False
-
-            except OSError as e:
-                general_logger.warning(f"Screenshot validation failed: error reading file: {e}")
-                return False
-            except Exception as e:
-                general_logger.warning(f"Screenshot validation failed: unexpected error reading PNG header: {e}")
-                return False
-
-            # Additional validation: check file modification time to ensure it's recent
-            try:
-                mod_time = datetime.fromtimestamp(os.path.getmtime(screenshot_path))
-                current_time = datetime.now()
-                age_hours = (current_time - mod_time).total_seconds() / 3600
-
-                # If file is older than 24 hours, it might be stale (but still valid)
-                if age_hours > 24:
-                    general_logger.info(f"Screenshot is quite old ({age_hours:.1f} hours) but still valid")
-
-            except Exception as e:
-                general_logger.debug(f"Could not check file modification time: {e}")
-
-            general_logger.debug(f"Screenshot validation successful: {screenshot_path} ({file_size} bytes)")
-            return True
-
-        except Exception as e:
-            general_logger.warning(f"Screenshot validation failed with unexpected error: {e}")
-            return False
 
 
 # Command handlers
@@ -923,32 +385,14 @@ async def screenshot_command(update: Update, context: CallbackContext[Any, Any, 
 
     status_msg = None
     try:
-        # Get current time in Kyiv timezone
-        kyiv_tz = pytz.timezone("Europe/Kyiv")
-        current_time = datetime.now(kyiv_tz)
+        current_time = datetime.now(KYIV_TZ)
 
         # Send initial status message
         status_msg = await update.message.reply_text("🔄 Завантажую дані про сонячну активність...")
 
-        # Initialize screenshot manager
-        manager = ScreenshotManager()
+        # Fetch MeteoAgent data and render the forecast PNG card in memory
+        photo_bytes = await fetch_and_render_flares_card()
 
-        # Capture the MeteoAgent widget
-        if status_msg:
-            await status_msg.edit_text("📸 Роблю знімок віджета MeteoAgent...")
-
-        # Try to capture the widget
-        screenshot_path = await manager.capture_meteoagent_widget()
-
-        # Fall back to wkhtmltoimage if the Playwright capture is unavailable or failed
-        if not screenshot_path or not await asyncio.to_thread(os.path.exists, screenshot_path):
-            general_logger.warning("Playwright capture failed, falling back to wkhtmltoimage")
-            screenshot_path = await manager.take_screenshot(WEATHER_API_URL, manager.get_screenshot_path())
-
-        if not screenshot_path or not await asyncio.to_thread(os.path.exists, screenshot_path):
-            raise Exception("Не вдалося зробити знімок віджета")
-
-        # Format the caption
         caption = (
             f"🌞 *Прогноз сонячних спалахів та магнітних бурь*\n\n"
             f"{clock_emoji(current_time.hour, current_time.minute)} *Час оновлення:* {current_time.strftime('%H:%M %d.%m.%Y')}\n"
@@ -956,9 +400,6 @@ async def screenshot_command(update: Update, context: CallbackContext[Any, Any, 
         )
 
         try:
-            # Send the screenshot
-            async with aiofiles.open(screenshot_path, "rb") as photo_file:
-                photo_bytes = await photo_file.read()
             await context.bot.send_photo(
                 chat_id=update.effective_chat.id, photo=photo_bytes, caption=caption, parse_mode=ParseMode.MARKDOWN
             )
@@ -966,7 +407,6 @@ async def screenshot_command(update: Update, context: CallbackContext[Any, Any, 
             error_logger.error(f"Failed to send photo: {e}")
             raise Exception("Не вдалося надіслати зображення") from e
 
-        # Send a button for more details
         keyboard = [
             [InlineKeyboardButton("📱 Відкрити повний прогноз", url="https://meteoagent.com/solar-flares-storms")]
         ]
@@ -983,14 +423,6 @@ async def screenshot_command(update: Update, context: CallbackContext[Any, Any, 
     except Exception as e:
         error_logger.error(f"Error in flares command: {e}", exc_info=True)
 
-        # Clean up status message
-        if status_msg:
-            try:
-                await status_msg.delete()
-            except Exception:
-                pass  # cleanup
-
-        # Send error message to user
         error_msg = (
             "❌ Не вдалося завантажити дані про сонячну активність.\n"
             "Спробуйте пізніше або перейдіть за посиланням для перегляду: https://meteoagent.com/solar-flares-storms\n\n"
@@ -999,20 +431,8 @@ async def screenshot_command(update: Update, context: CallbackContext[Any, Any, 
 
         await update.message.reply_text(error_msg, parse_mode=ParseMode.MARKDOWN, disable_web_page_preview=True)
     finally:
-        # Clean up status message
         if status_msg:
             try:
                 await status_msg.delete()
             except Exception:
                 pass  # cleanup
-
-        # Clean up screenshot file if it exists
-        if (
-            "screenshot_path" in locals()
-            and screenshot_path
-            and await asyncio.to_thread(os.path.exists, screenshot_path)
-        ):
-            try:
-                await asyncio.to_thread(os.remove, screenshot_path)
-            except Exception as e:
-                error_logger.warning(f"Failed to delete screenshot file {screenshot_path}: {e}")

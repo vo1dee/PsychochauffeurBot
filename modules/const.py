@@ -3,8 +3,8 @@ Constants and configuration settings for the PsychoChauffeur bot.
 """
 
 import os
+from zoneinfo import ZoneInfo
 
-import pytz
 from dotenv import load_dotenv
 
 # Load environment variables
@@ -22,7 +22,7 @@ SONG_CACHE_CHAT_ID = -1002597639960
 SONG_CACHE_THREAD_ID = 4248
 
 # Define timezone constant
-KYIV_TZ = pytz.timezone("Europe/Kyiv")
+KYIV_TZ = ZoneInfo("Europe/Kyiv")
 
 
 class Config:
@@ -34,7 +34,6 @@ class Config:
     OPENROUTER_API_KEY: str = os.getenv("OPENROUTER_API_KEY", "")
     OPENROUTER_BASE_URL: str = os.getenv("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1")
     ERROR_CHANNEL_ID: str = os.getenv("ERROR_CHANNEL_ID", "")
-    SCREENSHOT_DIR: str = "python-web-screenshots"
     SPEECHMATICS_API_KEY: str = os.getenv("SPEECHMATICS_API_KEY", "")
 
 

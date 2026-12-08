@@ -24,7 +24,6 @@ The format_*/extract_* functions are pure so they can be unit-tested without net
 from __future__ import annotations
 
 import asyncio
-import html as html_lib
 import ipaddress
 import os
 import re
@@ -35,7 +34,9 @@ from typing import Any
 from urllib.parse import urljoin, urlparse
 
 import httpx
+from selectolax.lexbor import LexborHTMLParser
 
+from modules.http_client import get_http_client
 from modules.logger import error_logger, general_logger
 from modules.social_images import _get_json, extract_x_status_id, is_x_url
 
@@ -179,67 +180,85 @@ async def is_public_url(url: str) -> bool:
 
 # --- HTML to text -----------------------------------------------------------------------
 
-_DROP_BLOCKS_RE = re.compile(
-    r"<(script|style|noscript|svg|template|iframe|nav|header|footer|aside|form|button|select)\b[^>]*>.*?</\1\s*>",
-    re.DOTALL | re.IGNORECASE,
-)
-_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
-_BLOCK_TAG_RE = re.compile(
-    r"</?(p|div|br|li|ul|ol|h[1-6]|tr|table|section|article|main|blockquote|pre|figcaption)\b[^>]*>", re.IGNORECASE
-)
-_TAG_RE = re.compile(r"<[^>]+>")
+_DROP_TAGS = [
+    "script",
+    "style",
+    "noscript",
+    "svg",
+    "template",
+    "iframe",
+    "nav",
+    "header",
+    "footer",
+    "aside",
+    "form",
+    "button",
+    "select",
+]
 
 
-def _meta(html_content: str, *names: str) -> str | None:
+def _meta(tree: LexborHTMLParser, *names: str) -> str | None:
+    meta_values: dict[str, str] = {}
+    for tag in tree.css("meta"):
+        content = (tag.attributes.get("content") or "").strip()
+        if not content:
+            continue
+        normalized = " ".join(content.split())
+        for attr in ("property", "name"):
+            key = (tag.attributes.get(attr) or "").strip().lower()
+            if key and key not in meta_values:
+                meta_values[key] = normalized
     for name in names:
-        for pattern in (
-            rf'<meta[^>]+(?:name|property)=["\']{re.escape(name)}["\'][^>]*content=["\']([^"\']*)["\']',
-            rf'<meta[^>]+content=["\']([^"\']*)["\'][^>]*(?:name|property)=["\']{re.escape(name)}["\']',
-        ):
-            match = re.search(pattern, html_content, re.IGNORECASE)
-            if match and match.group(1).strip():
-                return " ".join(html_lib.unescape(match.group(1)).split())
+        value = meta_values.get(name.lower())
+        if value:
+            return value
     return None
 
 
-def _title(html_content: str) -> str | None:
-    title = _meta(html_content, "og:title", "twitter:title")
+def _title(tree: LexborHTMLParser) -> str | None:
+    title = _meta(tree, "og:title", "twitter:title")
     if title:
         return title
-    match = re.search(r"<title[^>]*>(.*?)</title>", html_content, re.DOTALL | re.IGNORECASE)
-    if match:
-        text = " ".join(html_lib.unescape(_TAG_RE.sub(" ", match.group(1))).split())
+    title_node = tree.css_first("title")
+    if title_node is not None:
+        text = " ".join(title_node.text().split())
         return text or None
     return None
 
 
-def _main_fragment(html_content: str) -> str:
-    """The <article> (or <main>, or <body>) part of a page, where the actual content is."""
-    for tag in ("article", "main"):
-        parts = re.findall(rf"<{tag}\b[^>]*>(.*?)</{tag}\s*>", html_content, re.DOTALL | re.IGNORECASE)
-        joined = "\n".join(parts)
-        if len(_TAG_RE.sub("", joined).strip()) > 200:
-            return joined
-    match = re.search(r"<body\b[^>]*>(.*)</body\s*>", html_content, re.DOTALL | re.IGNORECASE)
-    return match.group(1) if match else html_content
+def _node_to_text(node: Any) -> str:
+    raw = node.text(separator="\n")
+    lines = (" ".join(line.split()) for line in raw.splitlines())
+    return "\n".join(line for line in lines if line)
 
 
 def html_to_text(html_content: str) -> str:
     """Plain text of an HTML fragment with line breaks at block elements."""
-    html_content = _COMMENT_RE.sub(" ", html_content)
-    html_content = _DROP_BLOCKS_RE.sub(" ", html_content)
-    html_content = _BLOCK_TAG_RE.sub("\n", html_content)
-    text = html_lib.unescape(_TAG_RE.sub(" ", html_content))
-    lines = (" ".join(line.split()) for line in text.splitlines())
-    return "\n".join(line for line in lines if line)
+    tree = LexborHTMLParser(html_content)
+    tree.strip_tags(_DROP_TAGS)
+    root = tree.body or tree.root
+    return _node_to_text(root) if root is not None else ""
 
 
 def extract_page_text(html_content: str, max_chars: int = LINK_CONTEXT_CHARS) -> str | None:
     """Title, description and main text of a page, at most ``max_chars``; None if empty."""
     try:
-        title = _title(html_content)
-        description = _meta(html_content, "og:description", "description", "twitter:description")
-        body = html_to_text(_main_fragment(html_content))
+        tree = LexborHTMLParser(html_content)
+        title = _title(tree)
+        description = _meta(tree, "og:description", "description", "twitter:description")
+        tree.strip_tags(_DROP_TAGS)
+
+        body = ""
+        for tag in ("article", "main"):
+            nodes = tree.css(tag)
+            if nodes:
+                candidate = "\n".join(t for node in nodes if (t := _node_to_text(node)))
+                if len(candidate) > 200:
+                    body = candidate
+                    break
+        if not body:
+            root = tree.body or tree.root
+            body = _node_to_text(root) if root is not None else ""
     except Exception as e:
         error_logger.error(f"Failed to parse HTML: {e}")
         return None
@@ -267,31 +286,33 @@ def _is_text_type(content_type: str) -> bool:
 
 async def _fetch_html_httpx(url: str, timeout: float) -> tuple[str | None, bool]:
     """(page text, blocked) via httpx; blocked=True means retry with browser impersonation."""
-    async with httpx.AsyncClient(
-        timeout=httpx.Timeout(timeout),
-        follow_redirects=False,
-        headers=BROWSER_HEADERS,
-    ) as http_client:
-        for _ in range(MAX_REDIRECTS + 1):
-            if not await is_public_url(url):
-                error_logger.warning(f"Refusing to fetch non-public URL {url}")
+    http_client = get_http_client()
+    for _ in range(MAX_REDIRECTS + 1):
+        if not await is_public_url(url):
+            error_logger.warning(f"Refusing to fetch non-public URL {url}")
+            return None, False
+        async with http_client.stream(
+            "GET",
+            url,
+            headers=BROWSER_HEADERS,
+            timeout=timeout,
+            follow_redirects=False,
+        ) as response:
+            if response.is_redirect and response.headers.get("location"):
+                url = urljoin(str(response.url), response.headers["location"])
+                continue
+            if response.status_code >= 400:
+                error_logger.warning(f"HTTP {response.status_code} fetching {url}")
+                return None, response.status_code in (403, 429, 503)
+            if not _is_text_type(response.headers.get("content-type", "")):
                 return None, False
-            async with http_client.stream("GET", url) as response:
-                if response.is_redirect and response.headers.get("location"):
-                    url = urljoin(str(response.url), response.headers["location"])
-                    continue
-                if response.status_code >= 400:
-                    error_logger.warning(f"HTTP {response.status_code} fetching {url}")
-                    return None, response.status_code in (403, 429, 503)
-                if not _is_text_type(response.headers.get("content-type", "")):
-                    return None, False
-                body = bytearray()
-                async for chunk in response.aiter_bytes():
-                    body.extend(chunk)
-                    if len(body) >= MAX_DOWNLOAD_BYTES:
-                        break
-                encoding = response.encoding or "utf-8"
-                return bytes(body).decode(encoding, errors="replace"), False
+            body = bytearray()
+            async for chunk in response.aiter_bytes():
+                body.extend(chunk)
+                if len(body) >= MAX_DOWNLOAD_BYTES:
+                    break
+            encoding = response.encoding or "utf-8"
+            return bytes(body).decode(encoding, errors="replace"), False
     return None, False
 
 
@@ -373,7 +394,7 @@ def _reddit_credentials() -> tuple[str, str] | None:
     return (client_id, client_secret) if client_id and client_secret else None
 
 
-async def _get_reddit_token(http_client: httpx.AsyncClient) -> str | None:
+async def _get_reddit_token(http_client: httpx.AsyncClient, timeout: float) -> str | None:
     """App-only OAuth token (client credentials grant), cached until shortly before expiry."""
     global _reddit_token
     if _reddit_token and _reddit_token[1] > time.time():
@@ -384,7 +405,9 @@ async def _get_reddit_token(http_client: httpx.AsyncClient) -> str | None:
     response = await http_client.post(
         REDDIT_TOKEN_URL,
         auth=credentials,
+        headers=_REDDIT_HEADERS,
         data={"grant_type": "client_credentials"},
+        timeout=timeout,
     )
     response.raise_for_status()
     payload = response.json()
@@ -397,21 +420,22 @@ async def _get_reddit_token(http_client: httpx.AsyncClient) -> str | None:
 
 async def _fetch_reddit_oauth(post_id: str, timeout: float) -> Any:
     """Post and comment listings from the official API; None without credentials."""
-    async with httpx.AsyncClient(timeout=httpx.Timeout(timeout), headers=_REDDIT_HEADERS) as http_client:
-        token = await _get_reddit_token(http_client)
-        if not token:
-            return None
-        response = await http_client.get(
-            f"{REDDIT_OAUTH_BASE}/comments/{post_id}",
-            params={"raw_json": 1, "limit": 10},
-            headers={"Authorization": f"bearer {token}"},
-        )
-        if response.status_code == 401:
-            # Token revoked or expired early: forget it so the next call gets a new one
-            global _reddit_token
-            _reddit_token = None
-        response.raise_for_status()
-        return response.json()
+    http_client = get_http_client()
+    token = await _get_reddit_token(http_client, timeout)
+    if not token:
+        return None
+    response = await http_client.get(
+        f"{REDDIT_OAUTH_BASE}/comments/{post_id}",
+        params={"raw_json": 1, "limit": 10},
+        headers={**_REDDIT_HEADERS, "Authorization": f"bearer {token}"},
+        timeout=timeout,
+    )
+    if response.status_code == 401:
+        # Token revoked or expired early: forget it so the next call gets a new one
+        global _reddit_token
+        _reddit_token = None
+    response.raise_for_status()
+    return response.json()
 
 
 async def _fetch_reddit_text(url: str, max_chars: int, timeout: float) -> str | None:
@@ -437,12 +461,17 @@ async def fetch_url_text(url: str, max_chars: int = LINK_CONTEXT_CHARS, timeout:
         resolved = url
         if not REDDIT_POST_PATTERN.match(url):
             try:
-                async with httpx.AsyncClient(
-                    timeout=httpx.Timeout(min(timeout, 10.0)),
-                    follow_redirects=True,
-                    headers=_REDDIT_HEADERS,
-                ) as http_client:
-                    resolved = str((await http_client.head(url)).url)
+                http_client = get_http_client()
+                resolved = str(
+                    (
+                        await http_client.head(
+                            url,
+                            headers=_REDDIT_HEADERS,
+                            timeout=min(timeout, 10.0),
+                            follow_redirects=True,
+                        )
+                    ).url
+                )
             except Exception:
                 resolved = url
         if REDDIT_POST_PATTERN.match(resolved):

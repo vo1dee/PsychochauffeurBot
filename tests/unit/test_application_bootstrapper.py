@@ -143,12 +143,16 @@ class TestApplicationBootstrapper:
         bootstrapper.bot_application = mock_bot_application
         bootstrapper.service_registry = mock_service_registry
 
-        with patch("modules.application_bootstrapper.shutdown_logging", new=AsyncMock()) as mock_log_shutdown:
+        with (
+            patch("modules.application_bootstrapper.close_http_client", new=AsyncMock()) as mock_http_close,
+            patch("modules.application_bootstrapper.shutdown_logging", new=AsyncMock()) as mock_log_shutdown,
+        ):
             await bootstrapper.shutdown_application()
 
         mock_bot_application.shutdown.assert_awaited_once()
         mock_service_registry.shutdown_services.assert_awaited_once()
         mock_cfg.close.assert_awaited_once()
+        mock_http_close.assert_awaited_once()
         mock_log_shutdown.assert_awaited_once()
         assert not bootstrapper.is_running
 
@@ -169,11 +173,15 @@ class TestApplicationBootstrapper:
         bootstrapper.bot_application = mock_bot_application
         bootstrapper.service_registry = mock_service_registry
 
-        with patch("modules.application_bootstrapper.shutdown_logging", new=AsyncMock()):
+        with (
+            patch("modules.application_bootstrapper.close_http_client", new=AsyncMock()) as mock_http_close,
+            patch("modules.application_bootstrapper.shutdown_logging", new=AsyncMock()),
+        ):
             await bootstrapper.shutdown_application()
 
         mock_bot_application.shutdown.assert_awaited_once()
         mock_service_registry.shutdown_services.assert_awaited_once()
+        mock_http_close.assert_awaited_once()
         assert not bootstrapper.is_running
 
     @pytest.mark.asyncio
@@ -186,11 +194,15 @@ class TestApplicationBootstrapper:
         bootstrapper.bot_application = mock_bot_application
         bootstrapper.service_registry = mock_service_registry
 
-        with patch("modules.application_bootstrapper.shutdown_logging", new=AsyncMock()):
+        with (
+            patch("modules.application_bootstrapper.close_http_client", new=AsyncMock()) as mock_http_close,
+            patch("modules.application_bootstrapper.shutdown_logging", new=AsyncMock()),
+        ):
             await bootstrapper.shutdown_application()
 
         mock_bot_application.shutdown.assert_awaited_once()
         mock_service_registry.shutdown_services.assert_awaited_once()
+        mock_http_close.assert_awaited_once()
         assert not bootstrapper.is_running
 
     def test_is_running_property(self, bootstrapper: ApplicationBootstrapper) -> None:

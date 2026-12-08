@@ -70,6 +70,22 @@ class TestWeatherServiceIntegration:
         assert weather_api is not None
         assert hasattr(weather_api, "api_key")
         assert weather_api.api_key is not None
+        assert weather_api.client._transport._pool._http2 is True
+
+    @pytest.mark.asyncio
+    async def test_weather_api_aclose_and_handler_shutdown(self, weather_handler: WeatherCommandHandler) -> None:
+        """Test WeatherCommandHandler.shutdown closes the underlying HTTP/2 client cleanly."""
+        import modules.weather as weather_module
+
+        try:
+            assert not weather_handler.weather_api.client.is_closed
+            await weather_handler.shutdown()
+            assert weather_handler.weather_api.client.is_closed
+            # Idempotent second close
+            await weather_handler.weather_api.aclose()
+        finally:
+            weather_module._shared_weather_api = None
+            weather_module._active_handler = None
 
     def test_weather_handler_initialization(self, weather_handler: WeatherCommandHandler) -> None:
         """Test weather command handler initialization."""

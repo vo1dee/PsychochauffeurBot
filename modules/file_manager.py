@@ -3,7 +3,7 @@ import logging
 import os
 from datetime import datetime
 
-import pytz
+from modules.const import KYIV_TZ
 
 # Constants
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -12,7 +12,6 @@ LOG_DIR = os.path.join(PROJECT_ROOT, "logs")
 ANALYTICS_DIR = os.path.join(LOG_DIR, "analytics")
 CSV_FILE = os.path.join(DATA_DIR, "user_locations.csv")
 # (deprecated: used_words.csv removed)
-KYIV_TZ = pytz.timezone("Europe/Kyiv")
 
 
 # Ensure directories exist

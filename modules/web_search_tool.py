@@ -12,11 +12,10 @@ gets a small search budget, so ordinary questions don't pay for a search.
 import json
 import os
 from collections.abc import Awaitable, Callable
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
-import pytz
-
+from modules.const import KYIV_TZ
 from modules.logger import error_logger, general_logger
 
 WEB_SEARCH_TOOL_NAME = "web_search"
@@ -35,7 +34,7 @@ WEB_SEARCH_MAX_TOKENS = 900
 MAX_SOURCES = 8
 MAX_SNIPPET_CHARS = 500
 
-_TZ = pytz.timezone("Europe/Kyiv")
+_TZ = KYIV_TZ
 
 WEB_SEARCH_TOOL: dict[str, Any] = {
     "type": "function",
@@ -90,7 +89,7 @@ WEB_SEARCH_TOOL_RULES = (
 
 
 def _now() -> datetime:
-    return datetime.now(pytz.utc).astimezone(_TZ)
+    return datetime.now(UTC).astimezone(_TZ)
 
 
 def _search_system_prompt(now: datetime) -> str:

@@ -1,12 +1,13 @@
 """Persistent URL to Telegram media file_id cache."""
 
-import json
 import logging
 import os
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal, TypedDict
 from urllib.parse import parse_qs, urlparse
+
+import orjson
 
 logger = logging.getLogger(__name__)
 
@@ -68,8 +69,7 @@ class VideoCache:
         if not self._path.exists():
             return
         try:
-            with open(self._path, encoding="utf-8") as file:
-                data = json.load(file)
+            data = orjson.loads(self._path.read_bytes())
             if isinstance(data, dict):
                 self._data = data
             else:
@@ -81,8 +81,8 @@ class VideoCache:
     def _save(self) -> None:
         tmp = str(self._path) + ".tmp"
         try:
-            with open(tmp, "w", encoding="utf-8") as file:
-                json.dump(self._data, file, ensure_ascii=False)
+            with open(tmp, "wb") as file:
+                file.write(orjson.dumps(self._data, option=orjson.OPT_INDENT_2))
             os.replace(tmp, self._path)
         except Exception as error:
             logger.warning("VideoCache: save failed: %s", error)

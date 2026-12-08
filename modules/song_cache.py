@@ -1,8 +1,9 @@
-import json
 import logging
 import os
 from datetime import UTC, datetime
 from pathlib import Path
+
+import orjson
 
 logger = logging.getLogger(__name__)
 
@@ -22,8 +23,8 @@ class SongCache:
             logger.info(f"SongCache: no existing cache at {self._path}")
             return
         try:
-            with open(self._path, encoding="utf-8") as f:
-                self._data = json.load(f)
+            data = orjson.loads(self._path.read_bytes())
+            self._data = data if isinstance(data, dict) else {}
             logger.info(f"SongCache: loaded {len(self._data)} entries")
         except Exception as e:
             logger.warning(f"SongCache: load failed ({e}), starting empty")
@@ -64,8 +65,8 @@ class SongCache:
     def _save(self) -> None:
         tmp = str(self._path) + ".tmp"
         try:
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(self._data, f, ensure_ascii=False)
+            with open(tmp, "wb") as f:
+                f.write(orjson.dumps(self._data, option=orjson.OPT_INDENT_2))
             os.replace(tmp, self._path)
         except Exception as e:
             logger.error(f"SongCache: save failed: {e}")

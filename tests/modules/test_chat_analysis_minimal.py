@@ -2,9 +2,9 @@
 
 from datetime import UTC, date, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
+from zoneinfo import ZoneInfo
 
 import pytest
-import pytz
 
 from modules.chat_analysis import get_messages_for_chat_single_date
 
@@ -106,7 +106,7 @@ async def test_get_messages_for_chat_single_date_string_input():
 async def test_get_messages_for_chat_single_date_timezone():
     # Setup - create a message in UTC
     utc_time = datetime(2025, 1, 1, 22, 0, tzinfo=UTC)  # 22:00 UTC
-    kyiv_tz = pytz.timezone("Europe/Kyiv")
+    kyiv_tz = ZoneInfo("Europe/Kyiv")
     kyiv_time = utc_time.astimezone(kyiv_tz)
 
     mock_conn = create_mock_connection(messages=[{"timestamp": utc_time, "username": "test", "text": "test"}])
@@ -123,4 +123,5 @@ async def test_get_messages_for_chat_single_date_timezone():
         result_time = result[0][0]  # Get timestamp from result
         assert result_time.tzinfo is not None
         assert result_time.hour == kyiv_time.hour
-        assert result_time.tzinfo.zone == "Europe/Kyiv"
+        assert isinstance(result_time.tzinfo, ZoneInfo)
+        assert result_time.tzinfo.key == "Europe/Kyiv"

@@ -175,12 +175,34 @@ async def test_missing_command_valid_last_message() -> None:
     conn = AsyncMock()
     pool.acquire = lambda: AsyncContextManagerMock(conn)
     conn.fetch = AsyncMock(side_effect=[[{"user_id": 1, "username": "user", "first_name": "A", "last_name": "B"}]])
-    from datetime import datetime, timedelta
+    from datetime import UTC, datetime, timedelta
 
-    import pytz
-
-    now = datetime.now(pytz.UTC)
+    now = datetime.now(UTC)
     last_message = {"timestamp": now - timedelta(hours=1), "username": "user", "text": "hello"}
+    with patch("modules.database.Database.get_pool", new=AsyncMock(return_value=pool)):
+        with patch("modules.chat_analysis.get_last_message_for_user_in_chat", new=AsyncMock(return_value=last_message)):
+            await missing_command(update, context)
+            update.message.reply_text.assert_awaited()
+            assert "востаннє писав" in update.message.reply_text.await_args[0][0]
+
+
+@pytest.mark.asyncio
+async def test_missing_command_iso_string_timestamp() -> None:
+    from datetime import UTC, datetime, timedelta
+
+    update = MagicMock()
+    update.effective_chat.id = 1
+    update.effective_chat.title = "Test Chat"
+    update.message.reply_text = AsyncMock()
+    context = MagicMock()
+    context.args = ["@user"]
+    pool = MagicMock()
+    conn = AsyncMock()
+    pool.acquire = lambda: AsyncContextManagerMock(conn)
+    conn.fetch = AsyncMock(side_effect=[[{"user_id": 1, "username": "user", "first_name": "A", "last_name": "B"}]])
+
+    iso_ts = (datetime.now(UTC) - timedelta(hours=2)).replace(tzinfo=None).isoformat()
+    last_message = {"timestamp": iso_ts, "username": "user", "text": "from iso"}
     with patch("modules.database.Database.get_pool", new=AsyncMock(return_value=pool)):
         with patch("modules.chat_analysis.get_last_message_for_user_in_chat", new=AsyncMock(return_value=last_message)):
             await missing_command(update, context)

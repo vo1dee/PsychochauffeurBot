@@ -7,12 +7,11 @@ import json
 import os
 import re
 from collections.abc import Awaitable, Callable
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 # Third-party imports
 import httpx
-import pytz
 from telegram import ReactionTypeEmoji, Update
 from telegram.constants import ReactionEmoji
 from telegram.error import BadRequest, TelegramError
@@ -27,8 +26,9 @@ from modules.chat_analysis import (
     get_messages_for_chat_single_date,
     get_messages_for_chat_today,
 )
-from modules.const import Config
+from modules.const import KYIV_TZ, Config
 from modules.error_handler import ErrorHandler
+from modules.http_client import get_http_client
 from modules.link_reader import linked_content_context, message_link_texts
 from modules.logger import chat_logger, error_logger, general_logger
 from modules.song_tool import (
@@ -58,7 +58,6 @@ from .database import Database
 
 # GPT constants
 GPT_MODEL_TEXT = "openai/gpt-4o-mini"
-KYIV_TZ = pytz.timezone("Europe/Kiev")
 DEFAULT_MAX_TOKENS = 666
 SUMMARY_MAX_TOKENS = 1024
 CONTEXT_MESSAGES_COUNT = 3
@@ -145,7 +144,7 @@ class OpenAIAsyncClient:
             "HTTP-Referer": "https://vo1dee.com",
             "X-Title": "PsychochauffeurBot",
         }
-        self._client = httpx.AsyncClient(timeout=TIMEOUT_CONFIG)
+        self._client = httpx.AsyncClient(http2=True, timeout=TIMEOUT_CONFIG)
 
     class Chat:
         def __init__(self, outer: "OpenAIAsyncClient") -> None:
@@ -334,7 +333,7 @@ def current_context_rule(
 ) -> str:
     """Facts the model can't know on its own: the real current date and time (it otherwise
     guesses a date from its training data), plus who is asking and where."""
-    now = (now or datetime.now(pytz.utc)).astimezone(KYIV_TZ)
+    now = (now or datetime.now(UTC)).astimezone(KYIV_TZ)
     lines = [
         f"Current date and time: {now.strftime('%A, %d %B %Y, %H:%M')} "
         f"(Kyiv time, UTC{now.strftime('%z')[:3]}:{now.strftime('%z')[3:]}). "
@@ -803,14 +802,16 @@ async def check_api_health() -> bool:
         api_endpoint = Config.OPENROUTER_BASE_URL if USE_OPENROUTER else "https://api.openai.com/v1"
         health_endpoint = f"{api_endpoint}/health" if USE_OPENROUTER else f"{api_endpoint}/models"
 
-        async with httpx.AsyncClient(timeout=TIMEOUT_CONFIG) as http_client:
-            api_status_response = await http_client.get(
-                health_endpoint, headers={"Authorization": f"Bearer {Config.OPENROUTER_API_KEY}"}
-            )
-            is_healthy = api_status_response.status_code == 200
-            if not is_healthy:
-                general_logger.warning(f"API status check failed: {api_status_response.status_code}")
-            return is_healthy
+        http_client = get_http_client()
+        api_status_response = await http_client.get(
+            health_endpoint,
+            headers={"Authorization": f"Bearer {Config.OPENROUTER_API_KEY}"},
+            timeout=TIMEOUT_CONFIG,
+        )
+        is_healthy = api_status_response.status_code == 200
+        if not is_healthy:
+            general_logger.warning(f"API status check failed: {api_status_response.status_code}")
+        return is_healthy
     except Exception as e:
         general_logger.warning(f"API health check failed: {str(e)}")
         return False

@@ -676,7 +676,16 @@ class WeatherAPI:
             general_logger.info(f"WeatherAPI initialized with key ending in '...{self.api_key[-4:]}'")
         else:
             error_logger.error("WeatherAPI initialized WITHOUT a valid API key.")
-        self.client = httpx.AsyncClient()
+        self.client = httpx.AsyncClient(
+            http2=True,
+            timeout=httpx.Timeout(connect=10.0, read=30.0, write=30.0, pool=10.0),
+            limits=httpx.Limits(max_connections=20, max_keepalive_connections=10, keepalive_expiry=30.0),
+        )
+
+    async def aclose(self) -> None:
+        """Close the underlying HTTP/2 client cleanly."""
+        if not self.client.is_closed:
+            await self.client.aclose()
 
     def _cache_set(self, cache: "OrderedDict[Any, Any]", key: Any, value: Any) -> None:
         cache[key] = value
@@ -920,6 +929,10 @@ class WeatherCommandHandler:
         # (and every card for the same place) for CACHE_EXPIRATION.
         self._insights: dict[tuple[str, str], tuple[asyncio.Future[Any], float]] = {}
         _active_handler = self
+
+    async def shutdown(self) -> None:
+        """Close WeatherAPI's HTTP/2 client on application shutdown."""
+        await self.weather_api.aclose()
 
     # --- state ---------------------------------------------------------------
 

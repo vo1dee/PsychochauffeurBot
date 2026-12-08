@@ -2,7 +2,7 @@
 Tests for the speechmatics module.
 """
 
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 from telegram import Bot
@@ -72,23 +72,37 @@ class TestTranscribeTelegramVoice:
 
     @pytest.mark.asyncio
     async def test_transcribe_telegram_voice_with_api_key(self, mock_bot):
-        """Test transcribe_telegram_voice with API key."""
-        with patch("modules.speechmatics.Config") as mock_config:
+        """Test transcribe_telegram_voice uses the shared HTTP client with 30s timeout."""
+        mock_file = Mock()
+        mock_file.download_as_bytearray = AsyncMock(return_value=bytearray(b"OggS-audio"))
+        mock_bot.get_file = AsyncMock(return_value=mock_file)
+
+        job_resp = Mock(status_code=201, text='{"id": "job-123"}')
+        job_resp.json.return_value = {"id": "job-123"}
+
+        status_resp = Mock(status_code=200, text='{"job": {"status": "done"}}')
+        status_resp.json.return_value = {"job": {"status": "done"}}
+        status_resp.raise_for_status = Mock()
+
+        transcript_resp = Mock(status_code=200, text="  test transcript  ")
+        transcript_resp.raise_for_status = Mock()
+
+        mock_client = Mock()
+        mock_client.post = AsyncMock(return_value=job_resp)
+        mock_client.get = AsyncMock(side_effect=[status_resp, transcript_resp])
+
+        with (
+            patch("modules.speechmatics.Config") as mock_config,
+            patch("modules.speechmatics.get_http_client", return_value=mock_client) as mock_get_client,
+        ):
             mock_config.SPEECHMATICS_API_KEY = "test_api_key"
+            result = await transcribe_telegram_voice(mock_bot, "test_file_id")
 
-            # Mock the actual transcription process to avoid real API calls
-            with patch("modules.speechmatics.httpx") as mock_httpx:
-                mock_response = Mock()
-                mock_response.status_code = 200
-                mock_response.json.return_value = {"transcript": "test transcript"}
-                mock_httpx.AsyncClient.return_value.__aenter__.return_value.post.return_value = mock_response
-
-                # This will likely fail due to missing implementation, but we're testing the API key check
-                try:
-                    await transcribe_telegram_voice(mock_bot, "test_file_id")
-                except Exception:
-                    # Expected to fail due to incomplete mocking, but API key check passed
-                    pass
+        assert result == "test transcript"
+        mock_get_client.assert_called_once()
+        assert mock_client.post.await_args.kwargs["timeout"] == 30.0
+        for call in mock_client.get.await_args_list:
+            assert call.kwargs["timeout"] == 30.0
 
     def test_transcribe_telegram_voice_default_language(self):
         """Test that transcribe_telegram_voice has correct default language."""
@@ -138,7 +152,7 @@ class TestSpeechmaticsIntegration:
         import modules.speechmatics as sm
 
         # Should be able to import without errors
-        assert hasattr(sm, "httpx")
+        assert hasattr(sm, "get_http_client")
         assert hasattr(sm, "asyncio")
         assert hasattr(sm, "pyjson")
 

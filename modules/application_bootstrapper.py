@@ -19,6 +19,7 @@ from modules.command_processor import CommandProcessor
 from modules.database import Database
 from modules.geomagnetic import GeomagneticCommandHandler
 from modules.handler_registry import HandlerRegistry
+from modules.http_client import close_http_client
 from modules.logger import shutdown_logging
 from modules.service_registry import ServiceInterface, ServiceRegistry
 from modules.speech_recognition_service import SpeechRecognitionService
@@ -205,6 +206,12 @@ class ApplicationBootstrapper:
                             await asyncio.wait_for(config_manager.close(), timeout=3.0)
                     except Exception as e:
                         logger.error(f"Error closing config manager: {e}")
+
+            # Close shared HTTP/2 connection pool cleanly
+            try:
+                await asyncio.wait_for(close_http_client(), timeout=5.0)
+            except Exception as e:
+                logger.error(f"Error closing shared HTTP client: {e}")
 
             # Close Telegram error handler and logging handlers cleanly
             try:

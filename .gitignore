@@ -30,11 +30,6 @@ logs/
 *.db
 
 ### Generated Content ###
-# Screenshots
-python-web-screenshots/*
-!python-web-screenshots/.gitkeep
-!python-web-screenshots/.gitignore
-
 # downloads
 downloads/*
 

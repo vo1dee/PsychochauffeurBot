@@ -80,11 +80,10 @@ async def missing_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     Usage: /missing @username
     Shows how long the user was missing, when was their last message, and what it was.
     """
-    from datetime import datetime
-
-    import pytz
+    from datetime import UTC, datetime
 
     from modules.chat_analysis import get_last_message_for_user_in_chat
+    from modules.const import KYIV_TZ
     from modules.database import Database
 
     if not update.effective_chat:
@@ -189,18 +188,16 @@ async def missing_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     command_used = None
     if last_text and last_text.startswith("/"):
         command_used = last_text.split()[0]
-    now = datetime.now(pytz.timezone("Europe/Kyiv"))
+    now = datetime.now(KYIV_TZ)
 
     # Ensure last_time is a datetime object
     if isinstance(last_time, str):
-        from dateutil import parser
-
-        last_time_dt = parser.parse(last_time)
+        last_time_dt = datetime.fromisoformat(last_time)
     else:
         last_time_dt = last_time
 
     if last_time_dt.tzinfo is None:
-        last_time_dt = last_time_dt.replace(tzinfo=pytz.UTC).astimezone(pytz.timezone("Europe/Kyiv"))
+        last_time_dt = last_time_dt.replace(tzinfo=UTC).astimezone(KYIV_TZ)
     delta = now - last_time_dt
     days = delta.days
     hours, remainder = divmod(delta.seconds, 3600)

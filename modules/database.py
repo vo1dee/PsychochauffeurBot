@@ -7,11 +7,10 @@ import time
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import asyncpg
-import pytz
 from dotenv import load_dotenv
 from telegram import Chat, Message, User
 
@@ -132,7 +131,7 @@ class _D1MirrorState:
     def is_paused(self) -> bool:
         if self.paused_until is None:
             return False
-        if datetime.now(pytz.utc) >= self.paused_until:
+        if datetime.now(UTC) >= self.paused_until:
             logger.info(
                 "D1 dual-write resuming after pause (%s); %d writes were skipped",
                 self.pause_reason,
@@ -187,7 +186,7 @@ async def _mirror_d1(operation: str, action: Callable[[], Awaitable[None]]) -> N
             return
         except Exception as error:
             if _is_d1_quota_error(error):
-                now = datetime.now(pytz.utc)
+                now = datetime.now(UTC)
                 reset = (now + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
                 _d1_state.pause(reset, "D1 quota exhausted")
                 logger.error(
@@ -204,7 +203,7 @@ async def _mirror_d1(operation: str, action: Callable[[], Awaitable[None]]) -> N
                 continue
             _d1_state.consecutive_failures += 1
             if _d1_state.consecutive_failures >= _D1MirrorState.FAILURE_THRESHOLD:
-                until = datetime.now(pytz.utc) + _D1MirrorState.FAILURE_PAUSE
+                until = datetime.now(UTC) + _D1MirrorState.FAILURE_PAUSE
                 _d1_state.pause(until, f"{_d1_state.consecutive_failures} consecutive failures")
                 logger.error(
                     "D1 dual-write failing repeatedly (last: %s: %s); pausing for %d minutes",
@@ -483,7 +482,7 @@ class DatabaseConnectionManager:
                 # Simple query to test connection
                 await conn.fetchval("SELECT 1")
                 self._health_check_result = True
-                self._last_health_check = datetime.now(pytz.utc)
+                self._last_health_check = datetime.now(UTC)
                 self._connection_stats["health_checks"] += 1
                 logger.debug("Database health check passed")
                 return True
@@ -496,7 +495,7 @@ class DatabaseConnectionManager:
     async def health_check(self) -> bool:
         """Check database connectivity with caching."""
         # Return cached result if recent (within 30 seconds)
-        if self._last_health_check and (datetime.now(pytz.utc) - self._last_health_check).total_seconds() < 30:
+        if self._last_health_check and (datetime.now(UTC) - self._last_health_check).total_seconds() < 30:
             return self._health_check_result
 
         return await self._perform_health_check()
@@ -827,7 +826,7 @@ class Database:
                 message_content_hash,
             )
             if row:
-                now = datetime.now(pytz.utc)
+                now = datetime.now(UTC)
                 if (now - row["created_at"]).total_seconds() < ttl_seconds:
                     remaining_ttl = ttl_seconds - int((now - row["created_at"]).total_seconds())
                     manager._cache_manager.set(cache_key, row["result"], ttl=remaining_ttl)
@@ -1222,7 +1221,7 @@ class Database:
         manager = cls.get_connection_manager()
 
         async with manager.get_connection() as conn:
-            cutoff_date = datetime.now(pytz.utc) - timedelta(days=days_old)
+            cutoff_date = datetime.now(UTC) - timedelta(days=days_old)
 
             deleted_count = await conn.fetchval(
                 "DELETE FROM analysis_cache WHERE created_at < $1 RETURNING COUNT(*)", cutoff_date
@@ -1304,7 +1303,7 @@ class Database:
     async def diagnose_connection_issues(cls) -> dict[str, Any]:
         """Diagnose database connection issues and provide troubleshooting information."""
         diagnostics: dict[str, Any] = {
-            "timestamp": datetime.now(pytz.utc).isoformat(),
+            "timestamp": datetime.now(UTC).isoformat(),
             "connection_config": {
                 "host": DB_HOST,
                 "port": DB_PORT,

@@ -19,7 +19,7 @@ from typing import Any, TypedDict
 from urllib.parse import parse_qs, unquote, urljoin, urlparse
 
 import aiofiles
-import aiohttp
+import httpx
 from dotenv import load_dotenv
 from telegram import (
     InlineKeyboardButton,
@@ -41,6 +41,7 @@ from modules.const import (
     InstagramConfig,
     VideoPlatforms,
 )
+from modules.http_client import get_http_client
 from modules.logger import (
     error_logger,
     general_logger,  # Import new functions
@@ -401,33 +402,33 @@ class VideoDownloader:
         error_logger.info(f"Checking service health at: {health_url}")
 
         try:
-            async with aiohttp.ClientSession() as session:
-                async with session.get(
-                    health_url,
-                    headers=headers,
-                    timeout=aiohttp.ClientTimeout(total=_SERVICE_HEALTH_TIMEOUT),
-                ) as response:
-                    if response.status == 200:
-                        try:
-                            data = await response.json()
-                            error_logger.info("✅ Service health check successful.")
-                            error_logger.info(f"   Service status: {data.get('status', 'unknown')}")
-                            error_logger.info(f"   yt-dlp version: {data.get('yt_dlp_version', 'unknown')}")
-                            error_logger.info(f"   FFmpeg available: {data.get('ffmpeg_available', 'unknown')}")
-                            return True
-                        except Exception as json_error:
-                            error_logger.warning(f"Service responded 200 but JSON parsing failed: {json_error}")
-                            return True  # Still consider it healthy if it responds
-                    else:
-                        response_text = await response.text()
-                        error_logger.warning(f"❌ Service health check failed with status {response.status}")
-                        error_logger.warning(f"   Response: {response_text[:200]}...")
-                        return False
-        except aiohttp.ClientConnectorError as e:
+            client = get_http_client()
+            response = await client.get(
+                health_url,
+                headers=headers,
+                timeout=_SERVICE_HEALTH_TIMEOUT,
+            )
+            if response.status_code == 200:
+                try:
+                    data = response.json()
+                    error_logger.info("✅ Service health check successful.")
+                    error_logger.info(f"   Service status: {data.get('status', 'unknown')}")
+                    error_logger.info(f"   yt-dlp version: {data.get('yt_dlp_version', 'unknown')}")
+                    error_logger.info(f"   FFmpeg available: {data.get('ffmpeg_available', 'unknown')}")
+                    return True
+                except Exception as json_error:
+                    error_logger.warning(f"Service responded 200 but JSON parsing failed: {json_error}")
+                    return True  # Still consider it healthy if it responds
+            else:
+                response_text = response.text
+                error_logger.warning(f"❌ Service health check failed with status {response.status_code}")
+                error_logger.warning(f"   Response: {response_text[:200]}...")
+                return False
+        except httpx.ConnectError as e:
             error_logger.error(f"❌ Service health check - connection failed: {e}")
             error_logger.error("   This usually means the service is not running or not accessible")
             return False
-        except TimeoutError:
+        except (TimeoutError, httpx.TimeoutException):
             # Direct yt-dlp is bot-blocked by YouTube from the server, so the service is the
             # only path that works: try it anyway instead of giving up on a slow /health.
             error_logger.warning(
@@ -460,126 +461,119 @@ class VideoDownloader:
         max_attempts = InstagramConfig.MAX_RETRIES if is_instagram else self.max_retries
 
         try:
-            async with aiohttp.ClientSession() as session:
-                for attempt in range(max_attempts):
-                    error_logger.info(f"   Attempt {attempt + 1}/{max_attempts}")
+            session = get_http_client()
+            for attempt in range(max_attempts):
+                error_logger.info(f"   Attempt {attempt + 1}/{max_attempts}")
 
-                    # Use different payload for Instagram on retries
-                    if is_instagram and attempt > 0:
-                        # Try different format strings for Instagram retries
-                        retry_formats = [
-                            format,  # Original format
-                            "best[ext=mp4]/best",  # Simpler format
-                            "bestvideo+bestaudio/best",  # More explicit
-                            "best[ext=mp4][height<=720]/best[ext=mp4]/best",  # Lower quality fallback
-                        ]
-                        current_format = retry_formats[min(attempt - 1, len(retry_formats) - 1)]
-                        payload = {"url": url, "format": current_format}
-                        error_logger.info(f"   Using retry format: {current_format}")
-                    else:
-                        payload = {"url": url, "format": format}
+                # Use different payload for Instagram on retries
+                if is_instagram and attempt > 0:
+                    # Try different format strings for Instagram retries
+                    retry_formats = [
+                        format,  # Original format
+                        "best[ext=mp4]/best",  # Simpler format
+                        "bestvideo+bestaudio/best",  # More explicit
+                        "best[ext=mp4][height<=720]/best[ext=mp4]/best",  # Lower quality fallback
+                    ]
+                    current_format = retry_formats[min(attempt - 1, len(retry_formats) - 1)]
+                    payload = {"url": url, "format": current_format}
+                    error_logger.info(f"   Using retry format: {current_format}")
+                else:
+                    payload = {"url": url, "format": format}
 
-                    try:
-                        async with session.post(
-                            download_url,
-                            json=payload,
-                            headers=headers,
-                            timeout=aiohttp.ClientTimeout(total=120),
-                        ) as response:
-                            error_logger.info(f"   Response status: {response.status}")
+                try:
+                    response = await session.post(
+                        download_url,
+                        json=payload,
+                        headers=headers,
+                        timeout=120.0,
+                    )
+                    error_logger.info(f"   Response status: {response.status_code}")
 
-                            if response.status == 200:
-                                data = await response.json()
+                    if response.status_code == 200:
+                        data = response.json()
+                        error_logger.info(
+                            f"   Service response: success={data.get('success')}, status={data.get('status')}"
+                        )
+
+                        if data.get("success"):
+                            if data.get("status") == "processing":
                                 error_logger.info(
-                                    f"   Service response: success={data.get('success')}, status={data.get('status')}"
+                                    f"   Background processing started, download_id: {data.get('download_id')}"
                                 )
-
-                                if data.get("success"):
-                                    if data.get("status") == "processing":
-                                        error_logger.info(
-                                            f"   Background processing started, download_id: {data.get('download_id')}"
-                                        )
-                                        return await self._poll_service_for_completion(
-                                            session, data["download_id"], headers
-                                        )
-                                    else:
-                                        error_logger.info(
-                                            f"   Direct download completed: {data.get('title', 'Unknown title')}"
-                                        )
-                                        return await self._fetch_service_file(session, data, headers)
-                                else:
-                                    error_message = data.get("error", "Unknown error")
-                                    error_logger.error(f"   Service reported failure: {error_message}")
-
-                                    # YouTube may expose no mp4 formats (or only muxed
-                                    # ones) for a session: retry with any format.
-                                    if (
-                                        _FORMAT_UNAVAILABLE in error_message
-                                        and format != _SERVICE_FALLBACK_VIDEO_FORMAT
-                                        and attempt < max_attempts - 1
-                                    ):
-                                        error_logger.info(
-                                            f"   Format unavailable, retrying with: {_SERVICE_FALLBACK_VIDEO_FORMAT}"
-                                        )
-                                        format = _SERVICE_FALLBACK_VIDEO_FORMAT
-                                        continue
-
-                                    # For Instagram, continue retrying on certain errors
-                                    if is_instagram and any(
-                                        keyword in error_message.lower()
-                                        for keyword in InstagramConfig.RETRY_ERROR_PATTERNS
-                                    ):
-                                        error_logger.info(
-                                            f"   Instagram-specific error detected, will retry: {error_message}"
-                                        )
-                                        if attempt < max_attempts - 1:
-                                            await asyncio.sleep(self._calculate_retry_delay(attempt, is_instagram))
-                                            continue
-                                    return None, None
-                            elif response.status in [502, 503, 504]:
-                                error_logger.warning(
-                                    f"   Service unavailable (HTTP {response.status}). Retrying in {self._calculate_retry_delay(attempt, is_instagram)}s..."
-                                )
-                                await asyncio.sleep(self._calculate_retry_delay(attempt, is_instagram))
-                            elif response.status == 403:
-                                error_logger.error("   Authentication failed (HTTP 403) - check API key")
-                                return None, None
-                            elif response.status == 429:  # Rate limiting
-                                retry_delay = self._calculate_retry_delay(attempt, is_instagram) * 2
-                                error_logger.warning(f"   Rate limited (HTTP 429). Retrying in {retry_delay}s...")
-                                await asyncio.sleep(retry_delay)
+                                return await self._poll_service_for_completion(session, data["download_id"], headers)
                             else:
-                                response_text = await response.text()
-                                error_logger.warning(
-                                    f"   Service download failed with status {response.status}: {response_text[:100]}"
+                                error_logger.info(f"   Direct download completed: {data.get('title', 'Unknown title')}")
+                                return await self._fetch_service_file(session, data, headers)
+                        else:
+                            error_message = data.get("error", "Unknown error")
+                            error_logger.error(f"   Service reported failure: {error_message}")
+
+                            # YouTube may expose no mp4 formats (or only muxed
+                            # ones) for a session: retry with any format.
+                            if (
+                                _FORMAT_UNAVAILABLE in error_message
+                                and format != _SERVICE_FALLBACK_VIDEO_FORMAT
+                                and attempt < max_attempts - 1
+                            ):
+                                error_logger.info(
+                                    f"   Format unavailable, retrying with: {_SERVICE_FALLBACK_VIDEO_FORMAT}"
                                 )
+                                format = _SERVICE_FALLBACK_VIDEO_FORMAT
+                                continue
 
-                                # 404 is deterministic — retrying won't help
-                                if response.status == 404:
-                                    return None, None
+                            # For Instagram, continue retrying on certain errors
+                            if is_instagram and any(
+                                keyword in error_message.lower() for keyword in InstagramConfig.RETRY_ERROR_PATTERNS
+                            ):
+                                error_logger.info(f"   Instagram-specific error detected, will retry: {error_message}")
+                                if attempt < max_attempts - 1:
+                                    await asyncio.sleep(self._calculate_retry_delay(attempt, is_instagram))
+                                    continue
+                            return None, None
+                    elif response.status_code in [502, 503, 504]:
+                        error_logger.warning(
+                            f"   Service unavailable (HTTP {response.status_code}). Retrying in {self._calculate_retry_delay(attempt, is_instagram)}s..."
+                        )
+                        await asyncio.sleep(self._calculate_retry_delay(attempt, is_instagram))
+                    elif response.status_code == 403:
+                        error_logger.error("   Authentication failed (HTTP 403) - check API key")
+                        return None, None
+                    elif response.status_code == 429:  # Rate limiting
+                        retry_delay = self._calculate_retry_delay(attempt, is_instagram) * 2
+                        error_logger.warning(f"   Rate limited (HTTP 429). Retrying in {retry_delay}s...")
+                        await asyncio.sleep(retry_delay)
+                    else:
+                        response_text = response.text
+                        error_logger.warning(
+                            f"   Service download failed with status {response.status_code}: {response_text[:100]}"
+                        )
 
-                                # For Instagram, retry on transient HTTP errors
-                                if is_instagram and response.status in [400, 500]:
-                                    if attempt < max_attempts - 1:
-                                        await asyncio.sleep(self._calculate_retry_delay(attempt, is_instagram))
-                                        continue
-                                return None, None
-                    except aiohttp.ClientConnectorError as e:
-                        error_logger.error(f"   Connection error on attempt {attempt + 1}: {e}")
-                        if attempt < max_attempts - 1:
-                            retry_delay = self._calculate_retry_delay(attempt, is_instagram)
-                            error_logger.info(f"   Retrying in {retry_delay}s...")
-                            await asyncio.sleep(retry_delay)
-                    except TimeoutError:
-                        error_logger.error(f"   Timeout on attempt {attempt + 1} (120s limit)")
-                        if attempt < max_attempts - 1:
-                            retry_delay = self._calculate_retry_delay(attempt, is_instagram)
-                            error_logger.info(f"   Retrying in {retry_delay}s...")
-                            await asyncio.sleep(retry_delay)
-                    except Exception as e:
-                        error_logger.error(f"   Unexpected error on attempt {attempt + 1}: {e}")
-                        if attempt < max_attempts - 1:
-                            await asyncio.sleep(self._calculate_retry_delay(attempt, is_instagram))
+                        # 404 is deterministic — retrying won't help
+                        if response.status_code == 404:
+                            return None, None
+
+                        # For Instagram, retry on transient HTTP errors
+                        if is_instagram and response.status_code in [400, 500]:
+                            if attempt < max_attempts - 1:
+                                await asyncio.sleep(self._calculate_retry_delay(attempt, is_instagram))
+                                continue
+                        return None, None
+                except httpx.ConnectError as e:
+                    error_logger.error(f"   Connection error on attempt {attempt + 1}: {e}")
+                    if attempt < max_attempts - 1:
+                        retry_delay = self._calculate_retry_delay(attempt, is_instagram)
+                        error_logger.info(f"   Retrying in {retry_delay}s...")
+                        await asyncio.sleep(retry_delay)
+                except (TimeoutError, httpx.TimeoutException):
+                    error_logger.error(f"   Timeout on attempt {attempt + 1} (120s limit)")
+                    if attempt < max_attempts - 1:
+                        retry_delay = self._calculate_retry_delay(attempt, is_instagram)
+                        error_logger.info(f"   Retrying in {retry_delay}s...")
+                        await asyncio.sleep(retry_delay)
+                except Exception as e:
+                    error_logger.error(f"   Unexpected error on attempt {attempt + 1}: {e}")
+                    if attempt < max_attempts - 1:
+                        await asyncio.sleep(self._calculate_retry_delay(attempt, is_instagram))
         except Exception as e:
             error_logger.error(f"❌ Service session creation failed: {e}")
             return None, None
@@ -605,7 +599,7 @@ class VideoDownloader:
         return min(delay, max_delay)
 
     async def _poll_service_for_completion(
-        self, session: aiohttp.ClientSession, download_id: str, headers: dict[str, str]
+        self, session: httpx.AsyncClient, download_id: str, headers: dict[str, str]
     ) -> tuple[str | None, str | None]:
         """Poll the service for download completion."""
         if not self.service_url:
@@ -614,15 +608,15 @@ class VideoDownloader:
         for _ in range(60):  # Poll for up to 5 minutes
             await asyncio.sleep(5)
             try:
-                async with session.get(status_url, headers=headers) as status_response:
-                    if status_response.status == 200:
-                        status_data = await status_response.json()
-                        if status_data.get("status") == "completed":
-                            return await self._fetch_service_file(session, status_data, headers)
-                        elif status_data.get("status") == "failed":
-                            error_logger.error(f"Background download failed: {status_data.get('error')}")
-                            return None, None
-            except (TimeoutError, aiohttp.ClientError) as e:
+                status_response = await session.get(status_url, headers=headers)
+                if status_response.status_code == 200:
+                    status_data = status_response.json()
+                    if status_data.get("status") == "completed":
+                        return await self._fetch_service_file(session, status_data, headers)
+                    elif status_data.get("status") == "failed":
+                        error_logger.error(f"Background download failed: {status_data.get('error')}")
+                        return None, None
+            except (TimeoutError, httpx.HTTPError) as e:
                 error_logger.error(f"Polling failed: {e}")
                 return None, None
         error_logger.error("Background download timed out.")
@@ -630,7 +624,7 @@ class VideoDownloader:
 
     async def _fetch_service_file(
         self,
-        session: aiohttp.ClientSession,
+        session: httpx.AsyncClient,
         data: dict[str, Any],
         headers: dict[str, str],
     ) -> tuple[str | None, str | None]:
@@ -643,14 +637,14 @@ class VideoDownloader:
         local_file = os.path.join(self.download_path, os.path.basename(service_file_path))
 
         try:
-            async with session.get(file_url, headers=headers) as file_response:
-                if file_response.status == 200:
+            async with session.stream("GET", file_url, headers=headers, timeout=120.0) as file_response:
+                if file_response.status_code == 200:
                     async with aiofiles.open(local_file, "wb") as f:
-                        async for chunk in file_response.content.iter_chunked(8192):
+                        async for chunk in file_response.aiter_bytes(65536):
                             await f.write(chunk)
                     video_title = data.get("title", "Video")
                     return local_file, video_title
-        except (TimeoutError, aiohttp.ClientError) as e:
+        except (TimeoutError, httpx.HTTPError) as e:
             error_logger.error(f"File fetch failed: {e}")
         return None, None
 
@@ -1060,14 +1054,14 @@ class VideoDownloader:
         image_url: str | None = None
 
         try:
-            async with aiohttp.ClientSession() as session:
-                async with session.get(
-                    embed_url,
-                    headers=embed_headers,
-                    allow_redirects=True,
-                    timeout=aiohttp.ClientTimeout(total=15),
-                ) as response:
-                    html_text = await response.text() if response.status == 200 else ""
+            client = get_http_client()
+            response = await client.get(
+                embed_url,
+                headers=embed_headers,
+                follow_redirects=True,
+                timeout=15.0,
+            )
+            html_text = response.text if response.status_code == 200 else ""
 
             if html_text:
                 # Prefer the highest-res CDN URL — look for p1080x1080, then p750x750, p640x640
@@ -1093,14 +1087,13 @@ class VideoDownloader:
             # Fallback: og:image from the main page
             if not image_url:
                 error_logger.info("📷 Embed gave no URL, trying og:image fallback")
-                async with aiohttp.ClientSession() as session:
-                    async with session.get(
-                        ig_url,
-                        headers=embed_headers,
-                        allow_redirects=True,
-                        timeout=aiohttp.ClientTimeout(total=15),
-                    ) as response:
-                        fallback_html = await response.text() if response.status == 200 else ""
+                response = await client.get(
+                    ig_url,
+                    headers=embed_headers,
+                    follow_redirects=True,
+                    timeout=15.0,
+                )
+                fallback_html = response.text if response.status_code == 200 else ""
                 image_url = self._extract_meta_tag_content(
                     fallback_html, "property", "og:image"
                 ) or self._extract_meta_tag_content(fallback_html, "name", "twitter:image")
@@ -1112,14 +1105,13 @@ class VideoDownloader:
             unique_filename = f"instagram_photo_{uuid.uuid4().hex[:8]}.jpg"
             output_path = os.path.join(self.download_path, unique_filename)
 
-            async with aiohttp.ClientSession() as session:
-                async with session.get(image_url, timeout=aiohttp.ClientTimeout(total=30)) as img_response:
-                    if img_response.status != 200:
-                        error_logger.warning(f"Image download returned {img_response.status}")
-                        return None, None
-                    async with aiofiles.open(output_path, "wb") as f:
-                        async for chunk in img_response.content.iter_chunked(8192):
-                            await f.write(chunk)
+            async with client.stream("GET", image_url, timeout=30.0) as img_response:
+                if img_response.status_code != 200:
+                    error_logger.warning(f"Image download returned {img_response.status_code}")
+                    return None, None
+                async with aiofiles.open(output_path, "wb") as f:
+                    async for chunk in img_response.aiter_bytes(65536):
+                        await f.write(chunk)
 
             if await _path_exists(output_path) and await _path_getsize(output_path) > 0:
                 error_logger.info(f"✅ Instagram image saved: {output_path}")
@@ -1174,15 +1166,15 @@ class VideoDownloader:
 
         supported = False
         try:
-            async with aiohttp.ClientSession() as session:
-                async with session.get(
-                    urljoin(self.service_url, "health"),
-                    headers={"X-API-Key": self.api_key},
-                    timeout=aiohttp.ClientTimeout(total=8),
-                ) as response:
-                    if response.status == 200:
-                        data = await response.json(content_type=None)
-                        supported = bool((data.get("capabilities") or {}).get("audio_only"))
+            client = get_http_client()
+            response = await client.get(
+                urljoin(self.service_url, "health"),
+                headers={"X-API-Key": self.api_key},
+                timeout=8.0,
+            )
+            if response.status_code == 200:
+                data = response.json()
+                supported = bool((data.get("capabilities") or {}).get("audio_only"))
         except Exception as e:
             general_logger.warning(f"Service audio capability check failed: {e}")
 
@@ -1209,53 +1201,54 @@ class VideoDownloader:
         headers = {"X-API-Key": self.api_key}
         local_file = None
         try:
-            async with aiohttp.ClientSession() as session:
-                for attempt in range(1, _SERVICE_AUDIO_ATTEMPTS + 1):
-                    async with session.post(
-                        urljoin(self.service_url, "download"),
-                        json={"url": url_or_query, "audio_only": True},
-                        headers=headers,
-                        timeout=aiohttp.ClientTimeout(total=150),
-                    ) as response:
-                        if response.status != 200:
-                            general_logger.warning(
-                                f"Service audio download returned {response.status} for: {url_or_query}"
-                            )
-                            return failed
-                        data = await response.json(content_type=None)
-
-                    # YouTube sometimes answers a session with thumbnails only;
-                    # a fresh request a moment later usually gets real formats.
-                    if (
-                        not data.get("success")
-                        and _FORMAT_UNAVAILABLE in (data.get("error") or "")
-                        and attempt < _SERVICE_AUDIO_ATTEMPTS
-                    ):
-                        general_logger.info(f"Service reported no formats for {url_or_query}, retrying")
-                        await asyncio.sleep(self.retry_delay)
-                        continue
-                    break
-
-                service_file = os.path.basename(data.get("file_path") or "")
-                if not data.get("success") or not data.get("audio_only") or not service_file:
+            client = get_http_client()
+            for attempt in range(1, _SERVICE_AUDIO_ATTEMPTS + 1):
+                response = await client.post(
+                    urljoin(self.service_url, "download"),
+                    json={"url": url_or_query, "audio_only": True},
+                    headers=headers,
+                    timeout=150.0,
+                )
+                if response.status_code != 200:
                     general_logger.warning(
-                        f"Service audio download failed for {url_or_query}: {data.get('error', 'unexpected response')}"
+                        f"Service audio download returned {response.status_code} for: {url_or_query}"
                     )
                     return failed
+                data = response.json()
 
-                await asyncio.to_thread(os.makedirs, MUSIC_DIR, exist_ok=True)
-                local_file = os.path.join(MUSIC_DIR, service_file)
-                async with session.get(
-                    urljoin(self.service_url, f"files/{service_file}"),
-                    headers=headers,
-                    timeout=aiohttp.ClientTimeout(total=120),
-                ) as file_response:
-                    if file_response.status != 200:
-                        general_logger.warning(f"Service audio file fetch returned {file_response.status}")
-                        return failed
-                    async with aiofiles.open(local_file, "wb") as f:
-                        async for chunk in file_response.content.iter_chunked(65536):
-                            await f.write(chunk)
+                # YouTube sometimes answers a session with thumbnails only;
+                # a fresh request a moment later usually gets real formats.
+                if (
+                    not data.get("success")
+                    and _FORMAT_UNAVAILABLE in (data.get("error") or "")
+                    and attempt < _SERVICE_AUDIO_ATTEMPTS
+                ):
+                    general_logger.info(f"Service reported no formats for {url_or_query}, retrying")
+                    await asyncio.sleep(self.retry_delay)
+                    continue
+                break
+
+            service_file = os.path.basename(data.get("file_path") or "")
+            if not data.get("success") or not data.get("audio_only") or not service_file:
+                general_logger.warning(
+                    f"Service audio download failed for {url_or_query}: {data.get('error', 'unexpected response')}"
+                )
+                return failed
+
+            await asyncio.to_thread(os.makedirs, MUSIC_DIR, exist_ok=True)
+            local_file = os.path.join(MUSIC_DIR, service_file)
+            async with client.stream(
+                "GET",
+                urljoin(self.service_url, f"files/{service_file}"),
+                headers=headers,
+                timeout=120.0,
+            ) as file_response:
+                if file_response.status_code != 200:
+                    general_logger.warning(f"Service audio file fetch returned {file_response.status_code}")
+                    return failed
+                async with aiofiles.open(local_file, "wb") as f:
+                    async for chunk in file_response.aiter_bytes(65536):
+                        await f.write(chunk)
 
             meta = {
                 "id": data.get("video_id"),
@@ -1441,17 +1434,17 @@ class VideoDownloader:
         general_logger.info(f"Resolving streaming URL metadata: {url}")
 
         try:
-            async with aiohttp.ClientSession() as session:
-                resolved_url = await self.normalize_music_platform_url(url, session=session)
-                url_lower = resolved_url.lower()
-                if "deezer.com" in url_lower:
-                    return await self._resolve_deezer(session, resolved_url)
-                elif "spotify.com" in url_lower:
-                    return await self._resolve_spotify(session, resolved_url)
-                elif "music.apple.com" in url_lower:
-                    return await self._resolve_apple_music(session, resolved_url)
-                elif self._is_shazam_url(resolved_url):
-                    return await self._resolve_shazam(session, resolved_url)
+            session = get_http_client()
+            resolved_url = await self.normalize_music_platform_url(url, session=session)
+            url_lower = resolved_url.lower()
+            if "deezer.com" in url_lower:
+                return await self._resolve_deezer(session, resolved_url)
+            elif "spotify.com" in url_lower:
+                return await self._resolve_spotify(session, resolved_url)
+            elif "music.apple.com" in url_lower:
+                return await self._resolve_apple_music(session, resolved_url)
+            elif self._is_shazam_url(resolved_url):
+                return await self._resolve_shazam(session, resolved_url)
         except Exception as e:
             error_logger.error(f"resolve_streaming_url error for {url}: {e}")
 
@@ -1712,7 +1705,7 @@ class VideoDownloader:
             return None
         return self._extract_music_url_from_json_payload(payload)
 
-    async def normalize_music_platform_url(self, url: str, session: aiohttp.ClientSession | None = None) -> str:
+    async def normalize_music_platform_url(self, url: str, session: httpx.AsyncClient | None = None) -> str:
         """Resolve wrapped links to direct platform URLs (Spotify/Deezer/Apple/SoundCloud)."""
         candidate = url.strip()
         if self._is_music_platform_url(candidate):
@@ -1768,42 +1761,32 @@ class VideoDownloader:
         if parsed.scheme not in {"http", "https"} or not should_follow_redirects:
             return candidate
 
-        owns_session = session is None
-        http_session = session
-        if owns_session:
-            http_session = aiohttp.ClientSession()
+        http_session = session or get_http_client()
 
         try:
-            if not http_session:
-                return candidate
-            async with http_session.get(
+            response = await http_session.get(
                 candidate,
-                allow_redirects=True,
-                timeout=aiohttp.ClientTimeout(total=12),
-            ) as response:
-                final_url = str(response.url)
-                if self._is_music_platform_url(final_url):
-                    general_logger.info(f"Resolved redirected music URL: {candidate} -> {final_url}")
-                    return final_url
+                follow_redirects=True,
+                timeout=12.0,
+            )
+            final_url = str(response.url)
+            if self._is_music_platform_url(final_url):
+                general_logger.info(f"Resolved redirected music URL: {candidate} -> {final_url}")
+                return final_url
         except Exception as e:
             general_logger.warning(f"Failed to resolve wrapped music URL {candidate}: {e}")
-        finally:
-            if owns_session and http_session:
-                await http_session.close()
 
         return candidate
 
-    async def _resolve_deezer(
-        self, session: aiohttp.ClientSession, url: str
-    ) -> tuple[str | None, str | None, int | None]:
+    async def _resolve_deezer(self, session: httpx.AsyncClient, url: str) -> tuple[str | None, str | None, int | None]:
         """Resolve Deezer track metadata via Deezer public API."""
         try:
-            async with session.get(
+            response = await session.get(
                 url,
-                allow_redirects=True,
-                timeout=aiohttp.ClientTimeout(total=15),
-            ) as response:
-                final_url = str(response.url)
+                follow_redirects=True,
+                timeout=15.0,
+            )
+            final_url = str(response.url)
         except Exception as e:
             general_logger.warning(f"Failed to follow Deezer redirect for {url}: {e}")
             final_url = url
@@ -1819,42 +1802,42 @@ class VideoDownloader:
 
         track_id = match.group(1)
         try:
-            async with session.get(
+            response = await session.get(
                 f"https://api.deezer.com/track/{track_id}",
-                timeout=aiohttp.ClientTimeout(total=10),
-            ) as response:
-                if response.status == 200:
-                    data = await response.json()
-                    title = data.get("title")
-                    artist = data.get("artist", {}).get("name")
-                    duration_s = data.get("duration")
-                    general_logger.info(f"Deezer resolved: '{artist} - {title}' ({duration_s}s)")
-                    return (
-                        title,
-                        artist,
-                        duration_s if isinstance(duration_s, int) else None,
-                    )
-                else:
-                    general_logger.warning(f"Deezer API returned {response.status} for track {track_id}")
+                timeout=10.0,
+            )
+            if response.status_code == 200:
+                data = response.json()
+                title = data.get("title")
+                artist = data.get("artist", {}).get("name")
+                duration_s = data.get("duration")
+                general_logger.info(f"Deezer resolved: '{artist} - {title}' ({duration_s}s)")
+                return (
+                    title,
+                    artist,
+                    duration_s if isinstance(duration_s, int) else None,
+                )
+            else:
+                general_logger.warning(f"Deezer API returned {response.status_code} for track {track_id}")
         except Exception as e:
             general_logger.warning(f"Deezer API call failed for track {track_id}: {e}")
 
         return None, None, None
 
     async def _resolve_deezer_collection(
-        self, session: aiohttp.ClientSession, kind: str, collection_id: str
+        self, session: httpx.AsyncClient, kind: str, collection_id: str
     ) -> tuple[str | None, str | None, int | None]:
         """Resolve a Deezer album/playlist to its most popular track (by Deezer rank)."""
         try:
-            async with session.get(
+            response = await session.get(
                 f"https://api.deezer.com/{kind}/{collection_id}/tracks",
                 params={"limit": 100},
-                timeout=aiohttp.ClientTimeout(total=10),
-            ) as response:
-                if response.status != 200:
-                    general_logger.warning(f"Deezer API returned {response.status} for {kind} {collection_id}")
-                    return None, None, None
-                data = await response.json()
+                timeout=10.0,
+            )
+            if response.status_code != 200:
+                general_logger.warning(f"Deezer API returned {response.status_code} for {kind} {collection_id}")
+                return None, None, None
+            data = response.json()
         except Exception as e:
             general_logger.warning(f"Deezer API call failed for {kind} {collection_id}: {e}")
             return None, None, None
@@ -1877,7 +1860,7 @@ class VideoDownloader:
         return title, artist, duration_s if isinstance(duration_s, int) else None
 
     async def _fetch_spotify_embed_entity(
-        self, session: aiohttp.ClientSession, kind: str, entity_id: str
+        self, session: httpx.AsyncClient, kind: str, entity_id: str
     ) -> dict[str, Any] | None:
         """Fetch the entity JSON from a Spotify embed page (__NEXT_DATA__ blob)."""
         embed_url = f"https://open.spotify.com/embed/{kind}/{entity_id}"
@@ -1885,14 +1868,14 @@ class VideoDownloader:
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
             "Accept": "text/html",
         }
-        async with session.get(
+        response = await session.get(
             embed_url,
             headers=headers,
-            timeout=aiohttp.ClientTimeout(total=10),
-        ) as response:
-            if response.status != 200:
-                return None
-            html_text = await response.text()
+            timeout=10.0,
+        )
+        if response.status_code != 200:
+            return None
+        html_text = response.text
 
         match = re.search(
             r'<script[^>]+id=["\']__NEXT_DATA__["\'][^>]*>\s*(\{.*?\})\s*</script>',
@@ -1914,19 +1897,19 @@ class VideoDownloader:
         return re.sub(r"[^\w]+", "", title)
 
     async def _deezer_track_ranks_for_album(
-        self, session: aiohttp.ClientSession, album_title: str, artist: str | None
+        self, session: httpx.AsyncClient, album_title: str, artist: str | None
     ) -> dict[str, int]:
         """Look up the matching Deezer album and return {normalized title: rank}."""
         query = f"{artist} {album_title}" if artist else album_title
         try:
-            async with session.get(
+            response = await session.get(
                 "https://api.deezer.com/search/album",
                 params={"q": query, "limit": 10},
-                timeout=aiohttp.ClientTimeout(total=10),
-            ) as response:
-                if response.status != 200:
-                    return {}
-                albums = (await response.json()).get("data") or []
+                timeout=10.0,
+            )
+            if response.status_code != 200:
+                return {}
+            albums = response.json().get("data") or []
 
             wanted_title = self._normalize_track_title_for_match(album_title)
             wanted_artist = (artist or "").split(",")[0].strip().casefold()
@@ -1942,14 +1925,14 @@ class VideoDownloader:
             if not album_id:
                 return {}
 
-            async with session.get(
+            response = await session.get(
                 f"https://api.deezer.com/album/{album_id}/tracks",
                 params={"limit": 100},
-                timeout=aiohttp.ClientTimeout(total=10),
-            ) as response:
-                if response.status != 200:
-                    return {}
-                tracks = (await response.json()).get("data") or []
+                timeout=10.0,
+            )
+            if response.status_code != 200:
+                return {}
+            tracks = response.json().get("data") or []
         except Exception as e:
             general_logger.warning(f"Deezer rank lookup failed for '{query}': {e}")
             return {}
@@ -1962,7 +1945,7 @@ class VideoDownloader:
         return ranks
 
     async def _resolve_spotify_collection(
-        self, session: aiohttp.ClientSession, kind: str, collection_id: str
+        self, session: httpx.AsyncClient, kind: str, collection_id: str
     ) -> tuple[str | None, str | None, int | None]:
         """Resolve a Spotify album/playlist to one track.
 
@@ -2007,7 +1990,7 @@ class VideoDownloader:
         return title, artist, duration_s
 
     async def _resolve_spotify_via_embed(
-        self, session: aiohttp.ClientSession, track_id: str
+        self, session: httpx.AsyncClient, track_id: str
     ) -> tuple[str | None, str | None, int | None]:
         """Resolve Spotify track metadata from the embed page __NEXT_DATA__ JSON blob."""
         try:
@@ -2047,9 +2030,7 @@ class VideoDownloader:
             general_logger.warning(f"Spotify embed fallback failed for track {track_id}: {e}")
             return None, None, None
 
-    async def _resolve_spotify(
-        self, session: aiohttp.ClientSession, url: str
-    ) -> tuple[str | None, str | None, int | None]:
+    async def _resolve_spotify(self, session: httpx.AsyncClient, url: str) -> tuple[str | None, str | None, int | None]:
         """Resolve Spotify track metadata via oEmbed with robust HTML/JSON-LD fallback."""
         collection_match = re.search(r"spotify\.com/(?:intl-[\w-]+/)?(album|playlist)/([A-Za-z0-9]+)", url)
         if collection_match:
@@ -2070,18 +2051,18 @@ class VideoDownloader:
         oembed_title: str | None = None
         oembed_artist: str | None = None
         try:
-            async with session.get(
+            response = await session.get(
                 f"https://open.spotify.com/oembed?url={url}",
-                timeout=aiohttp.ClientTimeout(total=10),
-            ) as response:
-                if response.status == 200:
-                    data = await response.json(content_type=None)
-                    oembed_title = self._normalize_spotify_title(data.get("title"))
-                    oembed_artist = data.get("author_name")
-                    if oembed_title:
-                        general_logger.info(f"Spotify oEmbed candidate: '{oembed_artist} - {oembed_title}'")
-                else:
-                    general_logger.warning(f"Spotify oEmbed returned {response.status} for {url}")
+                timeout=10.0,
+            )
+            if response.status_code == 200:
+                data = response.json()
+                oembed_title = self._normalize_spotify_title(data.get("title"))
+                oembed_artist = data.get("author_name")
+                if oembed_title:
+                    general_logger.info(f"Spotify oEmbed candidate: '{oembed_artist} - {oembed_title}'")
+            else:
+                general_logger.warning(f"Spotify oEmbed returned {response.status_code} for {url}")
         except Exception as e:
             general_logger.warning(f"Spotify oEmbed failed for {url}: {e}")
 
@@ -2103,7 +2084,7 @@ class VideoDownloader:
         return None, None, None
 
     async def _resolve_spotify_track_via_open_api(
-        self, session: aiohttp.ClientSession, url: str
+        self, session: httpx.AsyncClient, url: str
     ) -> tuple[str | None, str | None, int | None]:
         """Resolve Spotify track metadata via Spotify Web API using public web player token."""
         track_id = self._extract_spotify_track_id(url)
@@ -2117,16 +2098,16 @@ class VideoDownloader:
         }
         access_token = None
         try:
-            async with session.get(
+            response = await session.get(
                 token_url,
                 headers=headers,
-                timeout=aiohttp.ClientTimeout(total=10),
-            ) as response:
-                if response.status != 200:
-                    general_logger.warning(f"Spotify token endpoint returned {response.status} for track {track_id}")
-                    return None, None, None
-                token_data = await response.json(content_type=None)
-                access_token = token_data.get("accessToken")
+                timeout=10.0,
+            )
+            if response.status_code != 200:
+                general_logger.warning(f"Spotify token endpoint returned {response.status_code} for track {track_id}")
+                return None, None, None
+            token_data = response.json()
+            access_token = token_data.get("accessToken")
         except Exception as e:
             general_logger.warning(f"Spotify token request failed for track {track_id}: {e}")
             return None, None, None
@@ -2141,113 +2122,111 @@ class VideoDownloader:
             "Accept": "application/json",
         }
         try:
-            async with session.get(
+            response = await session.get(
                 track_url,
                 headers=api_headers,
-                timeout=aiohttp.ClientTimeout(total=10),
-            ) as response:
-                if response.status != 200:
-                    general_logger.warning(f"Spotify track API returned {response.status} for track {track_id}")
-                    return None, None, None
-                data = await response.json(content_type=None)
-                title = self._normalize_spotify_title(data.get("name"))
-                artists = data.get("artists") or []
-                artist_names = [
-                    artist.get("name", "").strip()
-                    for artist in artists
-                    if isinstance(artist, dict) and artist.get("name")
-                ]
-                performer = ", ".join(artist_names) if artist_names else None
-                duration_ms = data.get("duration_ms")
-                duration_s = duration_ms // 1000 if isinstance(duration_ms, int) else None
-                if title:
-                    return title, performer, duration_s
+                timeout=10.0,
+            )
+            if response.status_code != 200:
+                general_logger.warning(f"Spotify track API returned {response.status_code} for track {track_id}")
+                return None, None, None
+            data = response.json()
+            title = self._normalize_spotify_title(data.get("name"))
+            artists = data.get("artists") or []
+            artist_names = [
+                artist.get("name", "").strip() for artist in artists if isinstance(artist, dict) and artist.get("name")
+            ]
+            performer = ", ".join(artist_names) if artist_names else None
+            duration_ms = data.get("duration_ms")
+            duration_s = duration_ms // 1000 if isinstance(duration_ms, int) else None
+            if title:
+                return title, performer, duration_s
         except Exception as e:
             general_logger.warning(f"Spotify track API request failed for track {track_id}: {e}")
         return None, None, None
 
-    async def _scrape_spotify_metadata(self, session: aiohttp.ClientSession, url: str) -> tuple[str | None, str | None]:
+    async def _scrape_spotify_metadata(self, session: httpx.AsyncClient, url: str) -> tuple[str | None, str | None]:
         """Scrape Spotify title/artist from page metadata and JSON-LD."""
         try:
             headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
-            async with session.get(
+            response = await session.get(
                 url,
                 headers=headers,
-                allow_redirects=True,
-                timeout=aiohttp.ClientTimeout(total=10),
-            ) as response:
-                if response.status != 200:
-                    general_logger.warning(f"Spotify page fetch returned {response.status} for {url}")
-                    return None, None
+                follow_redirects=True,
+                timeout=10.0,
+            )
+            if response.status_code != 200:
+                general_logger.warning(f"Spotify page fetch returned {response.status_code} for {url}")
+                return None, None
 
-                html_text = await response.text()
-                title = self._extract_meta_tag_content(html_text, "property", "og:title")
-                if not title:
-                    title = self._extract_meta_tag_content(html_text, "name", "twitter:title")
-                title = self._normalize_spotify_title(title)
-                if self._is_generic_spotify_title(title):
-                    title = None
+            html_text = response.text
+            title = self._extract_meta_tag_content(html_text, "property", "og:title")
+            if not title:
+                title = self._extract_meta_tag_content(html_text, "name", "twitter:title")
+            title = self._normalize_spotify_title(title)
+            if self._is_generic_spotify_title(title):
+                title = None
 
-                description = self._extract_meta_tag_content(html_text, "property", "og:description")
-                if not description:
-                    description = self._extract_meta_tag_content(html_text, "name", "description")
+            description = self._extract_meta_tag_content(html_text, "property", "og:description")
+            if not description:
+                description = self._extract_meta_tag_content(html_text, "name", "description")
 
-                desc_title, desc_artist = self._extract_spotify_title_artist_from_description(description or "")
-                if not title and desc_title:
-                    title = self._normalize_spotify_title(desc_title)
-                artist = desc_artist
-                jsonld_title, jsonld_artist = self._extract_spotify_title_artist_from_json_ld(html_text)
-                if not artist and jsonld_artist:
-                    artist = jsonld_artist
-                if not title and jsonld_title:
-                    title = self._normalize_spotify_title(jsonld_title)
+            desc_title, desc_artist = self._extract_spotify_title_artist_from_description(description or "")
+            if not title and desc_title:
+                title = self._normalize_spotify_title(desc_title)
+            artist = desc_artist
+            jsonld_title, jsonld_artist = self._extract_spotify_title_artist_from_json_ld(html_text)
+            if not artist and jsonld_artist:
+                artist = jsonld_artist
+            if not title and jsonld_title:
+                title = self._normalize_spotify_title(jsonld_title)
 
-                if not artist:
-                    # Legacy fallback regex from older Spotify HTML layouts.
-                    match = re.search(
-                        r'<meta name="description" content="[^"]+\. Song · ([^·"]+)',
-                        html_text,
-                    )
-                    if match:
-                        artist = match.group(1).strip()
+            if not artist:
+                # Legacy fallback regex from older Spotify HTML layouts.
+                match = re.search(
+                    r'<meta name="description" content="[^"]+\. Song · ([^·"]+)',
+                    html_text,
+                )
+                if match:
+                    artist = match.group(1).strip()
         except Exception as e:
             general_logger.warning(f"Could not scrape Spotify metadata for {url}: {e}")
             return None, None
         return title, artist
 
     async def _resolve_apple_music(
-        self, session: aiohttp.ClientSession, url: str
+        self, session: httpx.AsyncClient, url: str
     ) -> tuple[str | None, str | None, int | None]:
         """Resolve Apple Music track metadata via oEmbed or og:title scraping."""
         try:
-            async with session.get(
+            response = await session.get(
                 f"https://music.apple.com/oembed?url={url}",
-                timeout=aiohttp.ClientTimeout(total=10),
-            ) as response:
-                if response.status == 200:
-                    data = await response.json(content_type=None)
-                    title = data.get("title")
-                    if title:
-                        general_logger.info(f"Apple Music resolved (oEmbed): '{title}'")
-                        return title, None, None
+                timeout=10.0,
+            )
+            if response.status_code == 200:
+                data = response.json()
+                title = data.get("title")
+                if title:
+                    general_logger.info(f"Apple Music resolved (oEmbed): '{title}'")
+                    return title, None, None
         except Exception:
             pass
 
         try:
             headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
-            async with session.get(url, headers=headers, timeout=aiohttp.ClientTimeout(total=10)) as response:
-                if response.status == 200:
-                    html = await response.text()
-                    m = re.search(r'<meta property="og:title" content="([^"]+)"', html)
-                    if m:
-                        og_title = m.group(1).strip()
-                        # Apple Music og:title is often "Song - Artist"
-                        parts = og_title.rsplit(" - ", 1)
-                        if len(parts) == 2:
-                            general_logger.info(f"Apple Music resolved (scraped): '{parts[1]} - {parts[0]}'")
-                            return parts[0], parts[1], None
-                        general_logger.info(f"Apple Music resolved (scraped title only): '{og_title}'")
-                        return og_title, None, None
+            response = await session.get(url, headers=headers, timeout=10.0)
+            if response.status_code == 200:
+                html = response.text
+                m = re.search(r'<meta property="og:title" content="([^"]+)"', html)
+                if m:
+                    og_title = m.group(1).strip()
+                    # Apple Music og:title is often "Song - Artist"
+                    parts = og_title.rsplit(" - ", 1)
+                    if len(parts) == 2:
+                        general_logger.info(f"Apple Music resolved (scraped): '{parts[1]} - {parts[0]}'")
+                        return parts[0], parts[1], None
+                    general_logger.info(f"Apple Music resolved (scraped title only): '{og_title}'")
+                    return og_title, None, None
         except Exception as e:
             general_logger.warning(f"Apple Music scraping failed for {url}: {e}")
 
@@ -2265,18 +2244,18 @@ class VideoDownloader:
         return bool(re.search(r"/(track|song)/\d+", urlparse(url).path))
 
     async def _lookup_itunes_track(
-        self, session: aiohttp.ClientSession, adam_id: str
+        self, session: httpx.AsyncClient, adam_id: str
     ) -> tuple[str | None, str | None, int | None]:
         """Look up a track by Apple Music (adam) id via the public iTunes API."""
         try:
-            async with session.get(
+            response = await session.get(
                 "https://itunes.apple.com/lookup",
                 params={"id": adam_id, "entity": "song"},
-                timeout=aiohttp.ClientTimeout(total=10),
-            ) as response:
-                if response.status != 200:
-                    return None, None, None
-                data = await response.json(content_type=None)
+                timeout=10.0,
+            )
+            if response.status_code != 200:
+                return None, None, None
+            data = response.json()
         except Exception as e:
             general_logger.warning(f"iTunes lookup failed for {adam_id}: {e}")
             return None, None, None
@@ -2289,9 +2268,7 @@ class VideoDownloader:
                 return title, item.get("artistName"), duration_s
         return None, None, None
 
-    async def _resolve_shazam(
-        self, session: aiohttp.ClientSession, url: str
-    ) -> tuple[str | None, str | None, int | None]:
+    async def _resolve_shazam(self, session: httpx.AsyncClient, url: str) -> tuple[str | None, str | None, int | None]:
         """Resolve Shazam track metadata.
 
         The shazam.com HTML is not usable: it serves the same cached page for
@@ -2312,15 +2289,15 @@ class VideoDownloader:
             return title, artist, duration_s
 
         try:
-            async with session.get(
+            response = await session.get(
                 f"https://amp.shazam.com/discovery/v5/en/US/web/-/track/{item_id}",
-                timeout=aiohttp.ClientTimeout(total=10),
-            ) as response:
-                # Unknown track ids come back as 204 with an empty body.
-                if response.status != 200:
-                    general_logger.warning(f"Shazam API returned {response.status} for {url}")
-                    return None, None, None
-                data = await response.json(content_type=None)
+                timeout=10.0,
+            )
+            # Unknown track ids come back as 204 with an empty body.
+            if response.status_code != 200:
+                general_logger.warning(f"Shazam API returned {response.status_code} for {url}")
+                return None, None, None
+            data = response.json()
         except Exception as e:
             general_logger.warning(f"Shazam API request failed for {url}: {e}")
             return None, None, None
@@ -2916,32 +2893,32 @@ class VideoDownloader:
         """Handle inline cat photo request."""
         error_logger.info("🐱 Fetching cat photo for inline...")
         try:
-            async with aiohttp.ClientSession() as session:
-                async with session.get(
-                    "https://api.thecatapi.com/v1/images/search",
-                    timeout=aiohttp.ClientTimeout(total=5),
-                ) as response:
-                    error_logger.info(f"🐱 Cat API response: {response.status}")
-                    if response.status == 200:
-                        data = await response.json()
-                        cat_image_url = data[0]["url"]
-                        error_logger.info(f"🐱 Cat image URL: {cat_image_url}")
+            client = get_http_client()
+            response = await client.get(
+                "https://api.thecatapi.com/v1/images/search",
+                timeout=5.0,
+            )
+            error_logger.info(f"🐱 Cat API response: {response.status_code}")
+            if response.status_code == 200:
+                data = response.json()
+                cat_image_url = data[0]["url"]
+                error_logger.info(f"🐱 Cat image URL: {cat_image_url}")
 
-                        from telegram import InlineQueryResultPhoto
+                from telegram import InlineQueryResultPhoto
 
-                        results = [
-                            InlineQueryResultPhoto(
-                                id=f"cat_{uuid.uuid4().hex[:8]}",
-                                photo_url=cat_image_url,
-                                thumbnail_url=cat_image_url,
-                                caption="🐱 Meow!",
-                            )
-                        ]
-                        await query.answer(results, cache_time=0)  # No cache for random cats
-                        error_logger.info("✅ Inline cat photo answered")
-                    else:
-                        error_logger.warning(f"🐱 Cat API returned {response.status}")
-                        await query.answer([], cache_time=5)
+                results = [
+                    InlineQueryResultPhoto(
+                        id=f"cat_{uuid.uuid4().hex[:8]}",
+                        photo_url=cat_image_url,
+                        thumbnail_url=cat_image_url,
+                        caption="🐱 Meow!",
+                    )
+                ]
+                await query.answer(results, cache_time=0)  # No cache for random cats
+                error_logger.info("✅ Inline cat photo answered")
+            else:
+                error_logger.warning(f"🐱 Cat API returned {response.status_code}")
+                await query.answer([], cache_time=5)
         except Exception as e:
             error_logger.error(f"🐱 Inline cat error: {e}")
             await query.answer([], cache_time=5)
@@ -3144,31 +3121,31 @@ class VideoDownloader:
     async def _show_cat_with_hint(self, query: Any, hint: str) -> None:
         """Show cat photo with a hint message."""
         try:
-            async with aiohttp.ClientSession() as session:
-                async with session.get("https://api.thecatapi.com/v1/images/search") as response:
-                    if response.status == 200:
-                        data = await response.json()
-                        cat_image_url = data[0]["url"]
+            client = get_http_client()
+            response = await client.get("https://api.thecatapi.com/v1/images/search", timeout=5.0)
+            if response.status_code == 200:
+                data = response.json()
+                cat_image_url = data[0]["url"]
 
-                        from telegram import InlineQueryResultPhoto
+                from telegram import InlineQueryResultPhoto
 
-                        results = [
-                            InlineQueryResultPhoto(
-                                id=f"cat_{uuid.uuid4().hex[:8]}",
-                                photo_url=cat_image_url,
-                                thumbnail_url=cat_image_url,
-                                caption="🐱 Meow!",
-                            ),
-                            InlineQueryResultArticle(
-                                id="hint",
-                                title="💡 Hint",
-                                description=hint,
-                                input_message_content=InputTextMessageContent(message_text=hint),
-                            ),
-                        ]
-                        await query.answer(results, cache_time=0)
-                    else:
-                        await query.answer([], cache_time=5)
+                results = [
+                    InlineQueryResultPhoto(
+                        id=f"cat_{uuid.uuid4().hex[:8]}",
+                        photo_url=cat_image_url,
+                        thumbnail_url=cat_image_url,
+                        caption="🐱 Meow!",
+                    ),
+                    InlineQueryResultArticle(
+                        id="hint",
+                        title="💡 Hint",
+                        description=hint,
+                        input_message_content=InputTextMessageContent(message_text=hint),
+                    ),
+                ]
+                await query.answer(results, cache_time=0)
+            else:
+                await query.answer([], cache_time=5)
         except Exception as e:
             error_logger.error(f"Inline cat with hint error: {e}")
             await query.answer([], cache_time=5)
@@ -3954,16 +3931,16 @@ class VideoDownloader:
         if cached and not force and now - cached[0] < 120:
             return cached[1]
         try:
-            async with aiohttp.ClientSession() as session:
-                async with session.get(
-                    "https://www.tikwm.com/api/",
-                    params={"url": url, "hd": "1"},
-                    timeout=aiohttp.ClientTimeout(total=15),
-                ) as response:
-                    if response.status != 200:
-                        error_logger.warning(f"tikwm API returned status {response.status}")
-                        return None
-                    data = await response.json(content_type=None)
+            client = get_http_client()
+            response = await client.get(
+                "https://www.tikwm.com/api/",
+                params={"url": url, "hd": "1"},
+                timeout=15.0,
+            )
+            if response.status_code != 200:
+                error_logger.warning(f"tikwm API returned status {response.status_code}")
+                return None
+            data = response.json()
         except Exception as e:
             error_logger.warning(f"tikwm API request failed: {e!r}")
             return None

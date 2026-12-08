@@ -6,12 +6,13 @@ from datetime import datetime
 from typing import Any
 
 import httpx
-from bs4 import BeautifulSoup
+from selectolax.lexbor import LexborHTMLParser
 from telegram import Update
 from telegram.ext import CallbackContext
 
 from modules.const import KYIV_TZ
 from modules.error_handler import ErrorCategory, ErrorHandler, ErrorSeverity, handle_errors
+from modules.http_client import get_http_client
 from modules.logger import error_logger, general_logger
 
 # Define URL constants
@@ -119,39 +120,42 @@ class GeomagneticAPI:
                 "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36"
             }
 
-            # Make the request asynchronously with a bounded timeout
-            async with httpx.AsyncClient(timeout=15.0) as client:
-                response = await client.get(METEOFOR_URL, headers=headers)
-                response.raise_for_status()
+            # Make the request asynchronously using the shared HTTP/2 client
+            client = get_http_client()
+            response = await client.get(METEOFOR_URL, headers=headers, timeout=15.0)
+            response.raise_for_status()
 
             # Parse the HTML
-            soup = BeautifulSoup(response.text, "html.parser")
+            tree = LexborHTMLParser(response.text)
 
             # Create a new data object
             data = GeomagneticData()
             data.timestamp = now
 
             # Extract current value
-            gm_current = soup.select_one(".gm-current")
+            gm_current = tree.css_first(".gm-current")
             if gm_current:
-                value_elem = gm_current.select_one(".value")
-                desc_elem = gm_current.select_one(".description")
+                value_elem = gm_current.css_first(".value")
+                desc_elem = gm_current.css_first(".description")
 
                 if value_elem and desc_elem:
-                    data.current_value = int(value_elem.text.strip())
-                    data.current_description = desc_elem.text.strip()
+                    data.current_value = int(value_elem.text(strip=True))
+                    data.current_description = desc_elem.text(strip=True)
 
             # Extract forecast values
-            gm_wrap = soup.select_one(".gm-wrap")
+            gm_wrap = tree.css_first(".gm-wrap")
             if gm_wrap:
                 # Extract times and dates
-                times = [time.text.strip() for time in gm_wrap.select(".time")]
-                dates = [date.text.strip() for date in gm_wrap.select(".date")]
+                times = [time.text(strip=True) for time in gm_wrap.css(".time")]
+                dates = [date.text(strip=True) for date in gm_wrap.css(".date")]
 
                 # Extract values with their classes
                 values = [
-                    {"value": int(value_elem.text.strip()), "isPast": "is-past" in value_elem.get("class", [])}
-                    for value_elem in gm_wrap.select(".value")
+                    {
+                        "value": int(value_elem.text(strip=True)),
+                        "isPast": "is-past" in (value_elem.attributes.get("class") or "").split(),
+                    }
+                    for value_elem in gm_wrap.css(".value")
                 ]
 
                 # Process forecast data
@@ -170,13 +174,13 @@ class GeomagneticAPI:
                             )
 
             # Extract legend
-            legend_items = soup.select(".legend-gm .legend-item")
+            legend_items = tree.css(".legend-gm .legend-item")
             for item in legend_items:
-                icon_element = item.select_one(".legend-icon")
-                desc_element = item.select_one(".legend-description")
+                icon_element = item.css_first(".legend-icon")
+                desc_element = item.css_first(".legend-description")
                 if icon_element and desc_element:
-                    value = icon_element.text.strip()
-                    description = desc_element.text.strip()
+                    value = icon_element.text(strip=True)
+                    description = desc_element.text(strip=True)
                     data.legend[value] = description
 
             # Update cache

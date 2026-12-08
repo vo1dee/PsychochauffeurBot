@@ -1,6 +1,5 @@
 """Tests for reading shared links into the GPT conversation context."""
 
-import functools
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -77,6 +76,17 @@ class TestExtractPageText:
         for junk in ("Home | World", "Site header", "Copyright", "tracking", "color:red"):
             assert junk not in text
 
+    def test_strips_noscript_and_svg(self):
+        html = (
+            "<html><body><noscript>Enable JS</noscript><svg><text>Icon</text></svg>"
+            "<p>" + "Readable article content. " * 5 + "</p></body></html>"
+        )
+        text = link_reader.extract_page_text(html)
+        assert text is not None
+        assert "Readable article content." in text
+        assert "Enable JS" not in text
+        assert "Icon" not in text
+
     def test_truncates(self):
         page = "<html><body><p>" + "word " * 5000 + "</p></body></html>"
         text = link_reader.extract_page_text(page, max_chars=500)
@@ -144,21 +154,18 @@ class TestPublicUrls:
         assert await link_reader.is_public_url("https://93.184.215.14/page")
 
 
-def _mock_client(handler):
-    return functools.partial(httpx.AsyncClient, transport=httpx.MockTransport(handler))
-
-
 class TestFetchHtml:
     @pytest.mark.asyncio
     async def test_reads_html_page(self):
         def handler(request):
             return httpx.Response(200, headers={"content-type": "text/html"}, text="<p>hi</p>")
 
-        with (
-            patch.object(link_reader.httpx, "AsyncClient", _mock_client(handler)),
-            patch.object(link_reader, "is_public_url", AsyncMock(return_value=True)),
-        ):
-            assert await link_reader.fetch_html("https://example.com/") == "<p>hi</p>"
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as fake_client:
+            with (
+                patch.object(link_reader, "get_http_client", return_value=fake_client),
+                patch.object(link_reader, "is_public_url", AsyncMock(return_value=True)),
+            ):
+                assert await link_reader.fetch_html("https://example.com/") == "<p>hi</p>"
 
     @pytest.mark.asyncio
     async def test_redirect_to_private_address_is_refused(self):
@@ -171,11 +178,12 @@ class TestFetchHtml:
         async def public(url):
             return "127.0.0.1" not in url
 
-        with (
-            patch.object(link_reader.httpx, "AsyncClient", _mock_client(handler)),
-            patch.object(link_reader, "is_public_url", public),
-        ):
-            assert await link_reader.fetch_html("https://example.com/go") is None
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as fake_client:
+            with (
+                patch.object(link_reader, "get_http_client", return_value=fake_client),
+                patch.object(link_reader, "is_public_url", public),
+            ):
+                assert await link_reader.fetch_html("https://example.com/go") is None
         assert requested == ["https://example.com/go"]
 
     @pytest.mark.asyncio
@@ -183,11 +191,12 @@ class TestFetchHtml:
         def handler(request):
             return httpx.Response(200, headers={"content-type": "image/png"}, content=b"\x89PNG")
 
-        with (
-            patch.object(link_reader.httpx, "AsyncClient", _mock_client(handler)),
-            patch.object(link_reader, "is_public_url", AsyncMock(return_value=True)),
-        ):
-            assert await link_reader.fetch_html("https://example.com/pic") is None
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as fake_client:
+            with (
+                patch.object(link_reader, "get_http_client", return_value=fake_client),
+                patch.object(link_reader, "is_public_url", AsyncMock(return_value=True)),
+            ):
+                assert await link_reader.fetch_html("https://example.com/pic") is None
 
 
 class TestLinkedContentContext:
@@ -309,13 +318,12 @@ async def test_reddit_uses_oauth_api_when_configured(monkeypatch, reset_reddit_t
         assert request.headers["authorization"] == "bearer tok"
         return httpx.Response(200, json=_reddit_listing())
 
-    transport = httpx.MockTransport(handler)
-    real_client = httpx.AsyncClient
-    with patch.object(link_reader.httpx, "AsyncClient", lambda **kw: real_client(transport=transport, **kw)):
-        text = await link_reader._fetch_reddit_text(REDDIT_URL, 6000, 5.0)
-        assert text.startswith("Post title here")
-        # Token is cached: the second fetch makes no new token request
-        await link_reader._fetch_reddit_text(REDDIT_URL, 6000, 5.0)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as fake_client:
+        with patch.object(link_reader, "get_http_client", return_value=fake_client):
+            text = await link_reader._fetch_reddit_text(REDDIT_URL, 6000, 5.0)
+            assert text.startswith("Post title here")
+            # Token is cached: the second fetch makes no new token request
+            await link_reader._fetch_reddit_text(REDDIT_URL, 6000, 5.0)
     assert [r.url.path for r in requests].count("/api/v1/access_token") == 1
 
 
@@ -324,13 +332,13 @@ async def test_reddit_skipped_without_credentials(monkeypatch, reset_reddit_toke
     monkeypatch.delenv("REDDIT_CLIENT_ID", raising=False)
     monkeypatch.delenv("REDDIT_CLIENT_SECRET", raising=False)
     with (
-        patch.object(link_reader.httpx, "AsyncClient") as client,
+        patch.object(link_reader, "get_http_client") as get_client,
         patch.object(link_reader, "fetch_html", new=AsyncMock()) as fetch_html,
         patch.object(link_reader.error_logger, "error") as log_error,
     ):
         assert await link_reader.fetch_url_text(REDDIT_URL) is None
         assert await link_reader.fetch_url_text("https://www.reddit.com/r/ArcRaiders/") is None
-    client.assert_not_called()
+    get_client.assert_not_called()
     fetch_html.assert_not_called()
     log_error.assert_not_called()
 
@@ -345,8 +353,7 @@ async def test_reddit_oauth_failure_returns_none(monkeypatch, reset_reddit_token
         paths.append(request.url.path)
         return httpx.Response(401, json={"error": "invalid_client"})
 
-    transport = httpx.MockTransport(handler)
-    real_client = httpx.AsyncClient
-    with patch.object(link_reader.httpx, "AsyncClient", lambda **kw: real_client(transport=transport, **kw)):
-        assert await link_reader._fetch_reddit_text(REDDIT_URL, 6000, 5.0) is None
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as fake_client:
+        with patch.object(link_reader, "get_http_client", return_value=fake_client):
+            assert await link_reader._fetch_reddit_text(REDDIT_URL, 6000, 5.0) is None
     assert paths == ["/api/v1/access_token"]

@@ -1,180 +1,332 @@
-"""
-Unit tests for ScreenshotManager functionality.
-"""
+"""Unit tests for modules.flares_card, /flares (screenshot_command), and /cat."""
 
-import asyncio
-import os
-import shutil
-import subprocess
-import tempfile
-from datetime import datetime
-from unittest.mock import Mock, patch
+import io
+from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
+from PIL import Image
+from telegram.constants import ParseMode
 
-from modules.const import KYIV_TZ, Config
-from modules.utils import ScreenshotManager
+from modules.flares_card import (
+    CARD_HEIGHT,
+    CARD_WIDTH,
+    METEOAGENT_WIDGET_URL,
+    DayForecast,
+    FlaresData,
+    MetricValue,
+    TodayMetric,
+    _k_index_ratio,
+    _schumann_ratio,
+    _solar_flare_ratio,
+    fetch_and_render_flares_card,
+    parse_meteoagent_html,
+    render_flares_card_bytes,
+)
+from modules.utils import cat_command, screenshot_command
 
 
-@pytest.fixture
-def screenshot_manager():
-    temp_dir = tempfile.mkdtemp()
-    original_dir = Config.SCREENSHOT_DIR
-    Config.SCREENSHOT_DIR = os.path.join(temp_dir, "screenshots")
-    ScreenshotManager._instance = None
-    manager = ScreenshotManager()
-    try:
-        yield manager
-    finally:
-        Config.SCREENSHOT_DIR = original_dir
-        shutil.rmtree(temp_dir, ignore_errors=True)
-        ScreenshotManager._instance = None
+def _build_day_html(
+    date_iso_compact: str,
+    date_label: str,
+    flare: tuple[str, str],
+    kindex: tuple[str, str],
+    schumann: tuple[str, str],
+    extra_class: str = "",
+) -> str:
+    cols = [
+        ("solar_flares", flare[0], flare[1]),
+        ("kindex", kindex[0], kindex[1]),
+        ("schumann", schumann[0], schumann[1]),
+    ]
+    col_html = "".join(
+        f"""
+        <div class="colum">
+            <div class="value">
+                <div class="value__txt">{val}</div>
+                <div class="value__color value__color_{sev}"></div>
+            </div>
+            <div class="icon icon_{sev}"><svg><use href="#icon.{icon}"></use></svg></div>
+        </div>
+        """
+        for icon, val, sev in cols
+    )
+    cls = f"day date_{date_iso_compact} {extra_class}".strip()
+    return f'<div class="{cls}"><div class="columns">{col_html}</div><div class="date">{date_label}</div></div>'
 
 
-class TestScreenshotManager:
-    """Test cases for ScreenshotManager class."""
+def _sample_widget_html(num_past_days: int = 15) -> str:
+    days_html: list[str] = []
+    # Past days
+    for i in range(num_past_days):
+        day_num = i + 1
+        days_html.append(
+            _build_day_html(
+                f"202611{day_num:02d}",
+                f"Nov {day_num:02d}",
+                ("M1" if i % 4 == 0 else "C3", "bad" if i % 4 == 0 else "normal"),
+                ("5" if i % 4 == 0 else "2.7", "bad" if i % 4 == 0 else "good"),
+                ("H" if i % 3 == 0 else "g", "high" if i % 3 == 0 else "good"),
+            )
+        )
+    # Today
+    days_html.append(
+        _build_day_html(
+            "20261208",
+            "Dec 08",
+            ("C2", "normal"),
+            ("2", "good"),
+            ("g", "good"),
+        )
+    )
+    # 2 forecast days
+    days_html.append(
+        _build_day_html(
+            "20261209",
+            "Dec 09",
+            ("N/A", ""),
+            ("4", "normal"),
+            ("N/A", ""),
+        )
+    )
+    days_html.append(
+        _build_day_html(
+            "20261210",
+            "Dec 10",
+            ("N/A", ""),
+            ("6", "bad"),
+            ("N/A", ""),
+        )
+    )
 
-    def test_singleton(self, screenshot_manager):
-        assert ScreenshotManager() is screenshot_manager
+    return f"""
+    <!DOCTYPE html>
+    <html lang="en">
+    <body>
+      <div class="widget-title">
+        Solar flares, geomagnetic activity, and Schumann resonance forecast, 08 Dec 2026 <sup>utc</sup>
+      </div>
+      <div class="widget-today">
+        <div class="widget-today__item">
+          <div class="item__name">Solar flare</div>
+          <div class="item__value item__value_normal">C2</div>
+        </div>
+        <div class="widget-today__item">
+          <div class="item__name">K-Index</div>
+          <div class="item__value item__value_good">2</div>
+        </div>
+        <div class="widget-today__item">
+          <div class="item__name">Schumann</div>
+          <div class="item__value item__value_high">high</div>
+        </div>
+      </div>
+      <div class="widget-chart">
+        {"".join(days_html)}
+      </div>
+    </body>
+    </html>
+    """
 
-    def test_initialization(self, screenshot_manager):
-        assert screenshot_manager.timezone is not None
-        assert screenshot_manager.schedule_time is not None
-        assert screenshot_manager.FRESHNESS_THRESHOLD_HOURS == 6
 
-    def test_check_wkhtmltoimage_availability_success(self, screenshot_manager):
-        with (
-            patch("os.path.exists", return_value=True),
-            patch("os.access", return_value=True),
-            patch("subprocess.run") as mock_run,
-        ):
-            mock_run.return_value.returncode = 0
-            mock_run.return_value.stdout = "wkhtmltoimage 0.12.6"
-            assert screenshot_manager._check_wkhtmltoimage_availability() is True
-            mock_run.assert_called_once()
+class TestParseMeteoAgentHtml:
+    def test_parses_title_today_items_and_chart_days(self) -> None:
+        data = parse_meteoagent_html(_sample_widget_html())
 
-    def test_check_wkhtmltoimage_availability_failure(self, screenshot_manager):
-        with patch("os.path.exists", return_value=False):
-            assert screenshot_manager._check_wkhtmltoimage_availability() is False
+        assert "08 Dec 2026" in data.title
+        assert data.today_date_label == "08 Dec 2026"
+        assert data.today_metrics == [
+            TodayMetric(name="Solar flare", value="C2", severity="normal"),
+            TodayMetric(name="K-Index", value="2", severity="good"),
+            TodayMetric(name="Schumann", value="high", severity="high"),
+        ]
+        assert len(data.days) == 18
 
-        with patch("os.path.exists", return_value=True), patch("os.access", return_value=False):
-            assert screenshot_manager._check_wkhtmltoimage_availability() is False
+        today_days = [d for d in data.days if d.is_today]
+        assert len(today_days) == 1
+        assert today_days[0].date_iso == "2026-12-08"
+        assert today_days[0].date_label == "Dec 08"
+        assert today_days[0].solar_flare == MetricValue("C2", "normal")
+        assert today_days[0].k_index == MetricValue("2", "good")
+        assert today_days[0].schumann == MetricValue("g", "good")
 
-        for exc in (
-            FileNotFoundError(),
-            subprocess.CalledProcessError(1, "cmd", stderr="error"),
-            subprocess.TimeoutExpired("cmd", 10),
-        ):
-            with (
-                patch("os.path.exists", return_value=True),
-                patch("os.access", return_value=True),
-                patch("subprocess.run", side_effect=exc),
-            ):
-                assert screenshot_manager._check_wkhtmltoimage_availability() is False
+        forecast_days = [d for d in data.days if d.is_forecast]
+        assert [d.date_label for d in forecast_days] == ["Dec 09", "Dec 10"]
+        assert forecast_days[0].solar_flare == MetricValue("N/A", "na")
+        assert forecast_days[1].k_index == MetricValue("6", "bad")
+
+    def test_fallback_today_detection_without_title_date(self) -> None:
+        html = """
+        <div class="widget-title">Solar Forecast</div>
+        <div class="widget-chart">
+          <div class="day"><div class="columns">
+            <div class="colum"><div class="value__txt">C1</div><div class="value__color value__color_normal"></div></div>
+            <div class="colum"><div class="value__txt">3</div><div class="value__color value__color_good"></div></div>
+            <div class="colum"><div class="value__txt">g</div><div class="value__color value__color_good"></div></div>
+          </div><div class="date">Dec 07</div></div>
+          <div class="day"><div class="columns">
+            <div class="colum"><div class="value__txt">C4</div><div class="value__color value__color_normal"></div></div>
+            <div class="colum"><div class="value__txt">4</div><div class="value__color value__color_normal"></div></div>
+            <div class="colum"><div class="value__txt">g</div><div class="value__color value__color_good"></div></div>
+          </div><div class="date">Dec 08</div></div>
+          <div class="day"><div class="columns">
+            <div class="colum"><div class="value__txt">N/A</div><div class="value__color value__color_"></div></div>
+            <div class="colum"><div class="value__txt">5</div><div class="value__color value__color_bad"></div></div>
+            <div class="colum"><div class="value__txt">N/A</div><div class="value__color value__color_"></div></div>
+          </div><div class="date">Dec 09</div></div>
+        </div>
+        """
+        data = parse_meteoagent_html(html)
+        assert [d.is_today for d in data.days] == [False, True, False]
+        assert [d.is_forecast for d in data.days] == [False, False, True]
+
+    def test_raises_on_empty_or_unrecognized_html(self) -> None:
+        with pytest.raises(ValueError, match="No MeteoAgent widget data"):
+            parse_meteoagent_html("<html><body><p>nothing here</p></body></html>")
+
+
+class TestRenderFlaresCard:
+    def test_renders_valid_1600x620_png(self) -> None:
+        data = parse_meteoagent_html(_sample_widget_html())
+        png_bytes = render_flares_card_bytes(data)
+
+        assert png_bytes.startswith(b"\x89PNG\r\n\x1a\n")
+        img = Image.open(io.BytesIO(png_bytes))
+        assert img.format == "PNG"
+        assert img.size == (CARD_WIDTH, CARD_HEIGHT)
+
+    def test_renders_minimal_data_and_missing_today_metrics(self) -> None:
+        data = FlaresData(
+            title="Forecast",
+            today_date_label=None,
+            today_metrics=[],
+            days=[
+                DayForecast(
+                    date_label="Dec 08",
+                    date_iso="2026-12-08",
+                    solar_flare=MetricValue("X2", "bad"),
+                    k_index=MetricValue("8.5", "bad"),
+                    schumann=MetricValue("N/A", "na"),
+                    is_today=True,
+                )
+            ],
+        )
+        png_bytes = render_flares_card_bytes(data)
+        img = Image.open(io.BytesIO(png_bytes))
+        assert img.size == (CARD_WIDTH, CARD_HEIGHT)
+
+    def test_bar_height_ratios_are_proportional(self) -> None:
+        assert _k_index_ratio(MetricValue("2", "good")) < _k_index_ratio(MetricValue("5", "bad"))
+        assert _k_index_ratio(MetricValue("5", "bad")) < _k_index_ratio(MetricValue("9", "bad"))
+        assert _solar_flare_ratio(MetricValue("B5", "good")) < _solar_flare_ratio(MetricValue("C5", "normal"))
+        assert _solar_flare_ratio(MetricValue("C5", "normal")) < _solar_flare_ratio(MetricValue("M5", "bad"))
+        assert _solar_flare_ratio(MetricValue("M5", "bad")) < _solar_flare_ratio(MetricValue("X2", "bad"))
+        assert _schumann_ratio(MetricValue("g", "good")) < _schumann_ratio(MetricValue("H", "high"))
 
     @pytest.mark.asyncio
-    async def test_ensure_screenshot_directory_success(self, screenshot_manager):
-        if os.path.exists(Config.SCREENSHOT_DIR):
-            shutil.rmtree(Config.SCREENSHOT_DIR)
-        assert await screenshot_manager.ensure_screenshot_directory() is True
-        assert os.path.isdir(Config.SCREENSHOT_DIR)
+    async def test_fetch_and_render_flares_card_uses_shared_client(self) -> None:
+        html = _sample_widget_html()
+        requests_seen: list[httpx.Request] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            requests_seen.append(request)
+            return httpx.Response(200, text=html)
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as fake_client:
+            with patch("modules.flares_card.get_http_client", return_value=fake_client):
+                png_bytes = await fetch_and_render_flares_card()
+
+        assert len(requests_seen) == 1
+        assert str(requests_seen[0].url) == METEOAGENT_WIDGET_URL
+        assert png_bytes.startswith(b"\x89PNG\r\n\x1a\n")
+        assert Image.open(io.BytesIO(png_bytes)).size == (CARD_WIDTH, CARD_HEIGHT)
 
     @pytest.mark.asyncio
-    async def test_ensure_screenshot_directory_already_exists(self, screenshot_manager):
-        os.makedirs(Config.SCREENSHOT_DIR, exist_ok=True)
-        assert await screenshot_manager.ensure_screenshot_directory() is True
+    async def test_fetch_and_render_flares_card_raises_on_http_error(self) -> None:
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(503, text="Service Unavailable")
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as fake_client:
+            with patch("modules.flares_card.get_http_client", return_value=fake_client):
+                with pytest.raises(httpx.HTTPStatusError):
+                    await fetch_and_render_flares_card()
+
+
+class TestScreenshotAndCatCommands:
+    @pytest.mark.asyncio
+    async def test_screenshot_command_sends_png_bytes_directly(self) -> None:
+        update = MagicMock()
+        update.effective_chat.id = 12345
+        status_msg = MagicMock()
+        status_msg.delete = AsyncMock()
+        update.message.reply_text = AsyncMock(side_effect=[status_msg, MagicMock()])
+
+        context = MagicMock()
+        context.bot.send_photo = AsyncMock()
+
+        fake_png = b"\x89PNG\r\n\x1a\nfake-image-bytes"
+        with patch("modules.utils.fetch_and_render_flares_card", new=AsyncMock(return_value=fake_png)):
+            await screenshot_command(update, context)
+
+        context.bot.send_photo.assert_awaited_once()
+        assert context.bot.send_photo.await_args is not None
+        kwargs = context.bot.send_photo.await_args.kwargs
+        assert kwargs["chat_id"] == 12345
+        assert kwargs["photo"] == fake_png
+        assert kwargs["parse_mode"] == ParseMode.MARKDOWN
+        assert "MeteoAgent" in kwargs["caption"]
+        status_msg.delete.assert_awaited_once()
 
     @pytest.mark.asyncio
-    async def test_ensure_screenshot_directory_permission_error(self, screenshot_manager):
-        with patch("os.makedirs", side_effect=PermissionError("Permission denied")):
-            assert await screenshot_manager.ensure_screenshot_directory() is False
+    async def test_screenshot_command_handles_fetch_failure(self) -> None:
+        update = MagicMock()
+        update.effective_chat.id = 12345
+        status_msg = MagicMock()
+        status_msg.delete = AsyncMock()
+        update.message.reply_text = AsyncMock(side_effect=[status_msg, MagicMock()])
+
+        context = MagicMock()
+        context.bot.send_photo = AsyncMock()
+
+        with patch("modules.utils.fetch_and_render_flares_card", new=AsyncMock(side_effect=RuntimeError("boom"))):
+            await screenshot_command(update, context)
+
+        context.bot.send_photo.assert_not_awaited()
+        status_msg.delete.assert_awaited_once()
+        last_reply_text = update.message.reply_text.await_args_list[-1].args[0]
+        assert "Не вдалося завантажити дані" in last_reply_text
 
     @pytest.mark.asyncio
-    async def test_ensure_screenshot_directory_file_exists_as_directory(self, screenshot_manager):
-        os.makedirs(os.path.dirname(Config.SCREENSHOT_DIR), exist_ok=True)
-        with open(Config.SCREENSHOT_DIR, "w") as f:
-            f.write("test")
-        assert await screenshot_manager.ensure_screenshot_directory() is False
+    async def test_cat_command_success_uses_shared_client(self) -> None:
+        update = MagicMock()
+        update.message.reply_photo = AsyncMock()
+        update.message.reply_text = AsyncMock()
+        context = MagicMock()
 
-    def test_get_screenshot_path(self, screenshot_manager):
-        path = screenshot_manager.get_screenshot_path()
-        assert path.startswith(Config.SCREENSHOT_DIR)
-        assert path.endswith("_kyiv.png")
-        assert "flares_" in path
-        assert datetime.now(KYIV_TZ).strftime("%Y-%m-%d") in path
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, json=[{"url": "https://cdn2.thecatapi.com/images/cat.jpg"}])
 
-    @pytest.mark.asyncio
-    async def test_take_screenshot_simple_success(self, screenshot_manager):
-        output_path = os.path.join(Config.SCREENSHOT_DIR, "test_screenshot.png")
-        screenshot_manager.config = Mock()
-        with (
-            patch("imgkit.from_url") as mock_imgkit,
-            patch("os.path.exists", return_value=True),
-            patch("os.path.getsize", return_value=5000),
-            patch("os.rename"),
-            patch("modules.utils.asyncio.sleep", return_value=None),
-        ):
-            result = await screenshot_manager.take_screenshot_simple("https://example.com", output_path)
-            assert result == output_path
-            mock_imgkit.assert_called_once()
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as fake_client:
+            with patch("modules.utils.get_http_client", return_value=fake_client):
+                await cat_command(update, context)
+
+        update.message.reply_photo.assert_awaited_once_with("https://cdn2.thecatapi.com/images/cat.jpg")
+        update.message.reply_text.assert_not_awaited()
 
     @pytest.mark.asyncio
-    async def test_take_screenshot_simple_no_config(self, screenshot_manager):
-        screenshot_manager.config = None
-        result = await screenshot_manager.take_screenshot_simple("https://example.com", "out.png")
-        assert result is None
+    async def test_cat_command_handles_non_200(self) -> None:
+        update = MagicMock()
+        update.message.reply_photo = AsyncMock()
+        update.message.reply_text = AsyncMock()
+        context = MagicMock()
 
-    @pytest.mark.asyncio
-    async def test_take_screenshot_simple_imgkit_error(self, screenshot_manager):
-        screenshot_manager.config = Mock()
-        with patch("imgkit.from_url", side_effect=Exception("imgkit error")):
-            result = await screenshot_manager.take_screenshot_simple("https://example.com", "out.png")
-            assert result is None
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(502, text="bad gateway")
 
-    @pytest.mark.asyncio
-    async def test_take_screenshot_success(self, screenshot_manager):
-        output_path = os.path.join(Config.SCREENSHOT_DIR, "test_screenshot.png")
-        with (
-            patch.object(screenshot_manager, "_check_wkhtmltoimage_availability", return_value=True),
-            patch.object(screenshot_manager, "ensure_screenshot_directory", return_value=True),
-            patch.object(screenshot_manager, "take_screenshot_simple", return_value=output_path),
-            patch.object(screenshot_manager, "_validate_screenshot_content", return_value=True),
-        ):
-            assert await screenshot_manager.take_screenshot("https://example.com", output_path) == output_path
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as fake_client:
+            with patch("modules.utils.get_http_client", return_value=fake_client):
+                await cat_command(update, context)
 
-    @pytest.mark.asyncio
-    async def test_take_screenshot_tool_unavailable(self, screenshot_manager):
-        with patch.object(screenshot_manager, "_check_wkhtmltoimage_availability", return_value=False):
-            assert await screenshot_manager.take_screenshot("https://example.com", "out.png") is None
-
-    @pytest.mark.asyncio
-    async def test_take_screenshot_invalid_inputs(self, screenshot_manager):
-        assert await screenshot_manager.take_screenshot("", "output.png") is None
-        assert await screenshot_manager.take_screenshot("https://example.com", "") is None
-        assert await screenshot_manager.take_screenshot(None, "output.png") is None
-        assert await screenshot_manager.take_screenshot("https://example.com", None) is None
-
-    @pytest.mark.asyncio
-    async def test_take_screenshot_directory_creation_fails(self, screenshot_manager):
-        with (
-            patch.object(screenshot_manager, "_check_wkhtmltoimage_availability", return_value=True),
-            patch.object(screenshot_manager, "ensure_screenshot_directory", return_value=False),
-        ):
-            assert await screenshot_manager.take_screenshot("https://example.com", "out.png") is None
-
-    def test_validate_screenshot_content_rejects_corrupted_and_small(self, screenshot_manager):
-        os.makedirs(Config.SCREENSHOT_DIR, exist_ok=True)
-        corrupted = os.path.join(Config.SCREENSHOT_DIR, "corrupted.png")
-        with open(corrupted, "wb") as f:
-            f.write(b"corrupted data")
-        assert screenshot_manager._validate_screenshot_content(corrupted) is False
-
-        valid_png = os.path.join(Config.SCREENSHOT_DIR, "valid.png")
-        with open(valid_png, "wb") as f:
-            f.write(b"\x89PNG\r\n\x1a\n" + b"0" * 60000)
-        assert screenshot_manager._validate_screenshot_content(valid_png) is True
-
-    @pytest.mark.asyncio
-    async def test_concurrent_directory_creation(self, screenshot_manager):
-        results = await asyncio.gather(*(screenshot_manager.ensure_screenshot_directory() for _ in range(5)))
-        assert all(results)
+        update.message.reply_photo.assert_not_awaited()
+        update.message.reply_text.assert_awaited_once()
+        assert update.message.reply_text.await_args is not None
+        assert "could not fetch" in update.message.reply_text.await_args.args[0]

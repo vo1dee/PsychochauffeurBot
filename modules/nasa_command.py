@@ -18,12 +18,13 @@ from io import BytesIO
 from typing import Any
 from urllib.parse import urlencode
 
-import aiohttp
+import httpx
 from telegram import Update
 from telegram.constants import ParseMode
 from telegram.error import TelegramError
 from telegram.ext import ContextTypes
 
+from modules.http_client import get_http_client
 from modules.logger import error_logger
 
 logger = logging.getLogger(__name__)
@@ -50,7 +51,7 @@ def _random_apod_url() -> str:
     return f"{APOD_API_URL}/{picked.strftime('%y%m%d')}"
 
 
-async def _fetch_apod(session: aiohttp.ClientSession, random_pick: bool) -> Any:
+async def _fetch_apod(client: httpx.AsyncClient, random_pick: bool) -> Any:
     """Fetch APOD JSON with retries. Returns parsed JSON or raises on final failure.
 
     Random picks choose a new date on each attempt, since some early dates
@@ -63,24 +64,24 @@ async def _fetch_apod(session: aiohttp.ClientSession, random_pick: bool) -> Any:
         else:
             url, params = APOD_API_URL, {"per_page": "1"}
         try:
-            async with session.get(url, params=params) as response:
-                if response.status == 200:
-                    data = await response.json()
-                    if isinstance(data, list):
-                        data = data[0] if data else None
-                    if isinstance(data, dict) and data.get("title"):
-                        return data
-                    last_error = "empty response"
-                else:
-                    last_error = f"HTTP {response.status}"
-                logger.warning(
-                    "NASA APOD attempt %d/%d failed for %s: %s",
-                    attempt,
-                    MAX_ATTEMPTS,
-                    url,
-                    last_error,
-                )
-        except (TimeoutError, aiohttp.ClientError, ValueError) as e:
+            response = await client.get(url, params=params, timeout=15.0)
+            if response.status_code == 200:
+                data = response.json()
+                if isinstance(data, list):
+                    data = data[0] if data else None
+                if isinstance(data, dict) and data.get("title"):
+                    return data
+                last_error = "empty response"
+            else:
+                last_error = f"HTTP {response.status_code}"
+            logger.warning(
+                "NASA APOD attempt %d/%d failed for %s: %s",
+                attempt,
+                MAX_ATTEMPTS,
+                url,
+                last_error,
+            )
+        except (TimeoutError, httpx.HTTPError, ValueError) as e:
             last_error = f"{type(e).__name__}: {e}"
             logger.warning(
                 "NASA APOD attempt %d/%d failed: %s",
@@ -123,81 +124,80 @@ async def nasa_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     today = date.today().isoformat()
     shown_today = chat_data.get("nasa_apod_shown_date") == today
 
-    timeout = aiohttp.ClientTimeout(total=15)
     fetched_todays = False
 
     try:
-        async with aiohttp.ClientSession(timeout=timeout) as session:
+        client = get_http_client()
+        try:
+            data = await _fetch_apod(client, random_pick=shown_today)
+            fetched_todays = not shown_today
+        except RuntimeError as e:
+            if shown_today:
+                # Random fetch failed after retries. Silent to chat, notify channel.
+                error_logger.error("NASA APOD random fetch failed: %s", e)
+                return
+            # Today's fetch failed — fall back to random as a consolation.
+            # Leave shown_today unset so the next call retries today's.
+            error_logger.error("NASA APOD today's fetch failed, sending random fallback: %s", e)
             try:
-                data = await _fetch_apod(session, random_pick=shown_today)
-                fetched_todays = not shown_today
-            except RuntimeError as e:
-                if shown_today:
-                    # Random fetch failed after retries. Silent to chat, notify channel.
-                    error_logger.error("NASA APOD random fetch failed: %s", e)
-                    return
-                # Today's fetch failed — fall back to random as a consolation.
-                # Leave shown_today unset so the next call retries today's.
-                error_logger.error("NASA APOD today's fetch failed, sending random fallback: %s", e)
-                try:
-                    data = await _fetch_apod(session, random_pick=True)
-                except RuntimeError as e2:
-                    error_logger.error("NASA APOD random fallback also failed: %s", e2)
-                    return
+                data = await _fetch_apod(client, random_pick=True)
+            except RuntimeError as e2:
+                error_logger.error("NASA APOD random fallback also failed: %s", e2)
+                return
 
-            apod = data
+        apod = data
 
-            title = html.escape(_html_to_text(apod.get("title", "")) or "Unknown")
-            explanation = _html_to_text(apod.get("explanation", ""))
-            media_type = apod.get("media_type", "image")
-            apod_date = html.escape(str(apod.get("date", "")))
-            source_link = apod.get("permalink") or apod.get("url") or "https://science.nasa.gov/apod/"
-            image_url = _image_url(apod)
+        title = html.escape(_html_to_text(apod.get("title", "")) or "Unknown")
+        explanation = _html_to_text(apod.get("explanation", ""))
+        media_type = apod.get("media_type", "image")
+        apod_date = html.escape(str(apod.get("date", "")))
+        source_link = apod.get("permalink") or apod.get("url") or "https://science.nasa.gov/apod/"
+        image_url = _image_url(apod)
 
-            max_explanation = 850
-            if len(explanation) > max_explanation:
-                explanation = explanation[:max_explanation].rsplit(" ", 1)[0] + "..."
-            explanation = html.escape(explanation)
+        max_explanation = 850
+        if len(explanation) > max_explanation:
+            explanation = explanation[:max_explanation].rsplit(" ", 1)[0] + "..."
+        explanation = html.escape(explanation)
 
-            # Videos have no direct video URL in this API; the article page embeds it.
-            links = (
-                f'<a href="{html.escape(source_link)}">Watch Video</a>'
-                if media_type == "video"
-                else f'<a href="{html.escape(source_link)}">APOD Source</a>'
-            )
-            caption = f"<b>{title}</b>\n<i>{apod_date}</i>\n\n{explanation}\n\n{links}"
+        # Videos have no direct video URL in this API; the article page embeds it.
+        links = (
+            f'<a href="{html.escape(source_link)}">Watch Video</a>'
+            if media_type == "video"
+            else f'<a href="{html.escape(source_link)}">APOD Source</a>'
+        )
+        caption = f"<b>{title}</b>\n<i>{apod_date}</i>\n\n{explanation}\n\n{links}"
 
-            sent_photo = False
-            if image_url:
-                async with session.get(image_url) as img_response:
-                    if img_response.status == 200:
-                        image_bytes = await img_response.read()
-                    else:
-                        image_bytes = None
-                        error_logger.error(
-                            "NASA APOD image download failed: HTTP %s for %s",
-                            img_response.status,
-                            image_url,
-                        )
-                if image_bytes:
-                    try:
-                        await update.message.reply_photo(
-                            photo=BytesIO(image_bytes),
-                            caption=caption,
-                            parse_mode=ParseMode.HTML,
-                        )
-                        sent_photo = True
-                    except TelegramError as e:
-                        error_logger.error("NASA APOD photo upload failed for %s: %s", image_url, e)
-            if not sent_photo:
-                await update.message.reply_text(
-                    caption,
-                    parse_mode=ParseMode.HTML,
-                    disable_web_page_preview=False,
+        sent_photo = False
+        if image_url:
+            img_response = await client.get(image_url, timeout=15.0)
+            if img_response.status_code == 200:
+                image_bytes = img_response.content
+            else:
+                image_bytes = None
+                error_logger.error(
+                    "NASA APOD image download failed: HTTP %s for %s",
+                    img_response.status_code,
+                    image_url,
                 )
+            if image_bytes:
+                try:
+                    await update.message.reply_photo(
+                        photo=BytesIO(image_bytes),
+                        caption=caption,
+                        parse_mode=ParseMode.HTML,
+                    )
+                    sent_photo = True
+                except TelegramError as e:
+                    error_logger.error("NASA APOD photo upload failed for %s: %s", image_url, e)
+        if not sent_photo:
+            await update.message.reply_text(
+                caption,
+                parse_mode=ParseMode.HTML,
+                disable_web_page_preview=False,
+            )
 
-            if fetched_todays and context.chat_data is not None:
-                context.chat_data["nasa_apod_shown_date"] = today
+        if fetched_todays and context.chat_data is not None:
+            context.chat_data["nasa_apod_shown_date"] = today
 
     except Exception as e:
         error_logger.error("Unexpected error in NASA APOD command: %s", e, exc_info=True)

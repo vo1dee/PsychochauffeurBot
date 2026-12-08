@@ -10,7 +10,6 @@ import asyncio
 import base64
 import binascii
 import ipaddress
-import json
 import logging
 import os
 import secrets
@@ -18,6 +17,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Any
 
+import orjson
 import uvicorn
 from fastapi import FastAPI, File, Request, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
@@ -34,7 +34,15 @@ logger = logging.getLogger(__name__)
 TEMPLATE_DIR = Path(__file__).parent / "templates"
 STATIC_DIR = Path(__file__).parent / "static"
 
-app = FastAPI(title="Bot Config")
+
+class _ORJSONResponse(JSONResponse):
+    """JSON response serialized via orjson without FastAPI's deprecated ORJSONResponse wrapper."""
+
+    def render(self, content: Any) -> bytes:
+        return orjson.dumps(content, option=orjson.OPT_NON_STR_KEYS)
+
+
+app = FastAPI(title="Bot Config", default_response_class=_ORJSONResponse)
 templates = Jinja2Templates(directory=str(TEMPLATE_DIR))
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
@@ -517,7 +525,7 @@ async def export_chat(chat_id: str):
     """Export a chat's config as JSON download."""
     mgr = config_manager()
     data = await mgr.export_chat(chat_id)
-    return JSONResponse(
+    return _ORJSONResponse(
         content=data,
         headers={"Content-Disposition": f'attachment; filename="config_{chat_id}.json"'},
     )
@@ -527,7 +535,7 @@ async def export_chat(chat_id: str):
 async def import_chat(chat_id: str, file: Annotated[UploadFile, File()]):
     """Import a chat's config from JSON file."""
     content = await file.read()
-    data = json.loads(content)
+    data = orjson.loads(content)
     mgr = config_manager()
     await mgr.import_chat(chat_id, data, actor=WEB_ACTOR)
     return RedirectResponse(f"/config/{chat_id}", status_code=303)
@@ -558,8 +566,8 @@ def _parse_form_value(value: Any, model_class: type[BaseModel], parts: list[str]
         # Try JSON (for lists, dicts)
         if value.startswith("[") or value.startswith("{"):
             try:
-                return json.loads(value)
-            except json.JSONDecodeError:
+                return orjson.loads(value)
+            except orjson.JSONDecodeError:
                 pass
 
         # Tags (comma-separated)

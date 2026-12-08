@@ -6,9 +6,9 @@ download functionality, format conversion, and quality selection.
 
 import os
 import tempfile
-from unittest.mock import AsyncMock, MagicMock, Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
-import aiohttp
+import httpx
 import pytest
 
 from modules.const import VideoPlatforms
@@ -77,36 +77,31 @@ class TestVideoDownloaderServiceIntegration:
         expected_filename = "video_123.mp4"
         expected_title = "Test Video"
 
-        # Create proper async response mocks
-        mock_download_response = AsyncMock()
-        mock_download_response.status = 200
-        mock_download_response.json = AsyncMock(
+        # Create httpx response mocks
+        mock_download_response = Mock()
+        mock_download_response.status_code = 200
+        mock_download_response.json = Mock(
             return_value={"success": True, "file_path": f"/tmp/{expected_filename}", "title": expected_title}
         )
 
-        mock_file_response = AsyncMock()
-        mock_file_response.status = 200
-        mock_file_response.content.iter_chunked = Mock(return_value=AsyncIteratorMock([b"video_data_chunk"]))
+        mock_file_response = Mock()
+        mock_file_response.status_code = 200
+        mock_file_response.aiter_bytes = Mock(return_value=AsyncIteratorMock([b"video_data_chunk"]))
 
-        # Create session mock that properly handles async context managers
-        mock_session = AsyncMock()
-        mock_session.post = Mock(return_value=AsyncContextManagerMock(mock_download_response))
-        mock_session.get = Mock(return_value=AsyncContextManagerMock(mock_file_response))
+        mock_client = Mock()
+        mock_client.post = AsyncMock(return_value=mock_download_response)
+        mock_client.stream = Mock(return_value=AsyncContextManagerMock(mock_file_response))
 
-        # Mock the ClientSession constructor to return our async context manager
-        with patch("aiohttp.ClientSession") as mock_session_class, patch("asyncio.sleep", new=AsyncMock()):
-            mock_session_class.return_value = AsyncContextManagerMock(mock_session)
+        with (
+            patch("modules.video_downloader.get_http_client", return_value=mock_client),
+            patch("asyncio.sleep", new=AsyncMock()),
+        ):
+            result = await self.downloader._download_from_service(test_url)
 
-            # Mock file writing
-            with patch("builtins.open", create=True) as mock_open:
-                mock_file = MagicMock()
-                mock_open.return_value.__enter__.return_value = mock_file
-
-                result = await self.downloader._download_from_service(test_url)
-
-                assert result[0] is not None
-                assert result[1] == expected_title
-                assert expected_filename in result[0]
+            assert result[0] is not None
+            assert result[1] == expected_title
+            assert expected_filename in result[0]
+            assert os.path.exists(result[0])
 
     @async_test(timeout=15.0)
     async def test_download_from_service_failure(self):
@@ -116,16 +111,18 @@ class TestVideoDownloaderServiceIntegration:
 
         test_url = "https://www.tiktok.com/@user/video/123456789"
 
-        mock_response = AsyncMock()
-        mock_response.status = 400
-        mock_response.json = AsyncMock(return_value={"success": False, "error": "Invalid URL"})
+        mock_response = Mock()
+        mock_response.status_code = 400
+        mock_response.text = "Invalid URL"
+        mock_response.json = Mock(return_value={"success": False, "error": "Invalid URL"})
 
-        mock_session = AsyncMock()
-        mock_session.post = Mock(return_value=AsyncContextManagerMock(mock_response))
+        mock_client = Mock()
+        mock_client.post = AsyncMock(return_value=mock_response)
 
-        with patch("aiohttp.ClientSession") as mock_session_class, patch("asyncio.sleep", new=AsyncMock()):
-            mock_session_class.return_value = AsyncContextManagerMock(mock_session)
-
+        with (
+            patch("modules.video_downloader.get_http_client", return_value=mock_client),
+            patch("asyncio.sleep", new=AsyncMock()),
+        ):
             result = await self.downloader._download_from_service(test_url)
 
             assert result == (None, None)
@@ -297,16 +294,16 @@ class TestVideoDownloaderProgressTracking:
         expected_title = "Test YouTube Clip"
 
         # Mock initial download request (processing status)
-        mock_download_response = AsyncMock()
-        mock_download_response.status = 200
-        mock_download_response.json = AsyncMock(
+        mock_download_response = Mock()
+        mock_download_response.status_code = 200
+        mock_download_response.json = Mock(
             return_value={"success": True, "status": "processing", "download_id": "test_download_123"}
         )
 
         # Mock final status response (completed)
-        mock_status_response = AsyncMock()
-        mock_status_response.status = 200
-        mock_status_response.json = AsyncMock(
+        mock_status_response = Mock()
+        mock_status_response.status_code = 200
+        mock_status_response.json = Mock(
             return_value={
                 "status": "completed",
                 "progress": 100,
@@ -316,33 +313,24 @@ class TestVideoDownloaderProgressTracking:
         )
 
         # Mock file download response
-        mock_file_response = AsyncMock()
-        mock_file_response.status = 200
-        mock_file_response.content.iter_chunked = Mock(return_value=AsyncIteratorMock([b"video_data_chunk"]))
+        mock_file_response = Mock()
+        mock_file_response.status_code = 200
+        mock_file_response.aiter_bytes = Mock(return_value=AsyncIteratorMock([b"video_data_chunk"]))
 
-        mock_session = AsyncMock()
-        mock_session.post = Mock(return_value=AsyncContextManagerMock(mock_download_response))
-        # For progress polling, we need to return status response first, then file response
-        mock_session.get = Mock(
-            side_effect=[
-                AsyncContextManagerMock(mock_status_response),  # Status check
-                AsyncContextManagerMock(mock_file_response),  # File download
-            ]
-        )
+        mock_client = Mock()
+        mock_client.post = AsyncMock(return_value=mock_download_response)
+        mock_client.get = AsyncMock(return_value=mock_status_response)
+        mock_client.stream = Mock(return_value=AsyncContextManagerMock(mock_file_response))
 
-        with patch("aiohttp.ClientSession") as mock_session_class, patch("asyncio.sleep", new=AsyncMock()):
-            mock_session_class.return_value = AsyncContextManagerMock(mock_session)
+        with (
+            patch("modules.video_downloader.get_http_client", return_value=mock_client),
+            patch("asyncio.sleep", new=AsyncMock()),
+        ):
+            result = await self.downloader._download_from_service(test_url)
 
-            # Mock file writing
-            with patch("builtins.open", create=True) as mock_open:
-                mock_file = MagicMock()
-                mock_open.return_value.__enter__.return_value = mock_file
-
-                result = await self.downloader._download_from_service(test_url)
-
-                assert result[0] is not None
-                assert result[1] == expected_title
-                assert expected_filename in result[0]
+            assert result[0] is not None
+            assert result[1] == expected_title
+            assert expected_filename in result[0]
 
     @async_test(timeout=15.0)
     async def test_service_download_progress_polling_timeout(self):
@@ -353,28 +341,28 @@ class TestVideoDownloaderProgressTracking:
         test_url = "https://www.youtube.com/clip/abc123"
 
         # Mock initial download request (processing status)
-        mock_download_response = AsyncMock()
-        mock_download_response.status = 200
-        mock_download_response.json = AsyncMock(
+        mock_download_response = Mock()
+        mock_download_response.status_code = 200
+        mock_download_response.json = Mock(
             return_value={"success": True, "status": "processing", "download_id": "test_download_123"}
         )
 
         # Mock status polling responses (always processing, never completes)
-        mock_status_response = AsyncMock()
-        mock_status_response.status = 200
-        mock_status_response.json = AsyncMock(return_value={"status": "processing", "progress": 50})
+        mock_status_response = Mock()
+        mock_status_response.status_code = 200
+        mock_status_response.json = Mock(return_value={"status": "processing", "progress": 50})
 
-        mock_session = AsyncMock()
-        mock_session.post = Mock(return_value=AsyncContextManagerMock(mock_download_response))
-        mock_session.get = Mock(return_value=AsyncContextManagerMock(mock_status_response))
+        mock_client = Mock()
+        mock_client.post = AsyncMock(return_value=mock_download_response)
+        mock_client.get = AsyncMock(return_value=mock_status_response)
 
-        with patch("aiohttp.ClientSession") as mock_session_class:
-            mock_session_class.return_value = AsyncContextManagerMock(mock_session)
+        with (
+            patch("modules.video_downloader.get_http_client", return_value=mock_client),
+            patch("asyncio.sleep", new=AsyncMock()),
+        ):
+            result = await self.downloader._download_from_service(test_url)
 
-            with patch("asyncio.sleep"):  # Mock sleep to speed up the test
-                result = await self.downloader._download_from_service(test_url)
-
-                assert result == (None, None)
+            assert result == (None, None)
 
     @async_test(timeout=15.0)
     async def test_service_download_progress_polling_failure(self):
@@ -385,24 +373,25 @@ class TestVideoDownloaderProgressTracking:
         test_url = "https://www.youtube.com/clip/abc123"
 
         # Mock initial download request (processing status)
-        mock_download_response = AsyncMock()
-        mock_download_response.status = 200
-        mock_download_response.json = AsyncMock(
+        mock_download_response = Mock()
+        mock_download_response.status_code = 200
+        mock_download_response.json = Mock(
             return_value={"success": True, "status": "processing", "download_id": "test_download_123"}
         )
 
         # Mock status polling response (failed)
-        mock_status_response = AsyncMock()
-        mock_status_response.status = 200
-        mock_status_response.json = AsyncMock(return_value={"status": "failed", "error": "Video not available"})
+        mock_status_response = Mock()
+        mock_status_response.status_code = 200
+        mock_status_response.json = Mock(return_value={"status": "failed", "error": "Video not available"})
 
-        mock_session = AsyncMock()
-        mock_session.post = Mock(return_value=AsyncContextManagerMock(mock_download_response))
-        mock_session.get = Mock(return_value=AsyncContextManagerMock(mock_status_response))
+        mock_client = Mock()
+        mock_client.post = AsyncMock(return_value=mock_download_response)
+        mock_client.get = AsyncMock(return_value=mock_status_response)
 
-        with patch("aiohttp.ClientSession") as mock_session_class, patch("asyncio.sleep", new=AsyncMock()):
-            mock_session_class.return_value = AsyncContextManagerMock(mock_session)
-
+        with (
+            patch("modules.video_downloader.get_http_client", return_value=mock_client),
+            patch("asyncio.sleep", new=AsyncMock()),
+        ):
             result = await self.downloader._download_from_service(test_url)
 
             assert result == (None, None)
@@ -418,34 +407,30 @@ class TestVideoDownloaderProgressTracking:
         expected_title = "Test TikTok Video"
 
         # Mock immediate successful response (no processing status)
-        mock_download_response = AsyncMock()
-        mock_download_response.status = 200
-        mock_download_response.json = AsyncMock(
+        mock_download_response = Mock()
+        mock_download_response.status_code = 200
+        mock_download_response.json = Mock(
             return_value={"success": True, "file_path": f"/tmp/{expected_filename}", "title": expected_title}
         )
 
         # Mock file download response
-        mock_file_response = AsyncMock()
-        mock_file_response.status = 200
-        mock_file_response.content.iter_chunked = Mock(return_value=AsyncIteratorMock([b"video_data_chunk"]))
+        mock_file_response = Mock()
+        mock_file_response.status_code = 200
+        mock_file_response.aiter_bytes = Mock(return_value=AsyncIteratorMock([b"video_data_chunk"]))
 
-        mock_session = AsyncMock()
-        mock_session.post = Mock(return_value=AsyncContextManagerMock(mock_download_response))
-        mock_session.get = Mock(return_value=AsyncContextManagerMock(mock_file_response))
+        mock_client = Mock()
+        mock_client.post = AsyncMock(return_value=mock_download_response)
+        mock_client.stream = Mock(return_value=AsyncContextManagerMock(mock_file_response))
 
-        with patch("aiohttp.ClientSession") as mock_session_class, patch("asyncio.sleep", new=AsyncMock()):
-            mock_session_class.return_value = AsyncContextManagerMock(mock_session)
+        with (
+            patch("modules.video_downloader.get_http_client", return_value=mock_client),
+            patch("asyncio.sleep", new=AsyncMock()),
+        ):
+            result = await self.downloader._download_from_service(test_url)
 
-            # Mock file writing
-            with patch("builtins.open", create=True) as mock_open:
-                mock_file = MagicMock()
-                mock_open.return_value.__enter__.return_value = mock_file
-
-                result = await self.downloader._download_from_service(test_url)
-
-                assert result[0] is not None
-                assert result[1] == expected_title
-                assert expected_filename in result[0]
+            assert result[0] is not None
+            assert result[1] == expected_title
+            assert expected_filename in result[0]
 
 
 class TestVideoDownloaderErrorRecovery:
@@ -474,43 +459,36 @@ class TestVideoDownloaderErrorRecovery:
         test_url = "https://www.tiktok.com/@user/video/123456789"
 
         # Mock responses: first two fail with 503, third succeeds
-        mock_fail_response = AsyncMock()
-        mock_fail_response.status = 503  # Service unavailable
+        mock_fail_response = Mock()
+        mock_fail_response.status_code = 503  # Service unavailable
 
-        mock_success_response = AsyncMock()
-        mock_success_response.status = 200
-        mock_success_response.json = AsyncMock(
+        mock_success_response = Mock()
+        mock_success_response.status_code = 200
+        mock_success_response.json = Mock(
             return_value={"success": True, "file_path": "/tmp/video.mp4", "title": "Test Video"}
         )
 
         # Mock file download
-        mock_file_response = AsyncMock()
-        mock_file_response.status = 200
-        mock_file_response.content.iter_chunked = Mock(return_value=AsyncIteratorMock([b"video_data"]))
+        mock_file_response = Mock()
+        mock_file_response.status_code = 200
+        mock_file_response.aiter_bytes = Mock(return_value=AsyncIteratorMock([b"video_data"]))
 
-        mock_session = AsyncMock()
-        # First two calls fail, third succeeds
-        post_responses = [
-            AsyncContextManagerMock(mock_fail_response),
-            AsyncContextManagerMock(mock_fail_response),
-            AsyncContextManagerMock(mock_success_response),
-        ]
-        mock_session.post = Mock(side_effect=post_responses)
-        mock_session.get = Mock(return_value=AsyncContextManagerMock(mock_file_response))
+        mock_client = Mock()
+        mock_client.post = AsyncMock(side_effect=[mock_fail_response, mock_fail_response, mock_success_response])
+        mock_client.stream = Mock(return_value=AsyncContextManagerMock(mock_file_response))
 
-        with patch("aiohttp.ClientSession") as mock_session_class:
-            mock_session_class.return_value = AsyncContextManagerMock(mock_session)
+        with (
+            patch("modules.video_downloader.get_http_client", return_value=mock_client),
+            patch("asyncio.sleep", new=AsyncMock()) as mock_sleep,
+        ):
+            result = await self.downloader._download_from_service(test_url)
 
-            with patch("builtins.open", create=True):
-                with patch("asyncio.sleep") as mock_sleep:  # Mock retry delay
-                    result = await self.downloader._download_from_service(test_url)
+            assert result[0] is not None
+            assert result[1] == "Test Video"
 
-                    assert result[0] is not None
-                    assert result[1] == "Test Video"
-
-                    # Verify retry attempts
-                    assert mock_session.post.call_count == 3
-                    assert mock_sleep.call_count == 2  # Two retry delays
+            # Verify retry attempts
+            assert mock_client.post.call_count == 3
+            assert mock_sleep.call_count == 2  # Two retry delays
 
     @async_test(timeout=15.0)
     async def test_service_download_max_retries_exceeded(self):
@@ -522,20 +500,20 @@ class TestVideoDownloaderErrorRecovery:
         test_url = "https://www.tiktok.com/@user/video/123456789"
 
         # All attempts fail with 503
-        mock_response = AsyncMock()
-        mock_response.status = 503
+        mock_response = Mock()
+        mock_response.status_code = 503
 
-        mock_session = AsyncMock()
-        mock_session.post = Mock(return_value=AsyncContextManagerMock(mock_response))
+        mock_client = Mock()
+        mock_client.post = AsyncMock(return_value=mock_response)
 
-        with patch("aiohttp.ClientSession") as mock_session_class:
-            mock_session_class.return_value = AsyncContextManagerMock(mock_session)
+        with (
+            patch("modules.video_downloader.get_http_client", return_value=mock_client),
+            patch("asyncio.sleep", new=AsyncMock()),
+        ):
+            result = await self.downloader._download_from_service(test_url)
 
-            with patch("asyncio.sleep"):  # Mock retry delay
-                result = await self.downloader._download_from_service(test_url)
-
-                assert result == (None, None)
-                assert mock_session.post.call_count == 2  # max_retries attempts
+            assert result == (None, None)
+            assert mock_client.post.call_count == 2  # max_retries attempts
 
     @async_test(timeout=15.0)
     async def test_service_download_non_retryable_error(self):
@@ -546,19 +524,20 @@ class TestVideoDownloaderErrorRecovery:
         test_url = "https://www.tiktok.com/@user/video/123456789"
 
         # 403 Forbidden (non-retryable)
-        mock_response = AsyncMock()
-        mock_response.status = 403
+        mock_response = Mock()
+        mock_response.status_code = 403
 
-        mock_session = AsyncMock()
-        mock_session.post = Mock(return_value=AsyncContextManagerMock(mock_response))
+        mock_client = Mock()
+        mock_client.post = AsyncMock(return_value=mock_response)
 
-        with patch("aiohttp.ClientSession") as mock_session_class, patch("asyncio.sleep", new=AsyncMock()):
-            mock_session_class.return_value = AsyncContextManagerMock(mock_session)
-
+        with (
+            patch("modules.video_downloader.get_http_client", return_value=mock_client),
+            patch("asyncio.sleep", new=AsyncMock()),
+        ):
             result = await self.downloader._download_from_service(test_url)
 
             assert result == (None, None)
-            assert mock_session.post.call_count == 1  # No retries for 403
+            assert mock_client.post.call_count == 1  # No retries for 403
 
     @async_test(timeout=15.0)
     async def test_service_download_format_unavailable_falls_back(self):
@@ -568,45 +547,38 @@ class TestVideoDownloaderErrorRecovery:
 
         test_url = "https://youtube.com/shorts/pOXYj9YZNoc"
 
-        mock_fail_response = AsyncMock()
-        mock_fail_response.status = 200
-        mock_fail_response.json = AsyncMock(
+        mock_fail_response = Mock()
+        mock_fail_response.status_code = 200
+        mock_fail_response.json = Mock(
             return_value={
                 "success": False,
                 "error": "[youtube] pOXYj9YZNoc: Requested format is not available. "
                 "Use --list-formats for a list of available formats",
             }
         )
-        mock_success_response = AsyncMock()
-        mock_success_response.status = 200
-        mock_success_response.json = AsyncMock(
+        mock_success_response = Mock()
+        mock_success_response.status_code = 200
+        mock_success_response.json = Mock(
             return_value={
                 "success": True,
                 "file_path": "/tmp/short.mp4",
                 "title": "Short",
             }
         )
-        mock_file_response = AsyncMock()
-        mock_file_response.status = 200
-        mock_file_response.content.iter_chunked = Mock(return_value=AsyncIteratorMock([b"data"]))
+        mock_file_response = Mock()
+        mock_file_response.status_code = 200
+        mock_file_response.aiter_bytes = Mock(return_value=AsyncIteratorMock([b"data"]))
 
-        mock_session = AsyncMock()
-        mock_session.post = Mock(
-            side_effect=[
-                AsyncContextManagerMock(mock_fail_response),
-                AsyncContextManagerMock(mock_success_response),
-            ]
-        )
-        mock_session.get = Mock(return_value=AsyncContextManagerMock(mock_file_response))
+        mock_client = Mock()
+        mock_client.post = AsyncMock(side_effect=[mock_fail_response, mock_success_response])
+        mock_client.stream = Mock(return_value=AsyncContextManagerMock(mock_file_response))
 
-        with patch("aiohttp.ClientSession") as mock_session_class:
-            mock_session_class.return_value = AsyncContextManagerMock(mock_session)
-            with patch("builtins.open", create=True):
-                result = await self.downloader._download_from_service(test_url)
+        with patch("modules.video_downloader.get_http_client", return_value=mock_client):
+            result = await self.downloader._download_from_service(test_url)
 
         assert result[1] == "Short"
-        assert mock_session.post.call_count == 2
-        retry_format = mock_session.post.call_args_list[1].kwargs["json"]["format"]
+        assert mock_client.post.call_count == 2
+        retry_format = mock_client.post.call_args_list[1].kwargs["json"]["format"]
         assert retry_format == "bestvideo+bestaudio/best"
 
     @async_test(timeout=15.0)
@@ -619,35 +591,31 @@ class TestVideoDownloaderErrorRecovery:
         test_url = "https://www.tiktok.com/@user/video/123456789"
 
         # Mock successful response for second attempt
-        mock_success_response = AsyncMock()
-        mock_success_response.status = 200
-        mock_success_response.json = AsyncMock(
+        mock_success_response = Mock()
+        mock_success_response.status_code = 200
+        mock_success_response.json = Mock(
             return_value={"success": True, "file_path": "/tmp/video.mp4", "title": "Test Video"}
         )
 
         # Mock file download
-        mock_file_response = AsyncMock()
-        mock_file_response.status = 200
-        mock_file_response.content.iter_chunked = Mock(return_value=AsyncIteratorMock([b"video_data"]))
+        mock_file_response = Mock()
+        mock_file_response.status_code = 200
+        mock_file_response.aiter_bytes = Mock(return_value=AsyncIteratorMock([b"video_data"]))
 
-        mock_session = AsyncMock()
+        mock_client = Mock()
         # First attempt: network error, second attempt: success
-        import aiohttp
+        mock_client.post = AsyncMock(side_effect=[httpx.ConnectError("Connection failed"), mock_success_response])
+        mock_client.stream = Mock(return_value=AsyncContextManagerMock(mock_file_response))
 
-        post_responses = [aiohttp.ClientError("Connection failed"), AsyncContextManagerMock(mock_success_response)]
-        mock_session.post = Mock(side_effect=post_responses)
-        mock_session.get = Mock(return_value=AsyncContextManagerMock(mock_file_response))
+        with (
+            patch("modules.video_downloader.get_http_client", return_value=mock_client),
+            patch("asyncio.sleep", new=AsyncMock()),
+        ):
+            result = await self.downloader._download_from_service(test_url)
 
-        with patch("aiohttp.ClientSession") as mock_session_class:
-            mock_session_class.return_value = AsyncContextManagerMock(mock_session)
-
-            with patch("builtins.open", create=True):
-                with patch("asyncio.sleep"):  # Mock retry delay
-                    result = await self.downloader._download_from_service(test_url)
-
-                    assert result[0] is not None
-                    assert result[1] == "Test Video"
-                    assert mock_session.post.call_count == 2
+            assert result[0] is not None
+            assert result[1] == "Test Video"
+            assert mock_client.post.call_count == 2
 
     @async_test(timeout=15.0)
     async def test_ytdlp_download_error_recovery(self):
@@ -736,11 +704,13 @@ class TestVideoDownloaderErrorRecovery:
     @async_test(timeout=15.0)
     async def test_exception_handling_in_download_methods(self):
         """Test exception handling in download methods."""
+        self.downloader.service_url = "http://localhost:8000"
+        self.downloader.api_key = "test_api_key"
         test_url = "https://www.tiktok.com/@user/video/123456789"
 
-        with patch("aiohttp.ClientSession") as mock_session_class:
-            # Simulate session creation failure
-            mock_session_class.side_effect = aiohttp.ClientError("Session creation failed")
+        with patch("modules.video_downloader.get_http_client") as mock_get_client:
+            # Simulate client retrieval failure
+            mock_get_client.side_effect = httpx.HTTPError("Client initialization failed")
 
             # The method should handle the exception and return None, None
             result = await self.downloader._download_from_service(test_url)

@@ -6,14 +6,11 @@ from datetime import datetime
 from enum import Enum
 from typing import Any, TypeVar
 
-import pytz
 from telegram import Update
 from telegram.ext import ContextTypes
 
+from modules.const import KYIV_TZ
 from modules.logger import error_logger, general_logger
-
-# Timezone constants
-KYIV_TZ = pytz.timezone("Europe/Kyiv")
 
 
 class ErrorSeverity(Enum):

@@ -366,3 +366,107 @@ class TestVideoDownloaderPhotoPosts:
         assert kwargs["title"] == "t" and kwargs["performer"] == "p"
         message.delete.assert_awaited_once()
         assert not [f for f in os.listdir(downloader.download_path) if f.endswith(".mp3")]
+
+
+class TestSocialImagesHttpClient:
+    """Tests for httpx streaming and JSON fetching in modules/social_images.py."""
+
+    @pytest.mark.asyncio
+    async def test_get_json_uses_shared_httpx_client(self):
+        response = MagicMock(status_code=200)
+        response.json.return_value = {"code": 200, "ok": True}
+        client = MagicMock()
+        client.get = AsyncMock(return_value=response)
+
+        with patch("modules.social_images.get_http_client", return_value=client):
+            data = await social_images._get_json("https://api.fxtwitter.com/status/1", timeout=10)
+
+        assert data == {"code": 200, "ok": True}
+        client.get.assert_awaited_once()
+        assert client.get.await_args.kwargs["timeout"] == 10
+
+    @pytest.mark.asyncio
+    async def test_download_media_streams_and_cleans_up_oversized_partial(self, tmp_path):
+        class StreamResponse:
+            def __init__(self, status_code, chunks, headers=None):
+                self.status_code = status_code
+                self._chunks = chunks
+                self.headers = headers or {}
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            async def aiter_bytes(self, chunk_size=65536):
+                assert chunk_size == 65536
+                for chunk in self._chunks:
+                    yield chunk
+
+        from io import BytesIO
+
+        from PIL import Image
+
+        buf = BytesIO()
+        Image.new("RGB", (8, 8), "blue").save(buf, format="JPEG")
+        valid_jpeg = buf.getvalue()
+
+        items = [
+            MediaItem("photo", "https://cdn.example/ok.jpg"),
+            MediaItem("photo", "https://cdn.example/too_big.jpg"),
+        ]
+
+        def fake_stream(method, url, **kwargs):
+            assert method == "GET"
+            if url.endswith("ok.jpg"):
+                return StreamResponse(200, [valid_jpeg[:10], valid_jpeg[10:]])
+            return StreamResponse(200, [b"x" * 64, b"y" * 64])
+
+        client = MagicMock()
+        client.stream.side_effect = fake_stream
+
+        with (
+            patch("modules.social_images.get_http_client", return_value=client),
+            patch.object(social_images, "MAX_PHOTO_BYTES", max(len(valid_jpeg), 100)),
+        ):
+            # Make the second item exceed the limit
+            def fake_stream_sized(method, url, **kwargs):
+                if url.endswith("ok.jpg"):
+                    return StreamResponse(200, [valid_jpeg[:10], valid_jpeg[10:]])
+                return StreamResponse(200, [b"x" * 80, b"y" * (len(valid_jpeg) + 100)])
+
+            client.stream.side_effect = fake_stream_sized
+            await social_images.download_media(items, str(tmp_path), prefix="test")
+
+        assert items[0].path is not None and os.path.exists(items[0].path)
+        assert items[1].path is None
+        # No stray .tmp files left behind
+        assert not [f for f in os.listdir(tmp_path) if f.endswith(".tmp")]
+
+    @pytest.mark.asyncio
+    async def test_download_file_streams_to_disk(self, tmp_path):
+        class StreamResponse:
+            status_code = 200
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            async def aiter_bytes(self, chunk_size=65536):
+                assert chunk_size == 65536
+                yield b"hello "
+                yield b"world"
+
+        client = MagicMock()
+        client.stream.return_value = StreamResponse()
+        out_path = str(tmp_path / "audio.mp3")
+
+        with patch("modules.social_images.get_http_client", return_value=client):
+            ok = await social_images.download_file("https://cdn.example/a.mp3", out_path, timeout=45)
+
+        assert ok is True
+        assert open(out_path, "rb").read() == b"hello world"
+        assert client.stream.call_args.kwargs["timeout"] == 45

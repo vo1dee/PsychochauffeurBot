@@ -87,23 +87,17 @@ class TestVideoDownloader(unittest.TestCase):
 
         class MockResponse:
             def __init__(self, payload):
-                self.status = 200
+                self.status_code = 200
                 self._payload = payload
 
-            async def __aenter__(self):
-                return self
-
-            async def __aexit__(self, exc_type, exc, tb):
-                return False
-
-            async def json(self, content_type=None):
+            def json(self):
                 return self._payload
 
         class MockSession:
             def __init__(self, payload):
                 self.payload = payload
 
-            def get(self, *args, **kwargs):
+            async def get(self, *args, **kwargs):
                 return MockResponse(self.payload)
 
         session = MockSession({"title": "2025 - ADHD", "author_name": "2025"})
@@ -123,27 +117,21 @@ class TestVideoDownloader(unittest.TestCase):
 
     @staticmethod
     def _shazam_session(responses):
-        """Mock aiohttp session answering by URL substring: {needle: (status, payload)}."""
+        """Mock httpx client answering by URL substring: {needle: (status, payload)}."""
 
         class MockResponse:
             def __init__(self, status, payload):
-                self.status = status
+                self.status_code = status
                 self._payload = payload
 
-            async def __aenter__(self):
-                return self
-
-            async def __aexit__(self, exc_type, exc, tb):
-                return False
-
-            async def json(self, content_type=None):
+            def json(self):
                 return self._payload
 
         class MockSession:
             def __init__(self):
                 self.requested = []
 
-            def get(self, url, *args, **kwargs):
+            async def get(self, url, *args, **kwargs):
                 self.requested.append(url)
                 for needle, (status, payload) in responses.items():
                     if needle in url:
@@ -251,8 +239,8 @@ class TestVideoDownloader(unittest.TestCase):
             self.assertEqual(result, (None, None, None))
 
     @staticmethod
-    def _service_session_factory(health, download=None, file_bytes=b"mp3-bytes"):
-        """Build a fake aiohttp.ClientSession class for the download service.
+    def _service_client_factory(health, download=None, file_bytes=b"mp3-bytes"):
+        """Build a fake httpx.AsyncClient factory for the download service.
 
         Returns (factory, calls); calls collects (method, url, json) tuples.
         `download` may be a list to answer successive POSTs differently.
@@ -260,15 +248,10 @@ class TestVideoDownloader(unittest.TestCase):
         calls = []
         downloads = list(download) if isinstance(download, list) else None
 
-        class Content:
-            async def iter_chunked(self, size):
-                yield file_bytes
-
         class MockResponse:
             def __init__(self, status, payload=None):
-                self.status = status
+                self.status_code = status
                 self._payload = payload
-                self.content = Content()
 
             async def __aenter__(self):
                 return self
@@ -276,29 +259,31 @@ class TestVideoDownloader(unittest.TestCase):
             async def __aexit__(self, exc_type, exc, tb):
                 return False
 
-            async def json(self, content_type=None):
+            def json(self):
                 return self._payload
 
-        class MockSession:
-            async def __aenter__(self):
-                return self
+            async def aiter_bytes(self, chunk_size=65536):
+                yield file_bytes
 
-            async def __aexit__(self, exc_type, exc, tb):
-                return False
-
-            def get(self, url, **kwargs):
+        class MockClient:
+            async def get(self, url, **kwargs):
                 calls.append(("GET", url, None))
                 if url.endswith("/health"):
                     return MockResponse(200, health)
                 return MockResponse(200)
 
-            def post(self, url, json=None, **kwargs):
+            async def post(self, url, json=None, **kwargs):
                 calls.append(("POST", url, json))
                 if downloads is not None:
                     return MockResponse(200, downloads.pop(0))
                 return MockResponse(200, download)
 
-        return MockSession, calls
+            def stream(self, method, url, **kwargs):
+                calls.append((method, url, None))
+                return MockResponse(200)
+
+        client = MockClient()
+        return (lambda: client), calls
 
     def _configure_service(self):
         self.video_downloader.service_url = "https://ytdl.example.com"
@@ -307,7 +292,7 @@ class TestVideoDownloader(unittest.TestCase):
     def test_service_audio_download_success(self):
         """Audio goes through the service when it advertises audio_only."""
         self._configure_service()
-        factory, calls = self._service_session_factory(
+        factory, calls = self._service_client_factory(
             health={"capabilities": {"audio_only": True}},
             download={
                 "success": True,
@@ -323,7 +308,7 @@ class TestVideoDownloader(unittest.TestCase):
         with (
             tempfile.TemporaryDirectory() as music_dir,
             patch("modules.video_downloader.MUSIC_DIR", music_dir),
-            patch("modules.video_downloader.aiohttp.ClientSession", factory),
+            patch("modules.video_downloader.get_http_client", factory),
         ):
             filename, title, performer, webpage_url, video_id = asyncio.run(
                 self.video_downloader._download_youtube_by_url("https://www.youtube.com/watch?v=lc0zKB88XPM")
@@ -343,8 +328,8 @@ class TestVideoDownloader(unittest.TestCase):
     def test_service_audio_skipped_when_capability_missing(self):
         """An older service (no capability flag) must not be sent audio requests."""
         self._configure_service()
-        factory, calls = self._service_session_factory(health={"status": "healthy"})
-        with patch("modules.video_downloader.aiohttp.ClientSession", factory):
+        factory, calls = self._service_client_factory(health={"status": "healthy"})
+        with patch("modules.video_downloader.get_http_client", factory):
             result = asyncio.run(self.video_downloader._download_audio_from_service("ytsearch1:x"))
             # Second call uses the cached answer instead of asking /health again.
             asyncio.run(self.video_downloader._download_audio_from_service("ytsearch1:x"))
@@ -354,11 +339,11 @@ class TestVideoDownloader(unittest.TestCase):
     def test_service_audio_rejects_video_response(self):
         """A response without the audio_only marker is treated as a failure."""
         self._configure_service()
-        factory, calls = self._service_session_factory(
+        factory, calls = self._service_client_factory(
             health={"capabilities": {"audio_only": True}},
             download={"success": True, "file_path": "abc12345.mp4", "title": "x"},
         )
-        with patch("modules.video_downloader.aiohttp.ClientSession", factory):
+        with patch("modules.video_downloader.get_http_client", factory):
             result = asyncio.run(self.video_downloader._download_audio_from_service("ytsearch1:x"))
         self.assertEqual(result, (None, None, None, None, None))
         self.assertFalse(any("/files/" in c[1] for c in calls))
@@ -367,7 +352,7 @@ class TestVideoDownloader(unittest.TestCase):
         """A transient "format not available" answer gets one more attempt."""
         self._configure_service()
         self.video_downloader.retry_delay = 0
-        factory, calls = self._service_session_factory(
+        factory, calls = self._service_client_factory(
             health={"capabilities": {"audio_only": True}},
             download=[
                 {
@@ -388,7 +373,7 @@ class TestVideoDownloader(unittest.TestCase):
         with (
             tempfile.TemporaryDirectory() as music_dir,
             patch("modules.video_downloader.MUSIC_DIR", music_dir),
-            patch("modules.video_downloader.aiohttp.ClientSession", factory),
+            patch("modules.video_downloader.get_http_client", factory),
         ):
             filename, *_ = asyncio.run(
                 self.video_downloader._download_audio_from_service("https://music.youtube.com/watch?v=x")
@@ -400,7 +385,7 @@ class TestVideoDownloader(unittest.TestCase):
         """Errors other than missing formats fail without another attempt."""
         self._configure_service()
         self.video_downloader.retry_delay = 0
-        factory, calls = self._service_session_factory(
+        factory, calls = self._service_client_factory(
             health={"capabilities": {"audio_only": True}},
             download={
                 "success": False,
@@ -408,7 +393,7 @@ class TestVideoDownloader(unittest.TestCase):
                 "error": "Audio download failed: ERROR: Video unavailable",
             },
         )
-        with patch("modules.video_downloader.aiohttp.ClientSession", factory):
+        with patch("modules.video_downloader.get_http_client", factory):
             result = asyncio.run(self.video_downloader._download_audio_from_service("ytsearch1:x"))
         self.assertEqual(result, (None, None, None, None, None))
         self.assertEqual(sum(1 for c in calls if c[0] == "POST"), 1)
@@ -459,23 +444,17 @@ class TestVideoDownloader(unittest.TestCase):
 
         class MockResponse:
             def __init__(self, payload):
-                self.status = 200
+                self.status_code = 200
                 self._payload = payload
 
-            async def __aenter__(self):
-                return self
-
-            async def __aexit__(self, exc_type, exc, tb):
-                return False
-
-            async def json(self, content_type=None):
+            def json(self):
                 return self._payload
 
         class MockSession:
             def __init__(self, payload):
                 self.payload = payload
 
-            def get(self, *args, **kwargs):
+            async def get(self, *args, **kwargs):
                 return MockResponse(self.payload)
 
         session = MockSession({"title": "Track Name", "author_name": "Artist Name"})
@@ -494,7 +473,7 @@ class TestVideoDownloader(unittest.TestCase):
         """Should propagate duration_s from the Web API path."""
 
         class MockSession:
-            def get(self, *args, **kwargs):
+            async def get(self, *args, **kwargs):
                 raise AssertionError("session.get should not be called when Web API succeeds")
 
         session = MockSession()
@@ -530,19 +509,11 @@ class TestVideoDownloader(unittest.TestCase):
         html = '<script id="__NEXT_DATA__" type="application/json">' + json.dumps(next_data) + "</script>"
 
         class MockResponse:
-            status = 200
-
-            async def __aenter__(self):
-                return self
-
-            async def __aexit__(self, *a):
-                return False
-
-            async def text(self):
-                return html
+            status_code = 200
+            text = html
 
         class MockSession:
-            def get(self, *args, **kwargs):
+            async def get(self, *args, **kwargs):
                 return MockResponse()
 
         title, artist, duration = asyncio.run(
@@ -575,19 +546,11 @@ class TestVideoDownloader(unittest.TestCase):
         html = '<script id="__NEXT_DATA__" type="application/json">' + json.dumps(next_data) + "</script>"
 
         class MockResponse:
-            status = 200
-
-            async def __aenter__(self):
-                return self
-
-            async def __aexit__(self, *a):
-                return False
-
-            async def text(self):
-                return html
+            status_code = 200
+            text = html
 
         class MockSession:
-            def get(self, *args, **kwargs):
+            async def get(self, *args, **kwargs):
                 return MockResponse()
 
         title, artist, duration = asyncio.run(

@@ -240,15 +240,11 @@ async def test_ask_chat_tool_pages_back_ten_at_a_time():
 
 
 def test_current_context_rule_states_real_date_and_asker():
-    from datetime import datetime
-
-    import pytz
+    from datetime import UTC, datetime
 
     from modules.gpt import current_context_rule
 
-    rule = current_context_rule(
-        now=datetime(2026, 11, 12, 20, 50, tzinfo=pytz.utc), chat_title="Friends", author="Daria"
-    )
+    rule = current_context_rule(now=datetime(2026, 11, 12, 20, 50, tzinfo=UTC), chat_title="Friends", author="Daria")
 
     assert "Thursday, 12 November 2026, 22:50" in rule
     assert "UTC+02:00" in rule
