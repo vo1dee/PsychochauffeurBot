@@ -8,7 +8,7 @@ from telegram import Update
 from telegram.ext import ContextTypes
 
 from modules.gpt import GPT_MODEL_TEXT, client
-from modules.link_reader import fetch_url_text, fetch_x_post_text
+from modules.link_reader import REDDIT_DOMAIN_PATTERN, fetch_url_text, fetch_x_post_text
 from modules.social_images import is_x_url
 from modules.logger import error_logger
 from config_v2.compat import get_shared_config_manager
@@ -16,6 +16,10 @@ from config_v2.compat import get_shared_config_manager
 CHUNK_SIZE = 4000
 MAX_CONTENT_LENGTH = 40_000
 URL_PATTERN = re.compile(r'https?://\S+')
+
+# Reddit blocks anonymous requests from server IPs, so its failures get their own explanation
+REDDIT_BLOCKED = "Reddit не пускає бота до постів."
+REDDIT_HINT = "Скопіюйте текст поста в повідомлення і дайте /tldr у відповідь на нього."
 
 _SYSTEM_PROMPTS = {
     "ukrainian": "Ти асистент, який підсумовує контент. Надай стислий та інформативний підсумок українською мовою.",
@@ -146,12 +150,16 @@ async def tldr_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 
     content: Optional[str] = None
     url_error: Optional[str] = None
+    url_hint = ""
 
     if url_match:
         url = url_match.group(0).rstrip(".,;)")
         content = await _fetch_url_text(url)
         if content is None:
-            url_error = f"Не вдалося завантажити сторінку ({urlparse(url).netloc or url[:60]})."
+            if REDDIT_DOMAIN_PATTERN.match(url):
+                url_error, url_hint = REDDIT_BLOCKED, f"\n{REDDIT_HINT}"
+            else:
+                url_error = f"Не вдалося завантажити сторінку ({urlparse(url).netloc or url[:60]})."
 
     # Fallback text is the message minus any bare URL (no point asking GPT to summarize a URL string)
     non_url_text = URL_PATTERN.sub('', replied_text).strip()
@@ -165,7 +173,7 @@ async def tldr_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         if non_url_text:
             await update.message.reply_text(f"⚠️ {url_error} Підсумовую текст повідомлення.")
         else:
-            await status_msg.edit_text(f"❌ {url_error}")
+            await status_msg.edit_text(f"❌ {url_error}{url_hint}")
             return
 
     summary = await _summarize_chunked(text_to_summarize, lang)

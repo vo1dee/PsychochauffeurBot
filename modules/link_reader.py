@@ -9,8 +9,8 @@ fetched and their text goes to the model as context:
   need JavaScript.
 * Reddit posts: post text and top comments from Reddit's API. With REDDIT_CLIENT_ID and
   REDDIT_CLIENT_SECRET set (an app from reddit.com/prefs/apps), the official OAuth API
-  (oauth.reddit.com) is used; Reddit blocks anonymous requests from most server IPs.
-  Without them, the anonymous public JSON endpoint is tried.
+  (oauth.reddit.com) is used. Without them Reddit links are skipped: Reddit blocks
+  anonymous requests from server IPs and no longer hands out API apps for bots like this.
 * Anything else: the page HTML, reduced to its title, description and main text.
 
 /tldr uses the same page fetching (fetch_url_text) with a larger size limit.
@@ -385,39 +385,25 @@ async def _fetch_reddit_oauth(post_id: str, timeout: float) -> Any:
         return response.json()
 
 
-async def _fetch_reddit_public(url: str, timeout: float) -> Any:
-    """Post and comment listings from the anonymous .json endpoint."""
-    parsed = urlparse(url)
-    clean = urlunparse(parsed._replace(query="", fragment=""))
-    async with httpx.AsyncClient(
-        timeout=httpx.Timeout(timeout), follow_redirects=True, headers=_REDDIT_HEADERS,
-    ) as http_client:
-        response = await http_client.get(clean.rstrip("/") + ".json")
-        response.raise_for_status()
-        return response.json()
-
-
 async def _fetch_reddit_text(url: str, max_chars: int, timeout: float) -> Optional[str]:
-    """A Reddit post (title, text, top comments): official API first, then public JSON."""
+    """A Reddit post (title, text, top comments) from the official API."""
     match = REDDIT_POST_PATTERN.match(url)
-    if match and _reddit_credentials():
-        try:
-            data = await _fetch_reddit_oauth(match.group(1), timeout)
-            if data is not None:
-                return format_reddit_post(data, max_chars)
-        except Exception as e:
-            error_logger.error(f"Failed to fetch Reddit post {url} via OAuth API: {e}")
+    if not match:
+        return None
     try:
-        return format_reddit_post(await _fetch_reddit_public(url, timeout), max_chars)
+        data = await _fetch_reddit_oauth(match.group(1), timeout)
+        return format_reddit_post(data, max_chars) if data is not None else None
     except Exception as e:
-        hint = "" if _reddit_credentials() else " (set REDDIT_CLIENT_ID/REDDIT_CLIENT_SECRET to use the API)"
-        error_logger.error(f"Failed to fetch Reddit URL {url}: {e}{hint}")
+        error_logger.error(f"Failed to fetch Reddit post {url} via OAuth API: {e}")
         return None
 
 
 async def fetch_url_text(url: str, max_chars: int = LINK_CONTEXT_CHARS, timeout: float = 15.0) -> Optional[str]:
-    """Readable text of the page at ``url`` (Reddit through its JSON API), or None."""
+    """Readable text of the page at ``url`` (Reddit through its API), or None."""
     if REDDIT_DOMAIN_PATTERN.match(url):
+        if not _reddit_credentials():
+            # Reddit blocks anonymous requests from servers: don't try, and don't log an error
+            return None
         # Share links (/s/...) redirect to the actual post
         resolved = url
         if not REDDIT_POST_PATTERN.match(url):

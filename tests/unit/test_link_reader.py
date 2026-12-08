@@ -294,35 +294,31 @@ async def test_reddit_uses_oauth_api_when_configured(monkeypatch, reset_reddit_t
 
 
 @pytest.mark.asyncio
-async def test_reddit_falls_back_to_public_json_without_credentials(monkeypatch, reset_reddit_token):
+async def test_reddit_skipped_without_credentials(monkeypatch, reset_reddit_token):
     monkeypatch.delenv("REDDIT_CLIENT_ID", raising=False)
     monkeypatch.delenv("REDDIT_CLIENT_SECRET", raising=False)
-    seen = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen.append(str(request.url))
-        return httpx.Response(200, json=_reddit_listing())
-
-    transport = httpx.MockTransport(handler)
-    real_client = httpx.AsyncClient
-    with patch.object(link_reader.httpx, "AsyncClient", lambda **kw: real_client(transport=transport, **kw)):
-        text = await link_reader._fetch_reddit_text(REDDIT_URL, 6000, 5.0)
-    assert text.startswith("Post title here")
-    assert seen == ["https://www.reddit.com/r/ArcRaiders/comments/1yfxlsi/some_title.json"]
+    with patch.object(link_reader.httpx, "AsyncClient") as client, \
+         patch.object(link_reader, "fetch_html", new=AsyncMock()) as fetch_html, \
+         patch.object(link_reader.error_logger, "error") as log_error:
+        assert await link_reader.fetch_url_text(REDDIT_URL) is None
+        assert await link_reader.fetch_url_text("https://www.reddit.com/r/ArcRaiders/") is None
+    client.assert_not_called()
+    fetch_html.assert_not_called()
+    log_error.assert_not_called()
 
 
 @pytest.mark.asyncio
-async def test_reddit_oauth_failure_falls_back_to_public_json(monkeypatch, reset_reddit_token):
+async def test_reddit_oauth_failure_returns_none(monkeypatch, reset_reddit_token):
     monkeypatch.setenv("REDDIT_CLIENT_ID", "id")
     monkeypatch.setenv("REDDIT_CLIENT_SECRET", "secret")
+    paths = []
 
     def handler(request: httpx.Request) -> httpx.Response:
-        if request.url.path == "/api/v1/access_token":
-            return httpx.Response(401, json={"error": "invalid_client"})
-        return httpx.Response(200, json=_reddit_listing())
+        paths.append(request.url.path)
+        return httpx.Response(401, json={"error": "invalid_client"})
 
     transport = httpx.MockTransport(handler)
     real_client = httpx.AsyncClient
     with patch.object(link_reader.httpx, "AsyncClient", lambda **kw: real_client(transport=transport, **kw)):
-        text = await link_reader._fetch_reddit_text(REDDIT_URL, 6000, 5.0)
-    assert text.startswith("Post title here")
+        assert await link_reader._fetch_reddit_text(REDDIT_URL, 6000, 5.0) is None
+    assert paths == ["/api/v1/access_token"]

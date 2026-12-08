@@ -94,3 +94,27 @@ async def test_reply_mode_still_works():
          patch.object(tldr, "_summarize_chunked", new=AsyncMock(return_value="summary")):
         await tldr_command(update, _make_context(["original"]))
     fetch.assert_awaited_once_with("https://other.example/b")
+
+
+@pytest.mark.asyncio
+async def test_reddit_fetch_failure_explains_block():
+    update, _, status_msg = _make_update()
+    with patch.object(tldr, "_fetch_url_text", new=AsyncMock(return_value=None)):
+        await tldr_command(update, _make_context(["https://www.reddit.com/r/x/comments/abc/t/"]))
+    text = status_msg.edit_text.call_args.args[0]
+    assert tldr.REDDIT_BLOCKED in text
+    assert tldr.REDDIT_HINT in text
+
+
+@pytest.mark.asyncio
+async def test_reddit_failure_with_message_text_summarizes_text():
+    replied = MagicMock()
+    replied.text = "look at this https://www.reddit.com/r/x/comments/abc/t/ wild stuff"
+    replied.caption = None
+    update, message, _ = _make_update(reply_to=replied)
+    with patch.object(tldr, "_fetch_url_text", new=AsyncMock(return_value=None)), \
+         patch.object(tldr, "_summarize_chunked", new=AsyncMock(return_value="summary")) as summarize:
+        await tldr_command(update, _make_context([]))
+    summarize.assert_awaited_once_with("look at this  wild stuff", "ukrainian")
+    warning = message.reply_text.call_args_list[1].args[0]
+    assert tldr.REDDIT_BLOCKED in warning and tldr.REDDIT_HINT not in warning
