@@ -3721,7 +3721,11 @@ class VideoDownloader:
                 stdout, stderr = await asyncio.wait_for(
                     process.communicate(), timeout=15.0
                 )
-                title = stdout.decode().strip()
+                # Multi-video posts print one "<title> #N" line per item; keep one.
+                lines = [l.strip() for l in stdout.decode().splitlines() if l.strip()]
+                title = lines[0] if lines else ""
+                if len(lines) > 1:
+                    title = re.sub(r"\s+#1$", "", title)
 
                 if not title:
                     error_logger.warning(f"Empty title for URL: {url}")

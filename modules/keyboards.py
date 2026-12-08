@@ -265,8 +265,8 @@ async def button_callback(
                         return
                     except BadRequest:
                         video_downloader.video_cache.evict(original_link)
-                # Tweets with photos (alone or mixed with videos) go out as one album;
-                # video-only tweets fall through to the yt-dlp download below.
+                # Tweets with photos or several videos go out as one album;
+                # single-video tweets fall through to the yt-dlp download below.
                 post = await video_downloader.fetch_image_post(original_link)
                 if post:
                     try:
