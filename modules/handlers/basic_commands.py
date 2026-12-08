@@ -59,7 +59,7 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 
         "🧠 *AI:*\n"
         "• `/ask <питання>` — запитати AI (за потреби шукає в інтернеті)\n"
-        "• `/tldr` — у відповідь на повідомлення чи посилання: коротке резюме "
+        "• `/tldr` — у відповідь на повідомлення чи посилання, або `/tldr <посилання>`: коротке резюме "
         "(`/tldr english`, `/tldr original` — інша мова)\n"
         "• `/analyze` — що сьогодні було в чаті\n"
         "• `/analyze last <N> messages` · `last <N> days` — останні N повідомлень / днів\n"

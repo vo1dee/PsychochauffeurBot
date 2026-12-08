@@ -93,14 +93,33 @@ async def _summarize_chunked(text: str, lang: str) -> str:
     return merged or "\n\n".join(chunk_summaries)
 
 
+def _parse_args(args: Optional[list]) -> tuple[str, Optional[str]]:
+    """Language and inline URL from the command's arguments, in any order."""
+    lang = "ukrainian"
+    inline_url: Optional[str] = None
+    for arg in args or []:
+        lowered = arg.lower()
+        if lowered in ("english", "original"):
+            lang = lowered
+        elif inline_url is None and URL_PATTERN.match(arg):
+            inline_url = arg
+    return lang, inline_url
+
+
 async def tldr_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Summarize a replied-to message or URL. Usage: /tldr [english|original]"""
+    """Summarize a replied-to message or a URL.
+
+    Usage: /tldr [english|original] as a reply, or /tldr [english|original] <link>.
+    """
     if not update.message:
         return
 
-    if not update.message.reply_to_message:
+    lang, inline_url = _parse_args(context.args)
+    replied = update.message.reply_to_message
+
+    if not inline_url and not replied:
         await update.message.reply_text(
-            "Використовуйте /tldr у відповідь на повідомлення або посилання.\n"
+            "Використовуйте /tldr у відповідь на повідомлення або посилання, або /tldr <посилання>.\n"
             "Мова: /tldr (укр), /tldr english, /tldr original"
         )
         return
@@ -116,17 +135,11 @@ async def tldr_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         if gpt_module and not gpt_module.get("enabled", True):
             return
 
-    # Determine target language
-    arg = context.args[0].lower() if context.args else ""
-    if arg == "english":
-        lang = "english"
-    elif arg == "original":
-        lang = "original"
+    # A link given with the command wins over the replied-to message
+    if inline_url:
+        replied_text = inline_url
     else:
-        lang = "ukrainian"
-
-    replied = update.message.reply_to_message
-    replied_text = replied.text or replied.caption or ""
+        replied_text = replied.text or replied.caption or ""
     url_match = URL_PATTERN.search(replied_text)
 
     status_msg = await update.message.reply_text("🔄 Читаю та аналізую...")

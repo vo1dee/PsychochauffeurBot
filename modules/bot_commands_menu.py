@@ -16,7 +16,7 @@ logger = logging.getLogger(__name__)
 # Shown to everyone, most-used first.
 PUBLIC_COMMANDS: List[Tuple[str, str]] = [
     ("ask", "Ask the AI anything (searches the web if needed)"),
-    ("tldr", "Summarize a message or link (reply to it)"),
+    ("tldr", "Summarize a message or link (reply, or /tldr <link>)"),
     ("song", "Download a song by name or by Spotify/Apple/Deezer/YouTube link"),
     ("short", "Download a YouTube Short (reply to a message with the link)"),
     ("analyze", "Summarize today's chat"),
