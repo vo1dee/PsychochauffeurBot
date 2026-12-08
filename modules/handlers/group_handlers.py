@@ -65,9 +65,10 @@ async def _get_leave_message_settings(context: ContextTypes.DEFAULT_TYPE):
         if not config_manager:
             return _DEFAULT_TARGET_USERS, _DEFAULT_TARGET_GROUPS
 
-        config = await config_manager.get_config()
-        group_behavior = config.get("config_modules", {}).get("group_behavior", {})
-        settings = group_behavior.get("overrides", {}).get("auto_delete_leave_messages", {})
+        group_behavior = await config_manager.get_raw_config("global", "group_behavior")
+        settings = group_behavior.get("auto_delete_leave_messages", {})
+        if not isinstance(settings, dict):
+            settings = {}
 
         target_users = settings.get("target_users", _DEFAULT_TARGET_USERS)
         target_groups = settings.get("target_groups", _DEFAULT_TARGET_GROUPS)

@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from config_v2.schema import GPTConfig
 from modules import recap
 
 
@@ -108,43 +109,50 @@ class TestGenerateRecap:
         mock_client.chat.completions.create = AsyncMock(
             return_value={"choices": [{"message": {"content": "Тіло рекапу"}}]}
         )
-        mock_config_manager = MagicMock()
-        mock_config_manager.get_config = AsyncMock(return_value={})
+        mock_cm = MagicMock()
+        mock_cm.ensure_chat = AsyncMock()
+        gpt_cfg = GPTConfig()
+        mock_prompt = AsyncMock(return_value="prompt")
         with (
             patch.object(recap, "get_messages_for_recap", new=AsyncMock(return_value=rows)),
             patch.object(
                 recap.Database, "get_chat_info", new=AsyncMock(return_value={"title": "Чат", "chat_type": "group"})
             ),
-            patch.object(recap, "get_shared_config_manager", new=MagicMock(return_value=mock_config_manager)),
-            patch.object(recap, "get_system_prompt", new=AsyncMock(return_value="prompt")),
+            patch.object(recap, "config_manager", new=MagicMock(return_value=mock_cm)),
+            patch.object(recap, "get_config", new=AsyncMock(return_value=gpt_cfg)),
+            patch.object(recap, "get_system_prompt", new=mock_prompt),
             patch.object(recap, "client", new=mock_client),
         ):
             result = await recap.generate_recap(123, date(2026, 9, 26), min_messages=1)
         assert result is not None
         assert "Тіло рекапу" in result
         assert "РЕКАП" in result
+        mock_cm.ensure_chat.assert_awaited_once_with("123", "group", "Чат")
+        mock_prompt.assert_awaited_once_with("recap", gpt_cfg)
 
     async def test_multiple_days_fetched_oldest_first(self) -> None:
-        fetch = AsyncMock(
-            side_effect=[
-                [(datetime(2026, 10, 29, 12, 0), 1, "u", None, "day one")],
-                [(datetime(2026, 10, 30, 12, 0), 2, "u", None, "day two")],
+        fetch_range = AsyncMock(
+            return_value=[
+                (datetime(2026, 10, 29, 12, 0), 1, "u", None, "day one"),
+                (datetime(2026, 10, 30, 12, 0), 2, "u", None, "day two"),
             ]
         )
         mock_client = MagicMock()
         mock_client.chat.completions.create = AsyncMock(return_value={"choices": [{"message": {"content": "Тіло"}}]})
-        mock_config_manager = MagicMock()
-        mock_config_manager.get_config = AsyncMock(return_value={})
+        mock_cm = MagicMock()
+        mock_cm.ensure_chat = AsyncMock()
         with (
-            patch.object(recap, "get_messages_for_recap", new=fetch),
+            patch.object(recap, "get_messages_for_recap_range", new=fetch_range),
             patch.object(recap.Database, "get_chat_info", new=AsyncMock(return_value={"title": "Чат"})),
-            patch.object(recap, "get_shared_config_manager", new=MagicMock(return_value=mock_config_manager)),
+            patch.object(recap, "config_manager", new=MagicMock(return_value=mock_cm)),
+            patch.object(recap, "get_config", new=AsyncMock(return_value=GPTConfig())),
             patch.object(recap, "get_system_prompt", new=AsyncMock(return_value="prompt")),
             patch.object(recap, "client", new=mock_client),
         ):
             result = await recap.generate_recap(123, date(2026, 10, 30), min_messages=1, days=2)
 
-        assert [call.args[1] for call in fetch.await_args_list] == [date(2026, 10, 29), date(2026, 10, 30)]
+        fetch_range.assert_awaited_once_with(123, date(2026, 10, 29), date(2026, 10, 30))
+        assert mock_client.chat.completions.create.await_args is not None
         user_message = mock_client.chat.completions.create.await_args.kwargs["messages"][1]["content"]
         assert user_message.index("[29.10 12:00]") < user_message.index("[30.10 12:00]")
         assert result is not None and "29–30 жовтня" in result
@@ -153,12 +161,13 @@ class TestGenerateRecap:
         rows = [(datetime(2026, 9, 26, 12, 0), 1, "u", None, "hi")] * 25
         mock_client = MagicMock()
         mock_client.chat.completions.create = AsyncMock(side_effect=RuntimeError("boom"))
-        mock_config_manager = MagicMock()
-        mock_config_manager.get_config = AsyncMock(return_value={})
+        mock_cm = MagicMock()
+        mock_cm.ensure_chat = AsyncMock()
         with (
             patch.object(recap, "get_messages_for_recap", new=AsyncMock(return_value=rows)),
             patch.object(recap.Database, "get_chat_info", new=AsyncMock(return_value=None)),
-            patch.object(recap, "get_shared_config_manager", new=MagicMock(return_value=mock_config_manager)),
+            patch.object(recap, "config_manager", new=MagicMock(return_value=mock_cm)),
+            patch.object(recap, "get_config", new=AsyncMock(return_value=GPTConfig())),
             patch.object(recap, "get_system_prompt", new=AsyncMock(return_value="prompt")),
             patch.object(recap, "client", new=mock_client),
         ):

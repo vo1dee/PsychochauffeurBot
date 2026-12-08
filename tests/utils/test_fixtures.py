@@ -141,10 +141,12 @@ class MockServiceFactory:
     def create_config_manager_mock():
         """Create a mock configuration manager."""
         mock_config = Mock()
-        mock_config.initialize = AsyncMock()
-        mock_config.get_config = AsyncMock(return_value={})
-        mock_config.save_config = AsyncMock(return_value=True)
-        mock_config.update_module_setting = AsyncMock()
+        mock_config.get_typed_config = AsyncMock()
+        mock_config.get_raw_config = AsyncMock(return_value={})
+        mock_config.get_resolved_raw = AsyncMock(return_value={})
+        mock_config.set_value = AsyncMock()
+        mock_config.set_leaf = AsyncMock()
+        mock_config.close = AsyncMock()
         return mock_config
 
     @staticmethod

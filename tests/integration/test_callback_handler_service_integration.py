@@ -11,7 +11,8 @@ from unittest.mock import AsyncMock, Mock, patch
 import pytest
 from telegram.ext import CallbackContext
 
-from config_v2.compat import CompatConfigManager as ConfigManager
+from config_v2.manager import ConfigManager
+from config_v2.schema import SpeechmaticsConfig
 from modules.callback_handler_service import CallbackHandlerService
 from modules.speech_recognition_service import SpeechRecognitionService
 
@@ -23,7 +24,7 @@ class TestCallbackHandlerServiceIntegration:
     def mock_config_manager(self):
         """Create mock configuration manager."""
         config_manager = Mock(spec=ConfigManager)
-        config_manager.get_config = AsyncMock(return_value={"config_modules": {"speechmatics": {"enabled": True}}})
+        config_manager.get_typed_config = AsyncMock(return_value=SpeechmaticsConfig(enabled=True))
         return config_manager
 
     @pytest.fixture

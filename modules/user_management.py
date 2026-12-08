@@ -6,7 +6,8 @@ from telegram import ChatPermissions, Update
 from telegram.error import TelegramError
 from telegram.ext import CallbackContext
 
-from config_v2.compat import get_shared_config_manager
+from config_v2.manager import get_config
+from config_v2.schema import ChatBehaviorConfig
 from modules import privacy
 from modules.const import Stickers
 from modules.logger import error_logger, general_logger
@@ -91,13 +92,10 @@ async def restrict_user(update: Update, context: CallbackContext[Any, Any, Any, 
 
     # --- Load chat_behavior config ---
     chat_id = str(chat.id)
-    chat_type = chat.type
     try:
-        chat_config = await get_shared_config_manager().get_config(chat_id, chat_type)
-        chat_behavior = chat_config.get("config_modules", {}).get("chat_behavior", {})
-        overrides = chat_behavior.get("overrides", {})
-        restrictions_enabled = overrides.get("restrictions_enabled", True)
-        restriction_sticker_unique_id = overrides.get("restriction_sticker_unique_id")
+        cb_cfg = await get_config(chat_id, ChatBehaviorConfig)
+        restrictions_enabled = cb_cfg.restrictions_enabled
+        restriction_sticker_unique_id = cb_cfg.restriction_sticker_unique_id or None
         general_logger.info(
             f"[restrict_user] restrictions_enabled={restrictions_enabled}, restriction_sticker_unique_id={restriction_sticker_unique_id}"
         )
@@ -182,15 +180,12 @@ async def handle_restriction_sticker(update: Update, context: CallbackContext[An
     if not user:
         return
     chat_id = str(chat.id)
-    chat_type = chat.type
     general_logger.info(
         f"[handle_restriction_sticker] Received sticker: file_id={message.sticker.file_id}, file_unique_id={message.sticker.file_unique_id}"
     )
     try:
-        chat_config = await get_shared_config_manager().get_config(chat_id, chat_type)
-        chat_behavior = chat_config.get("config_modules", {}).get("chat_behavior", {})
-        overrides = chat_behavior.get("overrides", {})
-        restriction_sticker_unique_id = overrides.get("restriction_sticker_unique_id")
+        cb_cfg = await get_config(chat_id, ChatBehaviorConfig)
+        restriction_sticker_unique_id = cb_cfg.restriction_sticker_unique_id or None
         general_logger.info(
             f"[handle_restriction_sticker] restriction_sticker_unique_id from config: {restriction_sticker_unique_id}"
         )

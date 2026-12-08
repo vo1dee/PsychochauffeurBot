@@ -34,12 +34,9 @@ async def test_analyze_command_date(update_fixture, context_fixture):
         (datetime(2025, 8, 20, 10, 30, 0), "testuser", "Test message 1"),
         (datetime(2025, 8, 20, 11, 30, 0), "testuser", "Test message 2"),
     ]
-    config_manager = MagicMock()
-    config_manager.get_analysis_cache_config.return_value = {"enabled": False, "ttl": 0}
-
     with (
         patch("modules.gpt.Database.health_check", new=AsyncMock(return_value=True)),
-        patch("modules.gpt.get_shared_config_manager", return_value=config_manager),
+        patch("modules.gpt.ANALYSIS_CACHE_ENABLED", False),
         patch(
             "modules.gpt.get_messages_for_chat_single_date", new=AsyncMock(return_value=mock_messages)
         ) as mock_get_messages,

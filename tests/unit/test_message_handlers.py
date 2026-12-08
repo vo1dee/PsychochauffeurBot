@@ -3,6 +3,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from config_v2.schema import ChatBehaviorConfig
 from modules.handlers import message_handlers
 
 
@@ -180,3 +181,38 @@ async def test_process_urls_calls_construct_and_send_message() -> None:
     with patch("modules.handlers.message_handlers.construct_and_send_message", new=AsyncMock()) as mock_send:
         await message_handlers.process_urls(update, context, ["http://example.com"], "msg")
         mock_send.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_handle_message_fetches_chat_behavior_once() -> None:
+    """handle_message fetches typed ChatBehaviorConfig once and passes it to handle_random_gpt_response."""
+    update = MagicMock()
+    update.message.text = "hello world from a group message with enough words"
+    update.message.from_user.id = 1
+    update.message.from_user.first_name = "Alice"
+    update.message.from_user.username = "alice"
+    update.message.message_id = 10
+    update.message.reply_to_message = None
+    update.effective_chat.id = -100123
+    update.effective_chat.type = "supergroup"
+    context = MagicMock()
+    context.bot.send_chat_action = AsyncMock()
+
+    config_manager = AsyncMock()
+    config_manager.get_typed_config = AsyncMock(return_value=ChatBehaviorConfig())
+    message_counter = MagicMock()
+    chat_history_manager = MagicMock()
+
+    services = {
+        "config_manager": config_manager,
+        "message_counter": message_counter,
+        "chat_history_manager": chat_history_manager,
+    }
+    mock_service_registry = MagicMock()
+    mock_service_registry.get_service.side_effect = services.__getitem__
+    context.application.bot_data = {"service_registry": mock_service_registry}
+
+    with patch("modules.handlers.message_handlers.needs_gpt_response", return_value=(False, "")):
+        await message_handlers.handle_message(update, context)
+
+    config_manager.get_typed_config.assert_awaited_once_with("-100123", ChatBehaviorConfig)

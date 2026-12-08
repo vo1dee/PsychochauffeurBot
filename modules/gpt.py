@@ -17,7 +17,8 @@ from telegram.constants import ReactionEmoji
 from telegram.error import BadRequest, TelegramError
 from telegram.ext import CallbackContext, ContextTypes
 
-from config_v2.compat import get_shared_config_manager
+from config_v2.manager import config_manager, get_config
+from config_v2.schema import ChatBehaviorConfig, GPTConfig
 from modules import privacy
 from modules.chat_analysis import (
     get_last_n_messages_in_chat,
@@ -63,6 +64,8 @@ SUMMARY_MAX_TOKENS = 1024
 CONTEXT_MESSAGES_COUNT = 3
 MAX_TELEGRAM_MESSAGE_LENGTH = 4096
 MAX_SYSTEM_PROMPT_LENGTH = 1000
+ANALYSIS_CACHE_ENABLED = True
+ANALYSIS_CACHE_TTL = 86400
 
 # Default prompts for fallback
 DEFAULT_PROMPTS = {
@@ -205,6 +208,10 @@ class OpenAIAsyncClient:
     def chat(self) -> "OpenAIAsyncClient.Chat":
         return OpenAIAsyncClient.Chat(self)
 
+    async def aclose(self) -> None:
+        """Close the underlying HTTP/2 client."""
+        await self._client.aclose()
+
 
 # Instantiate the client for use in this module and diagnostics
 client = OpenAIAsyncClient(
@@ -212,71 +219,66 @@ client = OpenAIAsyncClient(
 )
 
 
-async def get_system_prompt(response_type: str, chat_config: dict[str, Any]) -> str:
+async def close_gpt_client() -> None:
+    """Close the shared OpenAIAsyncClient HTTP/2 connection pool."""
+    await client.aclose()
+
+
+async def _ensure_chat_if_available(update: Update) -> str:
+    """Ensure chat metadata is recorded in ConfigManager when initialized; return chat_id string."""
+    if not update.effective_chat:
+        return "global"
+    chat_id = str(update.effective_chat.id)
+    try:
+        await config_manager().ensure_chat(chat_id, update.effective_chat.type, update.effective_chat.title or "")
+    except AssertionError:
+        pass
+    return chat_id
+
+
+async def get_system_prompt(response_type: str, gpt_config: GPTConfig | None = None) -> str:
     """
-    Get the system prompt for a specific response type from the chat configuration.
+    Get the system prompt for a specific response type from typed GPTConfig.
 
     Args:
-        response_type: Type of response (command, mention, random, etc.)
-        chat_config: Chat configuration dictionary
+        response_type: Type of response (command, mention, random, summary, recap, etc.)
+        gpt_config: Resolved GPTConfig for the chat (loads global GPTConfig if None)
 
     Returns:
         str: System prompt to use
     """
+    default_prompt = DEFAULT_PROMPTS.get(response_type, DEFAULT_PROMPTS["command"])
     try:
-        # Get default prompt first as fallback
-        default_prompt = DEFAULT_PROMPTS.get(response_type, DEFAULT_PROMPTS["command"])
+        if gpt_config is None:
+            gpt_config = await get_config("global", GPTConfig)
 
-        # First try to get global config as default
-        try:
-            global_config = await get_shared_config_manager().get_config()
-            gpt_module = global_config.get("config_modules", {}).get("gpt", {})
-            response_settings = gpt_module.get("overrides", {}).get(response_type, {})
-            global_prompt = response_settings.get("system_prompt")
-            if global_prompt and isinstance(global_prompt, str) and 5 <= len(global_prompt) <= MAX_SYSTEM_PROMPT_LENGTH:
-                default_prompt = global_prompt  # Use global prompt as default
-        except Exception as e:
-            error_logger.error(f"Error getting global config: {e}")
+        ctx_cfg = getattr(gpt_config, response_type, None)
+        custom_prompt = getattr(ctx_cfg, "system_prompt", None) if ctx_cfg is not None else None
 
-        # Check if chat has custom config enabled
-        if not chat_config.get("chat_metadata", {}).get("custom_config_enabled", False):
-            return default_prompt  # Return global/default prompt if custom config is not enabled
+        if custom_prompt is None or custom_prompt == "":
+            return default_prompt
 
-        # Try to get custom prompt from chat config
-        gpt_module = chat_config.get("config_modules", {}).get("gpt", {})
-        response_settings = gpt_module.get("overrides", {}).get(response_type, {})
-        custom_prompt = response_settings.get("system_prompt")
+        if not isinstance(custom_prompt, str):
+            error_logger.error(f"Invalid system prompt type for {response_type}: {type(custom_prompt)}")
+            return default_prompt
 
-        # Validate custom prompt if it exists
-        if custom_prompt:
-            # Check if prompt is valid
-            if not isinstance(custom_prompt, str):
-                error_logger.error(f"Invalid system prompt type for {response_type}: {type(custom_prompt)}")
-                return default_prompt
+        if len(custom_prompt) < 5:
+            error_logger.error(f"System prompt too short for {response_type}: {len(custom_prompt)}")
+            return default_prompt
 
-            # Check if prompt is too short or corrupted
-            if len(custom_prompt) < 5:  # Reduced minimum length
-                error_logger.error(f"System prompt too short for {response_type}: {len(custom_prompt)}")
-                return default_prompt
+        if len(custom_prompt) > MAX_SYSTEM_PROMPT_LENGTH:
+            error_logger.warning(
+                f"System prompt for {response_type} is very long ({len(custom_prompt)} chars). This may impact performance."
+            )
 
-            # Check if prompt is too long
-            if len(custom_prompt) > MAX_SYSTEM_PROMPT_LENGTH:
-                error_logger.warning(
-                    f"System prompt for {response_type} is very long ({len(custom_prompt)} chars). This may impact performance."
-                )
-                # Don't truncate, just warn about potential performance impact
+        if custom_prompt.strip() in ("", "..."):
+            error_logger.error(f"Empty or invalid system prompt for {response_type}")
+            return default_prompt
 
-            # Only check for obvious corruption patterns
-            if custom_prompt.strip() == "" or custom_prompt.strip() == "...":
-                error_logger.error(f"Empty or invalid system prompt for {response_type}")
-                return default_prompt
-
-            return custom_prompt
-
-        return default_prompt
+        return custom_prompt
     except Exception as e:
         error_logger.error(f"Error getting system prompt for {response_type}: {e}")
-        return DEFAULT_PROMPTS.get(response_type, DEFAULT_PROMPTS["command"])
+        return default_prompt
 
 
 # Response types that keep a running conversation (reply threads + recent chat context)
@@ -699,29 +701,17 @@ async def get_context_messages(
                     messages.append(_quote_context_message(quote))
             return messages
 
-        # Get chat configuration
-        chat_id = str(update.effective_chat.id) if update.effective_chat else "unknown"
-        chat_type = update.effective_chat.type if update.effective_chat else "unknown"
-        chat_title = update.effective_chat.title if update.effective_chat else None
-        chat_config = await get_shared_config_manager().get_config(chat_id, chat_type, chat_name=chat_title)
-
-        # Get context messages count from config
-        # For random responses, check chat_behavior module first
+        # Get context messages count from typed config
         if response_type == "random":
-            chat_behavior = chat_config.get("config_modules", {}).get("chat_behavior", {})
-            if chat_behavior.get("enabled", False):
-                random_settings = chat_behavior.get("overrides", {}).get("random_response_settings", {})
-                context_messages_count = random_settings.get("context_messages_count", 3)
+            chat_id = await _ensure_chat_if_available(update)
+            cb_cfg = await get_config(chat_id, ChatBehaviorConfig)
+            if cb_cfg.enabled:
+                context_messages_count = cb_cfg.random_response_settings.context_messages_count
             else:
-                # Fallback to global config
-                global_config = await get_shared_config_manager().get_config()
-                global_chat_behavior = global_config.get("config_modules", {}).get("chat_behavior", {})
-                global_random_settings = global_chat_behavior.get("overrides", {}).get("random_response_settings", {})
-                context_messages_count = global_random_settings.get("context_messages_count", 3)
+                global_cb_cfg = await get_config("global", ChatBehaviorConfig)
+                context_messages_count = global_cb_cfg.random_response_settings.context_messages_count
         else:
-            # For other response types, use GPT module setting
-            gpt_module = chat_config.get("config_modules", {}).get("gpt", {})
-            context_messages_count = gpt_module.get("context_messages_count", 3)  # Default to 3 if not specified
+            context_messages_count = CONTEXT_MESSAGES_COUNT
 
         # Get previous messages from the global chat history manager
         from modules.utils import chat_history_manager
@@ -974,38 +964,23 @@ async def gpt_response(
         if not update.message and not return_text:
             return None
 
-        # Get chat configuration
-        chat_id = str(update.effective_chat.id) if update.effective_chat else "unknown"
-        chat_type = update.effective_chat.type if update.effective_chat else "unknown"
+        # Get typed chat GPT configuration
+        chat_id = await _ensure_chat_if_available(update)
         chat_title = update.effective_chat.title if update.effective_chat else None
-        chat_config = await get_shared_config_manager().get_config(chat_id, chat_type, chat_name=chat_title)
+        gpt_cfg = await get_config(chat_id, GPTConfig)
+
+        if not gpt_cfg.enabled:
+            return None
 
         # Patch: If response_type is 'analyze', use 'summary' system prompt instead
         effective_response_type = "summary" if response_type == "analyze" else response_type
 
-        # Get response settings from config
-        gpt_module = chat_config.get("config_modules", {}).get("gpt", {})
+        ctx_cfg = getattr(gpt_cfg, effective_response_type, None)
+        max_tokens = max_tokens or (ctx_cfg.max_tokens if ctx_cfg is not None else DEFAULT_MAX_TOKENS)
+        temperature = temperature if temperature is not None else (ctx_cfg.temperature if ctx_cfg is not None else 0.7)
+        model = ctx_cfg.model if ctx_cfg is not None else GPT_MODEL_TEXT
 
-        # If GPT module is not configured, use default settings
-        if not gpt_module:
-            max_tokens = max_tokens or DEFAULT_MAX_TOKENS
-            temperature = temperature or 0.7
-            model = GPT_MODEL_TEXT
-            system_prompt = DEFAULT_PROMPTS.get(effective_response_type, DEFAULT_PROMPTS["command"])
-        else:
-            # Check if module is disabled
-            if not gpt_module.get("enabled", True):  # Default to enabled if not specified
-                return None
-
-            response_settings = gpt_module.get("overrides", {}).get(effective_response_type, {})
-
-            # Use provided values or fall back to config values
-            max_tokens = max_tokens or response_settings.get("max_tokens", DEFAULT_MAX_TOKENS)
-            temperature = temperature or response_settings.get("temperature", 0.7)
-            model = response_settings.get("model", GPT_MODEL_TEXT)
-
-            # Get system prompt from config
-            system_prompt = await get_system_prompt(effective_response_type, chat_config)
+        system_prompt = await get_system_prompt(effective_response_type, gpt_cfg)
 
         if response_type == "analyze":
             system_prompt = f"{system_prompt}\n\n{ANALYZE_FORMAT_RULES}"
@@ -1274,12 +1249,9 @@ async def gpt_summary_function(messages: list[str]) -> str:
         system_prompt = DEFAULT_PROMPTS["gpt_summary"]  # Default fallback
         model = GPT_MODEL_TEXT  # Default fallback
         try:
-            chat_config = await get_shared_config_manager().get_config()
-            system_prompt = await get_system_prompt("gpt_summary", chat_config)
-            # Get model from config
-            gpt_module = chat_config.get("config_modules", {}).get("gpt", {})
-            response_settings = gpt_module.get("overrides", {}).get("summary", {})
-            model = response_settings.get("model", GPT_MODEL_TEXT)
+            gpt_cfg = await get_config("global", GPTConfig)
+            system_prompt = await get_system_prompt("gpt_summary", gpt_cfg)
+            model = gpt_cfg.summary.model or GPT_MODEL_TEXT
         except Exception as e:
             error_logger.error(f"Failed to load config for summary: {e}")
 
@@ -1394,10 +1366,8 @@ async def analyze_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
                 await update.message.reply_text(error_message)
             return
 
-        # Get config
-        cache_cfg = get_shared_config_manager().get_analysis_cache_config()
-        cache_enabled = cache_cfg["enabled"]
-        cache_ttl = cache_cfg["ttl"]
+        cache_enabled = ANALYSIS_CACHE_ENABLED
+        cache_ttl = ANALYSIS_CACHE_TTL
 
         # Initialize variables
         messages = []
@@ -1719,7 +1689,7 @@ async def analyze_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
 
 async def initialize_gpt() -> None:
     """Initialize GPT module."""
-    await get_shared_config_manager().initialize()
+    return None
 
 
-__all__ = ["gpt_response", "ask_gpt_command", "analyze_command", "initialize_gpt"]
+__all__ = ["gpt_response", "ask_gpt_command", "analyze_command", "initialize_gpt", "close_gpt_client"]

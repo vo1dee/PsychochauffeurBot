@@ -27,7 +27,6 @@ from telegram import Bot, CallbackQuery, Chat, Message, Update, User  # noqa: E4
 from telegram.ext import Application, CallbackContext  # noqa: E402
 
 # Local imports
-from config_v2.compat import CompatConfigManager  # noqa: E402
 from config_v2.manager import ConfigManager as V2ConfigManager  # noqa: E402
 from modules.const import KYIV_TZ  # noqa: E402
 from modules.database import Database  # noqa: E402
@@ -257,12 +256,14 @@ async def async_config_manager_mock():
     config_mock = AsyncMock()
 
     # Common config operations
-    config_mock.initialize = AsyncMock()
-    config_mock.get_config = AsyncMock(return_value={})
-    config_mock.set_config = AsyncMock()
-    config_mock.update_config = AsyncMock()
-    config_mock.delete_config = AsyncMock()
-    config_mock.list_configs = AsyncMock(return_value=[])
+    config_mock.get_typed_config = AsyncMock()
+    config_mock.get_raw_config = AsyncMock(return_value={})
+    config_mock.get_resolved_raw = AsyncMock(return_value={})
+    config_mock.set_value = AsyncMock()
+    config_mock.set_leaf = AsyncMock()
+    config_mock.reset_leaf = AsyncMock()
+    config_mock.delete_override = AsyncMock()
+    config_mock.close = AsyncMock()
 
     yield config_mock
 
@@ -350,7 +351,7 @@ async def test_config_manager(temp_dir):
     db_path = str(temp_dir / "test_config.db")
     mgr = await V2ConfigManager.create(db_path=db_path)
     try:
-        yield CompatConfigManager()
+        yield mgr
     finally:
         await mgr.close()
         cfg_mgr_module._instance = prev_instance

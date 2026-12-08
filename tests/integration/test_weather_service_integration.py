@@ -4,22 +4,22 @@ Integration tests for weather service functionality.
 
 import asyncio
 import time
-from unittest.mock import AsyncMock, MagicMock, Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 from telegram import Chat, Update, User
 from telegram.ext import CallbackContext
 
+from config_v2.schema import WeatherConfig
 from modules.weather import WeatherAPI, WeatherCommand, WeatherCommandHandler, WeatherData
 
 
 @pytest.fixture(autouse=True)
 def empty_weather_config():
-    """No chat config store in tests: weather helpers fall back to the constants in modules.const."""
-    manager = MagicMock()
-    manager.get_config = AsyncMock(return_value={})
-    with patch("modules.weather.get_shared_config_manager", return_value=manager):
-        yield manager
+    """No chat config store in tests: weather helpers fall back to default WeatherConfig."""
+    mock_get_cfg = AsyncMock(return_value=WeatherConfig())
+    with patch("modules.weather.get_config", new=mock_get_cfg):
+        yield mock_get_cfg
 
 
 class TestWeatherServiceIntegration:

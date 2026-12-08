@@ -89,7 +89,11 @@ class TestUserManagementIntegration:
 
         context = Mock(spec=CallbackContext)
 
-        with patch("modules.user_management.get_shared_config_manager"):
+        from unittest.mock import AsyncMock
+
+        from config_v2.schema import ChatBehaviorConfig
+
+        with patch("modules.user_management.get_config", new=AsyncMock(return_value=ChatBehaviorConfig())):
             with patch("modules.user_management.general_logger"):
                 await restrict_user(update, context)
                 # Should not raise any errors

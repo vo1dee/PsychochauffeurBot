@@ -119,6 +119,7 @@ class TestAssistantReplySticker:
     """A GPT reply with an AliExpress link is followed by the same sticker."""
 
     async def _run_gpt_response(self, response_text: str):
+        from config_v2.schema import GPTConfig
         from modules import gpt
 
         update = _make_update("порадь щось на алі")
@@ -126,14 +127,12 @@ class TestAssistantReplySticker:
         sent_message.message_id = 11
         sent_message.reply_sticker = AsyncMock()
 
-        config_manager = MagicMock()
-        config_manager.get_config = AsyncMock(return_value={})
         context = MagicMock()
         context.bot.username = "TestBot"
         context.bot_data = {}
 
         with (
-            patch.object(gpt, "get_shared_config_manager", return_value=config_manager),
+            patch.object(gpt, "get_config", new=AsyncMock(return_value=GPTConfig())),
             patch.object(gpt, "get_context_messages", new=AsyncMock(return_value=[])),
             patch.object(gpt, "_complete_with_tools", new=AsyncMock(return_value=response_text)),
             patch.object(gpt, "_reply_markdown_or_plain", new=AsyncMock(return_value=sent_message)) as reply,

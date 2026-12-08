@@ -28,14 +28,14 @@ class TestApplicationBootstrapper:
     @pytest.mark.asyncio
     async def test_configure_services_success(self, bootstrapper: ApplicationBootstrapper) -> None:
         """Test direct wiring of all core services into ServiceRegistry."""
-        mock_compat = AsyncMock()
-        with (
-            patch("modules.application_bootstrapper.ConfigManagerV2.create", new=AsyncMock()),
-            patch("modules.application_bootstrapper.get_shared_config_manager", return_value=mock_compat),
+        mock_cfg_manager = AsyncMock()
+        with patch(
+            "modules.application_bootstrapper.ConfigManager.create", new=AsyncMock(return_value=mock_cfg_manager)
         ):
             registry = await bootstrapper.configure_services()
 
         assert isinstance(registry, ServiceRegistry)
+        assert registry.get_service("config_manager") is mock_cfg_manager
         for expected in (
             "config_manager",
             "database",
@@ -144,6 +144,7 @@ class TestApplicationBootstrapper:
         bootstrapper.service_registry = mock_service_registry
 
         with (
+            patch("modules.application_bootstrapper.close_gpt_client", new=AsyncMock()) as mock_gpt_close,
             patch("modules.application_bootstrapper.close_http_client", new=AsyncMock()) as mock_http_close,
             patch("modules.application_bootstrapper.shutdown_logging", new=AsyncMock()) as mock_log_shutdown,
         ):
@@ -152,6 +153,7 @@ class TestApplicationBootstrapper:
         mock_bot_application.shutdown.assert_awaited_once()
         mock_service_registry.shutdown_services.assert_awaited_once()
         mock_cfg.close.assert_awaited_once()
+        mock_gpt_close.assert_awaited_once()
         mock_http_close.assert_awaited_once()
         mock_log_shutdown.assert_awaited_once()
         assert not bootstrapper.is_running
@@ -174,6 +176,7 @@ class TestApplicationBootstrapper:
         bootstrapper.service_registry = mock_service_registry
 
         with (
+            patch("modules.application_bootstrapper.close_gpt_client", new=AsyncMock()) as mock_gpt_close,
             patch("modules.application_bootstrapper.close_http_client", new=AsyncMock()) as mock_http_close,
             patch("modules.application_bootstrapper.shutdown_logging", new=AsyncMock()),
         ):
@@ -181,6 +184,7 @@ class TestApplicationBootstrapper:
 
         mock_bot_application.shutdown.assert_awaited_once()
         mock_service_registry.shutdown_services.assert_awaited_once()
+        mock_gpt_close.assert_awaited_once()
         mock_http_close.assert_awaited_once()
         assert not bootstrapper.is_running
 
@@ -195,6 +199,7 @@ class TestApplicationBootstrapper:
         bootstrapper.service_registry = mock_service_registry
 
         with (
+            patch("modules.application_bootstrapper.close_gpt_client", new=AsyncMock()) as mock_gpt_close,
             patch("modules.application_bootstrapper.close_http_client", new=AsyncMock()) as mock_http_close,
             patch("modules.application_bootstrapper.shutdown_logging", new=AsyncMock()),
         ):
@@ -202,6 +207,7 @@ class TestApplicationBootstrapper:
 
         mock_bot_application.shutdown.assert_awaited_once()
         mock_service_registry.shutdown_services.assert_awaited_once()
+        mock_gpt_close.assert_awaited_once()
         mock_http_close.assert_awaited_once()
         assert not bootstrapper.is_running
 

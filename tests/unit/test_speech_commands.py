@@ -2,6 +2,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from config_v2.schema import SpeechmaticsConfig
 from modules.handlers import speech_commands
 
 
@@ -17,10 +18,8 @@ async def test_speech_command_admin_on() -> None:
 
     # Mock the service registry in context
     config_manager = AsyncMock()
-    config_manager.get_config = AsyncMock(
-        return_value={"config_modules": {"speechmatics": {"overrides": {"allow_all_users": False}}}}
-    )
-    config_manager.update_module_setting = AsyncMock()
+    config_manager.get_typed_config = AsyncMock(return_value=SpeechmaticsConfig(allow_all_users=False))
+    config_manager.set_leaf = AsyncMock()
 
     mock_service_registry = MagicMock()
     mock_service_registry.get_service.return_value = config_manager
@@ -28,6 +27,7 @@ async def test_speech_command_admin_on() -> None:
 
     with patch("modules.handlers.speech_commands.is_admin", new=AsyncMock(return_value=True)):
         await speech_commands.speech_command(update, context)
+        config_manager.set_leaf.assert_awaited_once()
         update.message.reply_text.assert_awaited_with("Speech recognition enabled.")
 
 
@@ -43,9 +43,7 @@ async def test_speech_command_non_admin() -> None:
 
     # Mock the service registry in context
     config_manager = AsyncMock()
-    config_manager.get_config = AsyncMock(
-        return_value={"config_modules": {"speechmatics": {"overrides": {"allow_all_users": False}}}}
-    )
+    config_manager.get_typed_config = AsyncMock(return_value=SpeechmaticsConfig(allow_all_users=False))
 
     mock_service_registry = MagicMock()
     mock_service_registry.get_service.return_value = config_manager
@@ -68,9 +66,7 @@ async def test_speech_command_invalid_args() -> None:
 
     # Mock the service registry in context
     config_manager = AsyncMock()
-    config_manager.get_config = AsyncMock(
-        return_value={"config_modules": {"speechmatics": {"overrides": {"allow_all_users": True}}}}
-    )
+    config_manager.get_typed_config = AsyncMock(return_value=SpeechmaticsConfig(allow_all_users=True))
 
     mock_service_registry = MagicMock()
     mock_service_registry.get_service.return_value = config_manager
@@ -93,9 +89,8 @@ async def test_speech_command_config_update() -> None:
 
     # Mock the service registry in context
     config_manager = AsyncMock()
-    config_manager.get_config = AsyncMock(return_value={"config_modules": {}})
-    config_manager.save_config = AsyncMock()
-    config_manager.update_module_setting = AsyncMock()
+    config_manager.get_typed_config = AsyncMock(return_value=SpeechmaticsConfig())
+    config_manager.set_leaf = AsyncMock()
 
     mock_service_registry = MagicMock()
     mock_service_registry.get_service.return_value = config_manager
@@ -103,15 +98,18 @@ async def test_speech_command_config_update() -> None:
 
     with patch("modules.handlers.speech_commands.is_admin", new=AsyncMock(return_value=True)):
         await speech_commands.speech_command(update, context)
+        config_manager.set_leaf.assert_awaited_once()
         update.message.reply_text.assert_awaited_with("Speech recognition disabled.")
 
 
 @pytest.mark.asyncio
 async def test_get_speech_config() -> None:
+    expected = SpeechmaticsConfig(enabled=True, allow_all_users=True)
     config_manager = AsyncMock()
-    config_manager.get_config = AsyncMock(return_value={"config_modules": {"speechmatics": {"foo": "bar"}}})
-    result = await speech_commands.get_speech_config("1", "group", config_manager)
-    assert result == {"foo": "bar"}
+    config_manager.get_typed_config = AsyncMock(return_value=expected)
+    result = await speech_commands.get_speech_config("1", config_manager)
+    assert result == expected
+    config_manager.get_typed_config.assert_awaited_once_with("1", SpeechmaticsConfig)
 
 
 @pytest.mark.asyncio

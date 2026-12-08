@@ -14,6 +14,7 @@ from telegram.constants import ChatAction
 from telegram.ext import ContextTypes
 
 # Service registry will be accessed through context
+from config_v2.schema import ChatBehaviorConfig
 from modules import privacy
 from modules.chat_action import chat_action as _chat_action
 from modules.const import Stickers
@@ -105,18 +106,16 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         },
     )
 
-    # Check for user restrictions
-    ban_words, ban_symbols = [], []
+    # Check for user restrictions (single cached typed config lookup per message)
+    chat_behavior: ChatBehaviorConfig | None = None
+    ban_words: list[str] = []
+    ban_symbols: list[str] = []
     if service_registry and update.effective_chat:
         try:
             config_manager = service_registry.get_service("config_manager")
-            chat_cfg = await config_manager.get_config(
-                chat_id=str(update.effective_chat.id),
-                chat_type=update.effective_chat.type,
-            )
-            cb_overrides = chat_cfg.get("config_modules", {}).get("chat_behavior", {}).get("overrides", {})
-            ban_words = cb_overrides.get("ban_words", [])
-            ban_symbols = cb_overrides.get("ban_symbols", [])
+            chat_behavior = await config_manager.get_typed_config(str(update.effective_chat.id), ChatBehaviorConfig)
+            ban_words = chat_behavior.ban_words
+            ban_symbols = chat_behavior.ban_symbols
         except Exception as cfg_err:
             error_logger.warning(f"Failed to load chat behavior config: {cfg_err}", exc_info=True)
     if should_restrict_user(message_text, ban_words=ban_words, ban_symbols=ban_symbols):
@@ -172,7 +171,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     # --- RANDOM GPT RESPONSE LOGIC ---
     # Only in group chats, not private
     if update.effective_chat and update.effective_chat.type in {"group", "supergroup"}:
-        await handle_random_gpt_response(update, context, message_text, cleaned_text)
+        await handle_random_gpt_response(update, context, message_text, cleaned_text, chat_behavior=chat_behavior)
 
     # Handle modified links if any were found
     if modified_links:
@@ -212,6 +211,7 @@ async def handle_random_gpt_response(
     context: ContextTypes.DEFAULT_TYPE,
     message_text: str,
     cleaned_text: str,
+    chat_behavior: ChatBehaviorConfig | None = None,
 ) -> None:
     """Handle random GPT responses in group chats."""
     # Block random GPT response if message contains any link
@@ -221,7 +221,6 @@ async def handle_random_gpt_response(
     if not update.effective_chat:
         return
     chat_id = str(update.effective_chat.id)
-    chat_type = update.effective_chat.type
 
     # Get service registry from bot application
     service_registry = None
@@ -236,25 +235,24 @@ async def handle_random_gpt_response(
         return
 
     try:
-        config_manager = service_registry.get_service("config_manager")
         message_counter = service_registry.get_service("message_counter")
+        if chat_behavior is None:
+            config_manager = service_registry.get_service("config_manager")
+            chat_behavior = await config_manager.get_typed_config(chat_id, ChatBehaviorConfig)
     except ValueError as e:
         logger.warning(f"Service not available: {e}")
         return
 
-    config = await config_manager.get_config(chat_id=chat_id, chat_type=chat_type, module_name="chat_behavior")
-
     # Check if chat_behavior module is enabled
-    module_enabled = config.get("enabled", False)
-    overrides = config.get("overrides", {})
-    random_settings = overrides.get("random_response_settings", {})
-    random_enabled = random_settings.get("enabled", False)
+    module_enabled = chat_behavior.enabled
+    random_settings = chat_behavior.random_response_settings
+    random_enabled = random_settings.enabled
 
     # Both module and random settings must be enabled
     if module_enabled and random_enabled:
-        min_words = random_settings.get("min_words", 5)
-        message_threshold = random_settings.get("message_threshold", 50)
-        probability = random_settings.get("probability", 0.02)
+        min_words = random_settings.min_words
+        message_threshold = random_settings.message_threshold
+        probability = random_settings.probability
 
         # Only consider messages with enough words
         if len(message_text.split()) >= min_words:

@@ -11,13 +11,13 @@ import os
 import signal
 from typing import Any
 
-from config_v2.compat import get_shared_config_manager
-from config_v2.manager import ConfigManager as ConfigManagerV2
+from config_v2.manager import ConfigManager
 from modules.bot_application import BotApplication
 from modules.callback_handler_service import CallbackHandlerService
 from modules.command_processor import CommandProcessor
 from modules.database import Database
 from modules.geomagnetic import GeomagneticCommandHandler
+from modules.gpt import close_gpt_client
 from modules.handler_registry import HandlerRegistry
 from modules.http_client import close_http_client
 from modules.logger import shutdown_logging
@@ -48,10 +48,9 @@ class ApplicationBootstrapper:
         try:
             registry = ServiceRegistry()
 
-            # Initialize SQLite-backed config system and register compatibility wrapper
-            await ConfigManagerV2.create()
-            compat_manager = get_shared_config_manager()
-            registry.register_instance("config_manager", compat_manager)
+            # Initialize SQLite-backed typed config manager directly
+            cfg_manager = await ConfigManager.create()
+            registry.register_instance("config_manager", cfg_manager)
 
             # Core services
             registry.register_singleton("database", Database)
@@ -64,7 +63,7 @@ class ApplicationBootstrapper:
             command_processor = CommandProcessor()
             registry.register_instance("command_processor", command_processor)
 
-            speech_service = SpeechRecognitionService(config_manager=compat_manager)
+            speech_service = SpeechRecognitionService(config_manager=cfg_manager)
             registry.register_instance("speech_recognition_service", speech_service)
 
             callback_service = CallbackHandlerService(
@@ -206,6 +205,12 @@ class ApplicationBootstrapper:
                             await asyncio.wait_for(config_manager.close(), timeout=3.0)
                     except Exception as e:
                         logger.error(f"Error closing config manager: {e}")
+
+            # Close GPT HTTP/2 client cleanly
+            try:
+                await asyncio.wait_for(close_gpt_client(), timeout=5.0)
+            except Exception as e:
+                logger.error(f"Error closing GPT client: {e}")
 
             # Close shared HTTP/2 connection pool cleanly
             try:

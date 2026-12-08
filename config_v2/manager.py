@@ -20,8 +20,9 @@ from __future__ import annotations
 import json
 import logging
 from collections import OrderedDict
+from copy import deepcopy
 from dataclasses import dataclass
-from typing import Any, TypeVar
+from typing import Any, ClassVar, TypeVar, cast
 
 from pydantic import BaseModel
 
@@ -78,10 +79,15 @@ class ConfigManager:
     """Manages config reads/writes through SQLite."""
 
     _MAX_SEEN_CHATS = 1024
+    _MAX_TYPED_CACHE = 2048
+    _MAX_RAW_CACHE = 2048
+    _defaults_cache: ClassVar[dict[type[BaseModel], dict[str, Any]]] = {}
 
     def __init__(self, db: ConfigDB) -> None:
         self.db = db
         self._seen_chats: OrderedDict[str, tuple[str, str]] = OrderedDict()
+        self._typed_cache: OrderedDict[tuple[str, str], BaseModel] = OrderedDict()
+        self._raw_cache: OrderedDict[tuple[str, str], dict[str, Any]] = OrderedDict()
 
     @classmethod
     async def create(cls, db_path: str | None = None) -> ConfigManager:
@@ -107,7 +113,36 @@ class ConfigManager:
 
     async def close(self) -> None:
         self._seen_chats.clear()
+        self._typed_cache.clear()
+        self._raw_cache.clear()
         await self.db.close()
+
+    def _invalidate_cache(self, chat_id: str | None = None, module: str | None = None) -> None:
+        """Invalidate cached config entries for a chat/module (or globally)."""
+        if chat_id is None or chat_id in ("global", "*"):
+            if module is None:
+                self._typed_cache.clear()
+                self._raw_cache.clear()
+            else:
+                for key in [k for k in self._typed_cache if k[1] == module]:
+                    del self._typed_cache[key]
+                for key in [k for k in self._raw_cache if k[1] == module]:
+                    del self._raw_cache[key]
+            return
+
+        cid_str = str(chat_id)
+        if module is not None:
+            self._typed_cache.pop((cid_str, module), None)
+            self._raw_cache.pop((cid_str, module), None)
+        else:
+            for key in [k for k in self._typed_cache if k[0] == cid_str]:
+                del self._typed_cache[key]
+            for key in [k for k in self._raw_cache if k[0] == cid_str]:
+                del self._raw_cache[key]
+
+    def invalidate_cache(self, chat_id: str | None = None, module: str | None = None) -> None:
+        """Public helper to invalidate cached config entries."""
+        self._invalidate_cache(chat_id, module)
 
     # ------------------------------------------------------------------
     # Typed config access (the main API)
@@ -119,28 +154,54 @@ class ConfigManager:
         2. Global DB values (chat_id='global')
         3. Per-chat DB overrides (if chat_id != 'global')
 
-        Returns a fully populated Pydantic model.
+        Returns a cached, read-only Pydantic model in O(1) RAM on warm hits.
         """
-        # Find which module key maps to this model class
+        chat_key = str(chat_id)
         module_key = self._model_to_key(model_class)
+        cache_key = (chat_key, module_key)
 
-        # Start with Pydantic defaults
-        defaults = model_class().model_dump()
+        cached = self._typed_cache.get(cache_key)
+        if cached is not None:
+            self._typed_cache.move_to_end(cache_key)
+            return cast(T, cached)
+
+        # Cached Pydantic defaults dict (never mutated by _deep_merge)
+        defaults = self._defaults_cache.get(model_class)
+        if defaults is None:
+            defaults = model_class().model_dump()
+            self._defaults_cache[model_class] = defaults
 
         # Layer global values on top
         global_values = await self.db.get_module_config("global", module_key)
         merged = _deep_merge(defaults, global_values)
 
         # Layer per-chat overrides on top (if not requesting global itself)
-        if chat_id != "global":
-            chat_values = await self.db.get_module_config(str(chat_id), module_key)
+        if chat_key != "global":
+            chat_values = await self.db.get_module_config(chat_key, module_key)
             merged = _deep_merge(merged, chat_values)
 
-        return model_class.model_validate(merged)
+        result = model_class.model_validate(merged)
+        self._typed_cache[cache_key] = result
+        self._typed_cache.move_to_end(cache_key)
+        while len(self._typed_cache) > self._MAX_TYPED_CACHE:
+            self._typed_cache.popitem(last=False)
+        return result
 
     async def get_raw_config(self, chat_id: str, module: str) -> dict[str, Any]:
-        """Get raw (unmerged) config values for a module in a chat."""
-        return await self.db.get_module_config(chat_id, module)
+        """Get raw (unmerged) config values for a module in a chat (cached)."""
+        chat_key = str(chat_id)
+        cache_key = (chat_key, module)
+        cached = self._raw_cache.get(cache_key)
+        if cached is not None:
+            self._raw_cache.move_to_end(cache_key)
+            return deepcopy(cached)
+
+        raw = await self.db.get_module_config(chat_key, module)
+        self._raw_cache[cache_key] = deepcopy(raw)
+        self._raw_cache.move_to_end(cache_key)
+        while len(self._raw_cache) > self._MAX_RAW_CACHE:
+            self._raw_cache.popitem(last=False)
+        return raw
 
     async def get_resolved_raw(self, chat_id: str, module: str) -> dict[str, Any]:
         """Get merged config as a dict (global + per-chat)."""
@@ -165,6 +226,7 @@ class ConfigManager:
         chat_id = str(chat_id)
         old = await self.db.get_value(chat_id, module, key)
         await self.db.set_value(chat_id, module, key, value)
+        self._invalidate_cache(chat_id, module)
         if old != value:
             await self._audit(chat_id, module, key, old, value, actor)
 
@@ -179,6 +241,7 @@ class ConfigManager:
         chat_id = str(chat_id)
         old_data = await self.db.get_module_config(chat_id, module)
         await self.db.set_module_config(chat_id, module, data)
+        self._invalidate_cache(chat_id, module)
         for key in old_data.keys() | data.keys():
             old, new = old_data.get(key), data.get(key)
             if old != new:
@@ -195,6 +258,7 @@ class ConfigManager:
         chat_id = str(chat_id)
         old = await self.db.get_value(chat_id, module, key)
         await self.db.delete_value(chat_id, module, key)
+        self._invalidate_cache(chat_id, module)
         if old is not None:
             await self._audit(chat_id, module, key, old, None, actor)
 
@@ -203,6 +267,7 @@ class ConfigManager:
         chat_id = str(chat_id)
         old_data = await self.db.get_module_config(chat_id, module)
         await self.db.delete_module_config(chat_id, module)
+        self._invalidate_cache(chat_id, module)
         for key, old in old_data.items():
             await self._audit(chat_id, module, key, old, None, actor)
 
@@ -210,6 +275,7 @@ class ConfigManager:
         """Delete all overrides for a chat (reverts entirely to global)."""
         chat_id = str(chat_id)
         await self.db.delete_chat_config(chat_id)
+        self._invalidate_cache(chat_id)
         await self._audit(chat_id, "*", "*", None, None, actor)
 
     # ------------------------------------------------------------------
@@ -248,6 +314,7 @@ class ConfigManager:
                 blob = {}
             _set_nested(blob, rest, value)
             await self.db.set_value(chat_id, module, head, blob)
+        self._invalidate_cache(chat_id, module)
         if old != value:
             await self._audit(chat_id, module, path, old, value, actor)
 
@@ -266,6 +333,7 @@ class ConfigManager:
             return
         if not rest:
             await self.db.delete_value(chat_id, module, head)
+            self._invalidate_cache(chat_id, module)
             await self._audit(chat_id, module, path, old, None, actor)
             return
         old_leaf = _pop_nested(old, rest)
@@ -275,6 +343,7 @@ class ConfigManager:
             await self.db.set_value(chat_id, module, head, old)
         else:
             await self.db.delete_value(chat_id, module, head)
+        self._invalidate_cache(chat_id, module)
         await self._audit(chat_id, module, path, old_leaf, None, actor)
 
     async def _audit(
@@ -326,6 +395,8 @@ class ConfigManager:
     async def restore_backup(self, backup_id: int, actor: AuditActor = SYSTEM_ACTOR) -> bool:
         ok = await self.db.restore_backup(backup_id)
         if ok:
+            self._seen_chats.clear()
+            self._invalidate_cache()
             await self._audit("*", "*", "*", None, {"restored_backup": backup_id}, actor)
         return ok
 
@@ -338,6 +409,7 @@ class ConfigManager:
     async def import_chat(self, chat_id: str, data: dict[str, Any], actor: AuditActor = SYSTEM_ACTOR) -> None:
         await self.db.import_chat_json(chat_id, data)
         self._seen_chats.pop(str(chat_id), None)
+        self._invalidate_cache(str(chat_id))
         await self._audit(str(chat_id), "*", "*", None, {"imported": True}, actor)
 
     # ------------------------------------------------------------------
@@ -438,6 +510,7 @@ class ConfigManager:
                 defaults = model_class().model_dump()
                 flat = _flatten_dict(defaults)
                 await self.db.set_module_config("global", module_key, flat)
+                self._invalidate_cache("global", module_key)
                 logger.info("Populated global defaults for module: %s", module_key)
 
 

@@ -6,7 +6,8 @@ from urllib.parse import urlparse
 from telegram import Update
 from telegram.ext import ContextTypes
 
-from config_v2.compat import get_shared_config_manager
+from config_v2.manager import config_manager, get_config
+from config_v2.schema import GPTConfig
 from modules.gpt import GPT_MODEL_TEXT, client
 from modules.link_reader import REDDIT_DOMAIN_PATTERN, fetch_url_text, fetch_x_post_text
 from modules.logger import error_logger
@@ -129,13 +130,17 @@ async def tldr_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 
     # Respect per-chat GPT enable/disable config
     if update.effective_chat:
-        chat_config = await get_shared_config_manager().get_config(
-            str(update.effective_chat.id),
-            update.effective_chat.type,
-            chat_name=update.effective_chat.title,
-        )
-        gpt_module = chat_config.get("config_modules", {}).get("gpt", {})
-        if gpt_module and not gpt_module.get("enabled", True):
+        chat_id = str(update.effective_chat.id)
+        try:
+            await config_manager().ensure_chat(
+                chat_id,
+                update.effective_chat.type,
+                update.effective_chat.title or "",
+            )
+        except AssertionError:
+            pass
+        gpt_cfg = await get_config(chat_id, GPTConfig)
+        if not gpt_cfg.enabled:
             return
 
     # A link given with the command wins over the replied-to message

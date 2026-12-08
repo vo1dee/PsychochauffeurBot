@@ -445,9 +445,9 @@ class TestCallbackHandlerServiceIntegration:
     @pytest.fixture
     def real_speech_service(self):
         """Create real speech recognition service for integration tests."""
-        from config_v2.compat import CompatConfigManager
+        from config_v2.manager import ConfigManager
 
-        config_manager = Mock(spec=CompatConfigManager)
+        config_manager = Mock(spec=ConfigManager)
         return SpeechRecognitionService(config_manager)
 
     @pytest.fixture

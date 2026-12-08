@@ -9,27 +9,20 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from config_v2.schema import ChatBehaviorConfig, RandomResponseSettings
 from modules.gpt import get_context_messages
 
 
 @pytest.fixture
-def mock_config_manager() -> typing.Generator[typing.Any, None, None]:
-    """Mock config manager for testing."""
-    mock_cm = MagicMock()
-    with patch("modules.gpt.get_shared_config_manager", return_value=mock_cm):
-        # Mock the async get_config method
-        mock_cm.get_config = AsyncMock()
-
-        # Mock global config
-        mock_cm.get_config.return_value = {
-            "config_modules": {
-                "chat_behavior": {
-                    "enabled": True,
-                    "overrides": {"random_response_settings": {"enabled": True, "context_messages_count": 5}},
-                }
-            }
-        }
-        yield mock_cm
+def mock_get_config() -> typing.Generator[AsyncMock, None, None]:
+    """Mock typed get_config for testing."""
+    default_cb = ChatBehaviorConfig(
+        enabled=True,
+        random_response_settings=RandomResponseSettings(enabled=True, context_messages_count=5),
+    )
+    mock_fn = AsyncMock(return_value=default_cb)
+    with patch("modules.gpt.get_config", new=mock_fn):
+        yield mock_fn
 
 
 @pytest.fixture
@@ -68,22 +61,16 @@ def mock_chat_history_manager() -> typing.Generator[typing.Any, None, None]:
 
 @pytest.mark.asyncio
 async def test_random_response_context_count(
-    mock_config_manager: typing.Any,
+    mock_get_config: AsyncMock,
     mock_update: typing.Any,
     mock_context: typing.Any,
     mock_chat_history_manager: typing.Any,
 ) -> None:
     """Test that random responses use the correct context messages count."""
-
-    # Mock chat config with custom context_messages_count
-    mock_config_manager.get_config.return_value = {
-        "config_modules": {
-            "chat_behavior": {
-                "enabled": True,
-                "overrides": {"random_response_settings": {"enabled": True, "context_messages_count": 3}},
-            }
-        }
-    }
+    mock_get_config.return_value = ChatBehaviorConfig(
+        enabled=True,
+        random_response_settings=RandomResponseSettings(enabled=True, context_messages_count=3),
+    )
 
     # Get context messages for random response
     messages = await get_context_messages(mock_update, mock_context, "random")
@@ -99,14 +86,12 @@ async def test_random_response_context_count(
 
 @pytest.mark.asyncio
 async def test_command_response_context_count(
-    mock_config_manager: typing.Any,
+    mock_get_config: AsyncMock,
     mock_update: typing.Any,
     mock_context: typing.Any,
     mock_chat_history_manager: typing.Any,
 ) -> None:
     """Commands (/ask) don't use chat history as context, whatever the configured count."""
-
-    mock_config_manager.get_config.return_value = {"config_modules": {"gpt": {"context_messages_count": 2}}}
     mock_update.message.reply_to_message = None
 
     messages = await get_context_messages(mock_update, mock_context, "command")
@@ -116,37 +101,27 @@ async def test_command_response_context_count(
 
 @pytest.mark.asyncio
 async def test_fallback_to_global_config(
-    mock_config_manager: typing.Any,
+    mock_get_config: AsyncMock,
     mock_update: typing.Any,
     mock_context: typing.Any,
     mock_chat_history_manager: typing.Any,
 ) -> None:
     """Test fallback to global config when chat_behavior is disabled."""
+    chat_cfg = ChatBehaviorConfig(
+        enabled=False,
+        random_response_settings=RandomResponseSettings(enabled=True, context_messages_count=1),
+    )
+    global_cfg = ChatBehaviorConfig(
+        enabled=True,
+        random_response_settings=RandomResponseSettings(enabled=True, context_messages_count=5),
+    )
 
-    # Mock chat config with disabled chat_behavior
-    chat_config = {
-        "config_modules": {
-            "chat_behavior": {
-                "enabled": False,
-                "overrides": {"random_response_settings": {"enabled": True, "context_messages_count": 1}},
-            }
-        }
-    }
-    global_config = {
-        "config_modules": {
-            "chat_behavior": {
-                "enabled": True,
-                "overrides": {"random_response_settings": {"enabled": True, "context_messages_count": 5}},
-            }
-        }
-    }
+    def get_config_side_effect(chat_id: Any, model_class: Any) -> Any:
+        if chat_id == "global":
+            return global_cfg
+        return chat_cfg
 
-    def get_config_side_effect(*args: Any, **kwargs: Any) -> dict[str, Any]:
-        if not args and not kwargs:
-            return global_config
-        return chat_config
-
-    mock_config_manager.get_config.side_effect = get_config_side_effect
+    mock_get_config.side_effect = get_config_side_effect
 
     # Get context messages for random response
     messages = await get_context_messages(mock_update, mock_context, "random")

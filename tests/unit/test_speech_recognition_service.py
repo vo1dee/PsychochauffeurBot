@@ -13,7 +13,8 @@ import pytest
 from telegram import Bot, CallbackQuery, Chat, Message, Update, User, VideoNote, Voice
 from telegram.ext import CallbackContext
 
-from config_v2.compat import CompatConfigManager as ConfigManager
+from config_v2.manager import ConfigManager
+from config_v2.schema import SpeechmaticsConfig
 from modules.speech_recognition_service import SpeechRecognitionService
 from modules.speechmatics import (
     SpeechmaticsLanguageNotExpected,
@@ -25,7 +26,7 @@ from modules.speechmatics import (
 def mock_config_manager():
     """Create a mock ConfigManager."""
     config_manager = Mock(spec=ConfigManager)
-    config_manager.get_config = AsyncMock()
+    config_manager.get_typed_config = AsyncMock(return_value=SpeechmaticsConfig())
     return config_manager
 
 
@@ -344,20 +345,18 @@ class TestConfigurationManagement:
     @pytest.mark.asyncio
     async def test_get_speech_config_exists(self, speech_service, mock_config_manager):
         """Test getting existing speech configuration."""
-        mock_config = {"config_modules": {"speechmatics": {"enabled": True, "overrides": {}}}}
-        mock_config_manager.get_config.return_value = mock_config
+        expected = SpeechmaticsConfig(enabled=True)
+        mock_config_manager.get_typed_config.return_value = expected
 
         result = await speech_service.get_speech_config("12345", "group")
 
-        assert result == {"enabled": True, "overrides": {}}
-        mock_config_manager.get_config.assert_called_once_with(
-            chat_id="12345", chat_type="group", module_name="speechmatics"
-        )
+        assert result == expected
+        mock_config_manager.get_typed_config.assert_called_once_with("12345", SpeechmaticsConfig)
 
     @pytest.mark.asyncio
     async def test_get_speech_config_not_exists(self, speech_service, mock_config_manager):
         """Test getting non-existent speech configuration."""
-        mock_config_manager.get_config.return_value = None
+        mock_config_manager.get_typed_config.return_value = None
 
         result = await speech_service.get_speech_config("12345", "group")
 
@@ -366,7 +365,7 @@ class TestConfigurationManagement:
     @pytest.mark.asyncio
     async def test_is_speech_enabled_true(self, speech_service):
         """Test checking if speech is enabled when it is."""
-        speech_service.get_speech_config = AsyncMock(return_value={"enabled": True})
+        speech_service.get_speech_config = AsyncMock(return_value=SpeechmaticsConfig(enabled=True))
 
         result = await speech_service.is_speech_enabled("12345", "group")
 
@@ -375,7 +374,7 @@ class TestConfigurationManagement:
     @pytest.mark.asyncio
     async def test_is_speech_enabled_false(self, speech_service):
         """Test checking if speech is enabled when it's not."""
-        speech_service.get_speech_config = AsyncMock(return_value={"enabled": False})
+        speech_service.get_speech_config = AsyncMock(return_value=SpeechmaticsConfig(enabled=False))
 
         result = await speech_service.is_speech_enabled("12345", "group")
 
@@ -389,6 +388,24 @@ class TestConfigurationManagement:
         result = await speech_service.is_speech_enabled("12345", "group")
 
         assert result is False
+
+    @pytest.mark.asyncio
+    async def test_hash_map_save_and_load_orjson_atomic(self, mock_config_manager, tmp_path):
+        """Test non-blocking orjson atomic save and load round-trip."""
+        cache_path = tmp_path / "hash_map.json"
+        svc1 = SpeechRecognitionService(config_manager=mock_config_manager)
+        svc1._cache_file = cache_path
+        svc1._store_hash_entry("abc123", "file_id_xyz")
+        await svc1._save_hash_map()
+
+        assert cache_path.exists()
+        assert not cache_path.with_suffix(".json.tmp").exists()
+
+        svc2 = SpeechRecognitionService(config_manager=mock_config_manager)
+        svc2._cache_file = cache_path
+        await svc2._load_hash_map()
+
+        assert svc2.file_id_hash_map["abc123"] == "file_id_xyz"
 
 
 class TestCallbackDataValidation:

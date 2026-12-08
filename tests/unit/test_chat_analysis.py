@@ -385,14 +385,14 @@ class TestGetUserChatStats:
             mock_pool = AsyncMock()
             mock_conn = AsyncMock()
 
-            # Mock fetchval calls
-            mock_conn.fetchval.side_effect = [
-                100,  # total_messages
-                25,  # messages_last_week
-                14,  # active_hour
-                datetime(2024, 1, 1, 10, 0, 0, tzinfo=KYIV_TZ),  # first_message
-                datetime(2024, 1, 31, 15, 30, 0, tzinfo=KYIV_TZ),  # last_message
-            ]
+            # Consolidated stats: 1 fetchrow + 1 fetch (commands) + 1 fetchval (active_hour)
+            mock_conn.fetchrow.return_value = {
+                "total_messages": 100,
+                "messages_last_week": 25,
+                "first_message": datetime(2024, 1, 1, 10, 0, 0, tzinfo=KYIV_TZ),
+                "last_message": datetime(2024, 1, 31, 15, 30, 0, tzinfo=KYIV_TZ),
+            }
+            mock_conn.fetchval.return_value = 14
 
             # Mock fetch call for command_stats
             mock_conn.fetch.return_value = [
@@ -425,14 +425,14 @@ class TestGetUserChatStats:
             mock_pool = AsyncMock()
             mock_conn = AsyncMock()
 
-            # Mock fetchval calls returning None/0
-            mock_conn.fetchval.side_effect = [
-                0,  # total_messages
-                0,  # messages_last_week
-                None,  # active_hour
-                None,  # first_message
-                None,  # last_message
-            ]
+            # Consolidated stats returning zero/None
+            mock_conn.fetchrow.return_value = {
+                "total_messages": 0,
+                "messages_last_week": 0,
+                "first_message": None,
+                "last_message": None,
+            }
+            mock_conn.fetchval.return_value = None
 
             # Mock fetch call for command_stats
             mock_conn.fetch.return_value = []
@@ -467,20 +467,20 @@ class TestGetUserChatStatsWithFallback:
             mock_pool = AsyncMock()
             mock_conn = AsyncMock()
 
-            # Mock fetch for user_ids
+            # Mock fetch for user_ids and command_stats
             mock_conn.fetch.side_effect = [
                 [{"user_id": 67890}, {"user_id": 67891}],  # user_ids for username
                 [{"base_command": "/start", "count": 5}],  # command_stats
             ]
 
-            # Mock fetchval calls
-            mock_conn.fetchval.side_effect = [
-                150,  # total_messages
-                30,  # messages_last_week
-                16,  # active_hour
-                datetime(2024, 1, 1, 10, 0, 0, tzinfo=KYIV_TZ),  # first_message
-                datetime(2024, 1, 31, 15, 30, 0, tzinfo=KYIV_TZ),  # last_message
-            ]
+            # Consolidated stats: 1 fetchrow + 1 fetchval (active_hour)
+            mock_conn.fetchrow.return_value = {
+                "total_messages": 150,
+                "messages_last_week": 30,
+                "first_message": datetime(2024, 1, 1, 10, 0, 0, tzinfo=KYIV_TZ),
+                "last_message": datetime(2024, 1, 31, 15, 30, 0, tzinfo=KYIV_TZ),
+            }
+            mock_conn.fetchval.return_value = 16
 
             # Create proper async context manager
             async_context_mock = create_async_context_manager_mock(mock_conn)
@@ -514,14 +514,14 @@ class TestGetUserChatStatsWithFallback:
                 [],  # command_stats
             ]
 
-            # Mock fetchval calls
-            mock_conn.fetchval.side_effect = [
-                50,  # total_messages
-                10,  # messages_last_week
-                12,  # active_hour
-                datetime(2024, 1, 15, 10, 0, 0, tzinfo=KYIV_TZ),  # first_message
-                datetime(2024, 1, 30, 15, 30, 0, tzinfo=KYIV_TZ),  # last_message
-            ]
+            # Consolidated stats: 1 fetchrow + 1 fetchval (active_hour)
+            mock_conn.fetchrow.return_value = {
+                "total_messages": 50,
+                "messages_last_week": 10,
+                "first_message": datetime(2024, 1, 15, 10, 0, 0, tzinfo=KYIV_TZ),
+                "last_message": datetime(2024, 1, 30, 15, 30, 0, tzinfo=KYIV_TZ),
+            }
+            mock_conn.fetchval.return_value = 12
 
             # Create proper async context manager
             async_context_mock = create_async_context_manager_mock(mock_conn)

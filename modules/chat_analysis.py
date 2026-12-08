@@ -294,25 +294,29 @@ async def get_messages_for_chat_single_date(chat_id: int, target_date: date | st
 RECAP_DAY_START_HOUR = 2
 
 
-async def get_messages_for_recap(
-    chat_id: int, target_date: date
+async def get_messages_for_recap_range(
+    chat_id: int, start_date: date, end_date: date
 ) -> list[tuple[datetime, int, str | None, str | None, str]]:
     """
-    Fetch human, non-command messages from chat_id for a Kyiv-local recap day,
-    for building a daily recap. A recap day runs from RECAP_DAY_START_HOUR on
-    target_date to RECAP_DAY_START_HOUR on the following date.
+    Fetch human, non-command messages from chat_id across Kyiv-local recap days
+    from start_date through end_date (inclusive) in a single SQL query.
+
+    Each recap day runs from RECAP_DAY_START_HOUR on that date to
+    RECAP_DAY_START_HOUR on the following date, so the range covers
+    [start_date @ RECAP_DAY_START_HOUR, end_date + 1 day @ RECAP_DAY_START_HOUR).
 
     Args:
         chat_id: The chat ID to fetch messages from
-        target_date: The Kyiv-local date the recap day starts on
+        start_date: First Kyiv-local recap date (inclusive)
+        end_date: Last Kyiv-local recap date (inclusive)
 
     Returns:
         List of tuples containing (local timestamp, message_id, username,
         first_name, text), oldest first. Bot messages, commands and GPT replies are excluded.
     """
     day_start = time(hour=RECAP_DAY_START_HOUR)
-    local_start = datetime.combine(target_date, day_start, tzinfo=KYIV_TZ)
-    local_end = datetime.combine(target_date + timedelta(days=1), day_start, tzinfo=KYIV_TZ)
+    local_start = datetime.combine(start_date, day_start, tzinfo=KYIV_TZ)
+    local_end = datetime.combine(end_date + timedelta(days=1), day_start, tzinfo=KYIV_TZ)
 
     start_naive = local_start.astimezone(UTC).replace(tzinfo=None)
     end_naive = local_end.astimezone(UTC).replace(tzinfo=None)
@@ -361,6 +365,82 @@ async def get_messages_for_recap(
         return result
 
 
+async def get_messages_for_recap(
+    chat_id: int, target_date: date
+) -> list[tuple[datetime, int, str | None, str | None, str]]:
+    """
+    Fetch human, non-command messages from chat_id for a Kyiv-local recap day,
+    for building a daily recap. A recap day runs from RECAP_DAY_START_HOUR on
+    target_date to RECAP_DAY_START_HOUR on the following date.
+
+    Args:
+        chat_id: The chat ID to fetch messages from
+        target_date: The Kyiv-local date the recap day starts on
+
+    Returns:
+        List of tuples containing (local timestamp, message_id, username,
+        first_name, text), oldest first. Bot messages, commands and GPT replies are excluded.
+    """
+    return await get_messages_for_recap_range(chat_id, target_date, target_date)
+
+
+async def _fetch_user_stats(conn: Any, chat_id: int, user_ids: list[int]) -> dict[str, Any]:
+    """Fetch aggregated message statistics for one or more user_ids in a chat (3 SQL queries)."""
+    week_ago = datetime.now(KYIV_TZ) - timedelta(days=7)
+
+    # 1. Consolidated totals + last-7-days count + first/last timestamps in a single scan
+    summary = await conn.fetchrow(
+        """
+        SELECT
+            COUNT(*) AS total_messages,
+            COUNT(*) FILTER (WHERE timestamp >= $3) AS messages_last_week,
+            MIN(timestamp) AS first_message,
+            MAX(timestamp) AS last_message
+        FROM messages
+        WHERE chat_id = $1 AND user_id = ANY($2::bigint[])
+    """,
+        chat_id,
+        user_ids,
+        week_ago,
+    )
+
+    # 2. Command usage
+    command_stats = await conn.fetch(
+        """
+        SELECT split_part(command_name, '@', 1) AS base_command, COUNT(*) as count
+        FROM messages
+        WHERE chat_id = $1 AND user_id = ANY($2::bigint[]) AND is_command = true
+        GROUP BY base_command
+        ORDER BY count DESC
+    """,
+        chat_id,
+        user_ids,
+    )
+
+    # 3. Most active hour
+    active_hour = await conn.fetchval(
+        """
+        SELECT EXTRACT(HOUR FROM timestamp) as hour, COUNT(*) as count
+        FROM messages
+        WHERE chat_id = $1 AND user_id = ANY($2::bigint[])
+        GROUP BY hour
+        ORDER BY count DESC
+        LIMIT 1
+    """,
+        chat_id,
+        user_ids,
+    )
+
+    return {
+        "total_messages": summary["total_messages"] if summary else 0,
+        "messages_last_week": summary["messages_last_week"] if summary else 0,
+        "command_stats": [(row["base_command"], row["count"]) for row in command_stats],
+        "most_active_hour": int(active_hour) if active_hour is not None else None,
+        "first_message": summary["first_message"] if summary else None,
+        "last_message": summary["last_message"] if summary else None,
+    }
+
+
 async def get_user_chat_stats(chat_id: int, user_id: int) -> dict[str, Any]:
     """
     Get message statistics for a specific user in a chat.
@@ -374,90 +454,7 @@ async def get_user_chat_stats(chat_id: int, user_id: int) -> dict[str, Any]:
     """
     pool = await Database.get_pool()
     async with pool.acquire() as conn:
-        # Get total messages
-        total_messages = await conn.fetchval(
-            """
-            SELECT COUNT(*)
-            FROM messages
-            WHERE chat_id = $1 AND user_id = $2
-        """,
-            chat_id,
-            user_id,
-        )
-
-        # Get messages in last 7 days
-        week_ago = datetime.now(KYIV_TZ) - timedelta(days=7)
-        messages_last_week = await conn.fetchval(
-            """
-            SELECT COUNT(*)
-            FROM messages
-            WHERE chat_id = $1 AND user_id = $2 AND timestamp >= $3
-        """,
-            chat_id,
-            user_id,
-            week_ago,
-        )
-
-        # Get command usage
-        command_stats = await conn.fetch(
-            """
-            SELECT split_part(command_name, '@', 1) AS base_command, COUNT(*) as count
-            FROM messages
-            WHERE chat_id = $1 AND user_id = $2 AND is_command = true
-            GROUP BY base_command
-            ORDER BY count DESC
-        """,
-            chat_id,
-            user_id,
-        )
-
-        # Get most active hour
-        active_hour = await conn.fetchval(
-            """
-            SELECT EXTRACT(HOUR FROM timestamp) as hour, COUNT(*) as count
-            FROM messages
-            WHERE chat_id = $1 AND user_id = $2
-            GROUP BY hour
-            ORDER BY count DESC
-            LIMIT 1
-        """,
-            chat_id,
-            user_id,
-        )
-
-        # Get first and last message timestamps
-        first_message = await conn.fetchval(
-            """
-            SELECT timestamp
-            FROM messages
-            WHERE chat_id = $1 AND user_id = $2
-            ORDER BY timestamp ASC
-            LIMIT 1
-        """,
-            chat_id,
-            user_id,
-        )
-
-        last_message = await conn.fetchval(
-            """
-            SELECT timestamp
-            FROM messages
-            WHERE chat_id = $1 AND user_id = $2
-            ORDER BY timestamp DESC
-            LIMIT 1
-        """,
-            chat_id,
-            user_id,
-        )
-
-        return {
-            "total_messages": total_messages,
-            "messages_last_week": messages_last_week,
-            "command_stats": [(row["base_command"], row["count"]) for row in command_stats],
-            "most_active_hour": int(active_hour) if active_hour is not None else None,
-            "first_message": first_message,
-            "last_message": last_message,
-        }
+        return await _fetch_user_stats(conn, chat_id, [user_id])
 
 
 async def get_user_chat_stats_with_fallback(chat_id: int, user_id: int, username: str) -> dict[str, Any]:
@@ -481,84 +478,9 @@ async def get_user_chat_stats_with_fallback(chat_id: int, user_id: int, username
 
         general_logger.info(f"get_user_chat_stats_with_fallback: user_ids={user_ids}")
 
-        # Aggregate stats for all user_ids
-        total_messages = await conn.fetchval(
-            """
-            SELECT COUNT(*) FROM messages WHERE chat_id = $1 AND user_id = ANY($2::bigint[])
-        """,
-            chat_id,
-            user_ids,
-        )
-
-        general_logger.info(f"get_user_chat_stats_with_fallback: total_messages={total_messages}")
-
-        week_ago = datetime.now(KYIV_TZ) - timedelta(days=7)
-        messages_last_week = await conn.fetchval(
-            """
-            SELECT COUNT(*) FROM messages WHERE chat_id = $1 AND user_id = ANY($2::bigint[]) AND timestamp >= $3
-        """,
-            chat_id,
-            user_ids,
-            week_ago,
-        )
-
-        command_stats = await conn.fetch(
-            """
-            SELECT split_part(command_name, '@', 1) AS base_command, COUNT(*) as count
-            FROM messages
-            WHERE chat_id = $1 AND user_id = ANY($2::bigint[]) AND is_command = true
-            GROUP BY base_command
-            ORDER BY count DESC
-        """,
-            chat_id,
-            user_ids,
-        )
-
-        active_hour = await conn.fetchval(
-            """
-            SELECT EXTRACT(HOUR FROM timestamp) as hour, COUNT(*) as count
-            FROM messages
-            WHERE chat_id = $1 AND user_id = ANY($2::bigint[])
-            GROUP BY hour
-            ORDER BY count DESC
-            LIMIT 1
-        """,
-            chat_id,
-            user_ids,
-        )
-
-        first_message = await conn.fetchval(
-            """
-            SELECT timestamp
-            FROM messages
-            WHERE chat_id = $1 AND user_id = ANY($2::bigint[])
-            ORDER BY timestamp ASC
-            LIMIT 1
-        """,
-            chat_id,
-            user_ids,
-        )
-
-        last_message = await conn.fetchval(
-            """
-            SELECT timestamp
-            FROM messages
-            WHERE chat_id = $1 AND user_id = ANY($2::bigint[])
-            ORDER BY timestamp DESC
-            LIMIT 1
-        """,
-            chat_id,
-            user_ids,
-        )
-
-        return {
-            "total_messages": total_messages,
-            "messages_last_week": messages_last_week,
-            "command_stats": [(row["base_command"], row["count"]) for row in command_stats],
-            "most_active_hour": int(active_hour) if active_hour is not None else None,
-            "first_message": first_message,
-            "last_message": last_message,
-        }
+        stats = await _fetch_user_stats(conn, chat_id, user_ids)
+        general_logger.info(f"get_user_chat_stats_with_fallback: total_messages={stats['total_messages']}")
+        return stats
 
 
 async def get_last_message_for_user_in_chat(

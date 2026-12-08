@@ -168,6 +168,7 @@ async def test_recap_now_generates_and_sends() -> None:
     ):
         await recap_commands.recap_command(update, context)
 
+    assert mock_generate.await_args is not None
     assert mock_generate.await_args.args[0] == -100123
     assert mock_generate.await_args.kwargs.get("min_messages") == 1
     status_message.delete.assert_awaited_once()
@@ -188,6 +189,7 @@ async def test_recap_now_accepts_day_count() -> None:
     ):
         await recap_commands.recap_command(update, context)
 
+    assert mock_generate.await_args is not None
     assert mock_generate.await_args.kwargs.get("days") == 2
 
 
@@ -219,6 +221,7 @@ async def test_recap_now_generation_failure() -> None:
     ):
         await recap_commands.recap_command(update, context)
 
+    assert status_message.edit_text.await_args is not None
     assert "Не вдалося" in status_message.edit_text.await_args.args[0]
     mock_send.assert_not_called()
 

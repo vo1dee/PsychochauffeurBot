@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from config_v2.schema import ChatBehaviorConfig, GPTConfig
 from modules.gpt import get_context_messages
 from modules.message_processor import needs_gpt_response
 from modules.utils import ChatHistoryManager
@@ -43,11 +44,17 @@ def make_context():
 @pytest.fixture
 def history():
     manager = ChatHistoryManager()
-    config_manager = MagicMock()
-    config_manager.get_config = AsyncMock(return_value={"config_modules": {"gpt": {"context_messages_count": 2}}})
+
+    async def fake_get_config(chat_id, model_class):
+        if model_class is GPTConfig:
+            return GPTConfig()
+        if model_class is ChatBehaviorConfig:
+            return ChatBehaviorConfig()
+        return model_class()
+
     with (
         patch("modules.utils.chat_history_manager", manager),
-        patch("modules.gpt.get_shared_config_manager", return_value=config_manager),
+        patch("modules.gpt.get_config", new=AsyncMock(side_effect=fake_get_config)),
     ):
         yield manager
 

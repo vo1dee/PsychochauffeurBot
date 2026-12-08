@@ -7,18 +7,20 @@ bounded file_id hash persistence, and Speechmatics transcription.
 
 import asyncio
 import hashlib
-import json
 import logging
+import os
 import time
 from collections import OrderedDict
 from pathlib import Path
 from typing import Any
 
 import aiofiles
+import orjson
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import CallbackContext
 
-from config_v2.compat import CompatConfigManager as ConfigManager
+from config_v2.manager import ConfigManager
+from config_v2.schema import SpeechmaticsConfig
 from modules.keyboards import get_language_keyboard
 from modules.logger import error_logger, general_logger
 from modules.service_registry import ServiceInterface
@@ -218,35 +220,16 @@ class SpeechRecognitionService(ServiceInterface):
             general_logger.debug(f"Error during manual language selection: {e}")
             await query.edit_message_text(f"❌ Speech recognition failed: {e}", reply_markup=None)
 
-    async def get_speech_config(self, chat_id: str, chat_type: str) -> dict[str, Any] | None:
-        """Get speech configuration for a chat."""
-        config = await self.config_manager.get_config(
-            chat_id=chat_id,
-            chat_type=chat_type,
-            module_name="speechmatics",
-        )
-        if not config:
-            return None
-        if isinstance(config, dict) and "config_modules" in config:
-            speechmatics_config = config.get("config_modules", {}).get("speechmatics")
-            return speechmatics_config if isinstance(speechmatics_config, dict) else None
-        return config
+    async def get_speech_config(self, chat_id: str, chat_type: str = "") -> SpeechmaticsConfig | None:
+        """Get typed speech configuration for a chat."""
+        return await self.config_manager.get_typed_config(chat_id, SpeechmaticsConfig)
 
-    async def is_speech_enabled(self, chat_id: str, chat_type: str) -> bool:
+    async def is_speech_enabled(self, chat_id: str, chat_type: str = "") -> bool:
         """Check if speech recognition is enabled for a chat."""
         speech_config = await self.get_speech_config(chat_id, chat_type)
         if not speech_config:
             return False
-
-        overrides = speech_config.get("overrides", {})
-        if isinstance(overrides, dict):
-            nested_overrides = overrides.get("overrides", {})
-            if isinstance(nested_overrides, dict) and "enabled" in nested_overrides:
-                return bool(nested_overrides["enabled"])
-            if "enabled" in overrides:
-                return bool(overrides["enabled"])
-
-        return bool(speech_config.get("enabled", False))
+        return bool(speech_config.enabled)
 
     def validate_callback_data(self, callback_data: str) -> tuple[bool, str | None]:
         """Validate speech recognition callback data."""
@@ -308,12 +291,17 @@ class SpeechRecognitionService(ServiceInterface):
             self._hash_map_timestamps.pop(oldest_key, None)
 
     async def _load_hash_map(self) -> None:
-        """Load persisted file_id_hash_map from disk."""
-        if not self._cache_file.exists():
-            return
+        """Load persisted file_id_hash_map from disk without blocking the event loop."""
         try:
-            async with aiofiles.open(self._cache_file) as f:
-                data = json.loads(await f.read())
+            async with aiofiles.open(self._cache_file, "rb") as f:
+                data = orjson.loads(await f.read())
+        except FileNotFoundError:
+            return
+        except Exception as e:
+            self.logger.warning(f"Failed to load file_id_hash_map from disk: {e}")
+            return
+
+        try:
             now = time.time()
             loaded = 0
             for file_hash, entry in data.items():
@@ -331,9 +319,9 @@ class SpeechRecognitionService(ServiceInterface):
             self.logger.warning(f"Failed to load file_id_hash_map from disk: {e}")
 
     async def _save_hash_map(self) -> None:
-        """Persist file_id_hash_map to disk."""
+        """Persist file_id_hash_map to disk atomically without blocking the event loop."""
         try:
-            self._cache_file.parent.mkdir(parents=True, exist_ok=True)
+            await asyncio.to_thread(self._cache_file.parent.mkdir, parents=True, exist_ok=True)
             now = time.time()
             self._prune_hash_map(now)
             data = {
@@ -343,8 +331,11 @@ class SpeechRecognitionService(ServiceInterface):
                 }
                 for file_hash, file_id in self.file_id_hash_map.items()
             }
-            async with aiofiles.open(self._cache_file, "w") as f:
-                await f.write(json.dumps(data))
+            payload = orjson.dumps(data)
+            tmp_file = self._cache_file.with_suffix(f"{self._cache_file.suffix}.tmp")
+            async with aiofiles.open(tmp_file, "wb") as f:
+                await f.write(payload)
+            await asyncio.to_thread(os.replace, tmp_file, self._cache_file)
             self.logger.info(f"Persisted {len(data)} file_id_hash_map entries to disk")
         except Exception as e:
             self.logger.warning(f"Failed to persist file_id_hash_map: {e}")

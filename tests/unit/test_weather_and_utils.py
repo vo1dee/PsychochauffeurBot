@@ -14,6 +14,7 @@ from telegram.ext import CallbackContext
 # Add the project root to the Python path so we can import modules
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..")))
 
+from config_v2.schema import WeatherConfig
 from modules.file_manager import ensure_csv_headers, save_user_location
 from modules.utils import (
     country_code_to_emoji,
@@ -45,11 +46,10 @@ def _real_weather(city: str = "Kyiv") -> WeatherData:
 
 @pytest.fixture(autouse=True)
 def empty_weather_config():
-    """No chat config store in tests: weather helpers fall back to the constants in modules.const."""
-    manager = MagicMock()
-    manager.get_config = AsyncMock(return_value={})
-    with patch("modules.weather.get_shared_config_manager", return_value=manager):
-        yield manager
+    """No chat config store in tests: weather helpers fall back to default WeatherConfig."""
+    mock_get_cfg = AsyncMock(return_value=WeatherConfig())
+    with patch("modules.weather.get_config", new=mock_get_cfg):
+        yield mock_get_cfg
 
 
 class TestBot(unittest.IsolatedAsyncioTestCase):
@@ -226,7 +226,6 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
         # Create WeatherCommandHandler instance with mocked weather_api
         weather_cmd = WeatherCommandHandler()
         weather_cmd.weather_api.fetch_weather = AsyncMock(return_value=_real_weather("Kyiv"))  # type: ignore
-        weather_cmd.config_manager = MagicMock(get_config=AsyncMock(return_value={}))
 
         sent_message = MagicMock(chat_id=456, message_id=789)
         update.message.reply_text = AsyncMock(return_value=sent_message)
@@ -259,7 +258,6 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
         # Create WeatherCommandHandler instance with mocked weather_api
         weather_cmd = WeatherCommandHandler()
         weather_cmd.weather_api.fetch_weather = AsyncMock(return_value=_real_weather("Odesa"))  # type: ignore
-        weather_cmd.config_manager = MagicMock(get_config=AsyncMock(return_value={}))
 
         sent_message = MagicMock(chat_id=456, message_id=789)
         update.message.reply_text = AsyncMock(return_value=sent_message)

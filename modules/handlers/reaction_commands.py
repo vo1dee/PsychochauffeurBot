@@ -18,7 +18,6 @@ async def reaction_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     if not update.effective_chat:
         return
     chat_id = str(update.effective_chat.id)
-    chat_type = update.effective_chat.type
     if not update.effective_user:
         return
 
@@ -54,12 +53,11 @@ async def reaction_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -
 
     from config_v2.manager import telegram_actor
 
-    await config_manager.update_module_setting(
-        module_name="reactions",
-        setting_path="enabled",
-        value=enabled,
-        chat_id=chat_id,
-        chat_type=chat_type,
+    await config_manager.set_leaf(
+        chat_id,
+        "reactions",
+        "enabled",
+        enabled,
         actor=telegram_actor(update.effective_user),
     )
 

@@ -1,7 +1,9 @@
 """Persistent URL to Telegram media file_id cache."""
 
+import asyncio
 import logging
 import os
+from collections import OrderedDict
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal, TypedDict
@@ -62,7 +64,9 @@ class VideoCache:
 
     def __init__(self, path: str) -> None:
         self._path = Path(path)
-        self._data: dict[str, VideoCacheEntry] = {}
+        self._data: OrderedDict[str, VideoCacheEntry] = OrderedDict()
+        self._dirty = False
+        self._flush_task: asyncio.Task[None] | None = None
         self._load()
 
     def _load(self) -> None:
@@ -71,25 +75,83 @@ class VideoCache:
         try:
             data = orjson.loads(self._path.read_bytes())
             if isinstance(data, dict):
-                self._data = data
+                ordered = sorted(
+                    data.items(),
+                    key=lambda item: (
+                        item[1].get("stored_at", "")
+                        if isinstance(item[1], dict) and isinstance(item[1].get("stored_at"), str)
+                        else ""
+                    ),
+                )
+                self._data = OrderedDict(ordered)
+                while len(self._data) > _CAP and self._data:
+                    self._data.popitem(last=False)
             else:
-                self._data = {}
+                self._data = OrderedDict()
         except Exception as error:
             logger.warning("VideoCache: load failed (%s), starting empty", error)
-            self._data = {}
+            self._data = OrderedDict()
 
-    def _save(self) -> None:
-        tmp = str(self._path) + ".tmp"
+    def _serialize(self) -> bytes | None:
+        try:
+            return orjson.dumps(self._data, option=orjson.OPT_INDENT_2)
+        except Exception as error:
+            logger.warning("VideoCache: save failed: %s", error)
+            return None
+
+    def _write_bytes_sync(self, payload: bytes) -> None:
+        tmp = f"{self._path}.tmp"
         try:
             with open(tmp, "wb") as file:
-                file.write(orjson.dumps(self._data, option=orjson.OPT_INDENT_2))
+                file.write(payload)
             os.replace(tmp, self._path)
         except Exception as error:
             logger.warning("VideoCache: save failed: %s", error)
 
+    def _save_sync(self) -> None:
+        payload = self._serialize()
+        if payload is not None:
+            self._write_bytes_sync(payload)
+
+    def _schedule_save(self) -> None:
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            self._dirty = False
+            self._save_sync()
+            return
+
+        self._dirty = True
+        if self._flush_task is None or self._flush_task.done() or self._flush_task.get_loop() is not loop:
+            self._flush_task = loop.create_task(self._flush_loop())
+
+    async def _flush_loop(self) -> None:
+        current = asyncio.current_task()
+        try:
+            while self._dirty:
+                self._dirty = False
+                payload = self._serialize()
+                if payload is not None:
+                    await asyncio.to_thread(self._write_bytes_sync, payload)
+        finally:
+            if self._flush_task is current:
+                self._flush_task = None
+
+    async def flush(self) -> None:
+        """Wait for any pending background persistence to finish."""
+        loop = asyncio.get_running_loop()
+        while True:
+            task = self._flush_task
+            if task is not None and not task.done() and task.get_loop() is loop:
+                await task
+            if not self._dirty:
+                break
+            self._schedule_save()
+
     def get(self, url: str) -> VideoCacheEntry | None:
         try:
-            entry = self._data.get(normalize_url(url))
+            key = normalize_url(url)
+            entry = self._data.get(key)
             if not isinstance(entry, dict):
                 return None
             if (
@@ -100,6 +162,7 @@ class VideoCache:
                 or (entry.get("title") is not None and not isinstance(entry["title"], str))
             ):
                 return None
+            self._data.move_to_end(key)
             return entry
         except Exception as error:
             logger.warning("VideoCache: get failed: %s", error)
@@ -109,17 +172,17 @@ class VideoCache:
         if not isinstance(file_id, str) or not file_id or media_kind not in ("video", "photo"):
             return
         try:
-            self._data[normalize_url(url)] = {
+            key = normalize_url(url)
+            self._data[key] = {
                 "file_id": file_id,
                 "title": title,
                 "media_kind": media_kind,
                 "stored_at": datetime.now(UTC).isoformat(),
             }
-            if len(self._data) > _CAP:
-                oldest = sorted(self._data.items(), key=lambda item: item[1].get("stored_at", ""))
-                for old_url, _ in oldest[: len(self._data) - _CAP]:
-                    del self._data[old_url]
-            self._save()
+            self._data.move_to_end(key)
+            while len(self._data) > _CAP and self._data:
+                self._data.popitem(last=False)
+            self._schedule_save()
         except Exception as error:
             logger.warning("VideoCache: set failed: %s", error)
 
@@ -128,6 +191,6 @@ class VideoCache:
             key = normalize_url(url)
             if key in self._data:
                 del self._data[key]
-                self._save()
+                self._schedule_save()
         except Exception as error:
             logger.warning("VideoCache: evict failed: %s", error)

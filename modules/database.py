@@ -319,9 +319,11 @@ CREATE INDEX IF NOT EXISTS idx_messages_is_gpt_reply ON messages(is_gpt_reply);
 
 -- Text search index for /count command optimization
 CREATE INDEX IF NOT EXISTS idx_messages_text_gin ON messages USING GIN(text gin_trgm_ops);
+DROP INDEX IF EXISTS idx_messages_text_search;
 
--- Composite indexes for chat timeline and text queries
+-- Composite indexes for chat timeline, per-user stats, and text queries
 CREATE INDEX IF NOT EXISTS idx_messages_chat_ts ON messages(chat_id, timestamp DESC);
+CREATE INDEX IF NOT EXISTS idx_messages_chat_user_ts ON messages(chat_id, user_id, timestamp DESC);
 CREATE INDEX IF NOT EXISTS idx_messages_chat_text ON messages(chat_id) WHERE text IS NOT NULL;
 
 -- Bot events tracking (url_modification, video_download)
@@ -358,6 +360,7 @@ class DatabaseConnectionManager:
             "health_check_failures": 0,
         }
         self._last_health_check: datetime | None = None
+        self._last_health_check_mono: float | None = None
         self._health_check_result: bool = False
 
     async def get_pool(self) -> asyncpg.Pool:
@@ -431,12 +434,12 @@ class DatabaseConnectionManager:
         connection_acquired = False
 
         try:
-            pool = await self.get_pool_with_retry()
+            pool = await self.get_pool()
 
             async with pool.acquire() as conn:
                 connection_acquired = True
                 self._connection_stats["active_connections"] += 1
-                logger.debug(f"Database connection acquired (active: {self._connection_stats['active_connections']})")
+                logger.debug("Database connection acquired (active: %d)", self._connection_stats["active_connections"])
                 yield conn
 
         except asyncpg.PostgresError as e:
@@ -457,11 +460,11 @@ class DatabaseConnectionManager:
         finally:
             if connection_acquired:
                 self._connection_stats["active_connections"] -= 1
-                logger.debug(f"Database connection released (active: {self._connection_stats['active_connections']})")
+                logger.debug("Database connection released (active: %d)", self._connection_stats["active_connections"])
 
             duration = time.monotonic() - start_time
             if duration > 1.0:
-                logger.warning(f"Slow database connection: {duration:.3f}s")
+                logger.warning("Slow database connection: %.3fs", duration)
 
     def get_stats(self) -> dict[str, Any]:
         """Get connection statistics."""
@@ -483,6 +486,7 @@ class DatabaseConnectionManager:
                 await conn.fetchval("SELECT 1")
                 self._health_check_result = True
                 self._last_health_check = datetime.now(UTC)
+                self._last_health_check_mono = time.monotonic()
                 self._connection_stats["health_checks"] += 1
                 logger.debug("Database health check passed")
                 return True
@@ -495,7 +499,7 @@ class DatabaseConnectionManager:
     async def health_check(self) -> bool:
         """Check database connectivity with caching."""
         # Return cached result if recent (within 30 seconds)
-        if self._last_health_check and (datetime.now(UTC) - self._last_health_check).total_seconds() < 30:
+        if self._last_health_check_mono is not None and (time.monotonic() - self._last_health_check_mono) < 30.0:
             return self._health_check_result
 
         return await self._perform_health_check()
@@ -576,6 +580,7 @@ class DatabaseConnectionManager:
                 self._pool = None
                 self._health_check_result = False
                 self._last_health_check = None
+                self._last_health_check_mono = None
 
 
 class Database:
@@ -632,7 +637,6 @@ class Database:
 
         # Check cache first
         cached_chat = manager._cache_manager.get(cache_key)
-        d1_client = await get_d1_api_client()
         # Unchanged chats were already written to Postgres (and mirrored to D1) within
         # the cache TTL; re-upserting on every message wasted D1 row reads/writes.
         if cached_chat and cached_chat.get("title") == chat.title:
@@ -659,6 +663,7 @@ class Database:
             )  # Cache for 1 hour
 
             manager._connection_stats["queries_executed"] += 1
+        d1_client = await get_d1_api_client()
         if d1_client:
             await _mirror_d1("save_chat_info", lambda: d1_client.save_chat(chat.id, chat.type, chat.title))
 
@@ -671,7 +676,6 @@ class Database:
 
         # Check cache first
         cached_user = manager._cache_manager.get(cache_key)
-        d1_client = await get_d1_api_client()
         if (
             cached_user
             and cached_user.get("username") == user.username
@@ -710,6 +714,7 @@ class Database:
             )  # Cache for 1 hour
 
             manager._connection_stats["queries_executed"] += 1
+        d1_client = await get_d1_api_client()
         if d1_client:
             await _mirror_d1(
                 "save_user_info",

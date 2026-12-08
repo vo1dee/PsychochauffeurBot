@@ -10,6 +10,7 @@ import asyncio
 import html
 import os
 import re
+from collections.abc import Sequence
 from datetime import date, datetime, timedelta
 from typing import Any, NamedTuple
 
@@ -18,9 +19,10 @@ from telegram.constants import ParseMode
 from telegram.error import BadRequest
 from telegram.ext import CallbackContext
 
-from config_v2.compat import get_shared_config_manager
+from config_v2.manager import config_manager, get_config
+from config_v2.schema import GPTConfig
 from modules import privacy
-from modules.chat_analysis import get_messages_for_recap
+from modules.chat_analysis import get_messages_for_recap, get_messages_for_recap_range
 from modules.const import KYIV_TZ
 from modules.database import Database
 from modules.gpt import client, get_system_prompt
@@ -109,7 +111,7 @@ def _format_sender(username: str | None, first_name: str | None) -> str:
 
 
 def _build_input_text(
-    rows: list[tuple[datetime, int, str | None, str | None, str]],
+    rows: Sequence[tuple[datetime, int, str | None, str | None, str]],
     time_format: str = "%H:%M",
 ) -> str:
     lines = [
@@ -196,9 +198,11 @@ async def generate_recap(
     Raises RecapError when the recap could not be generated.
     """
     try:
-        rows = []
-        for offset in range(days - 1, -1, -1):
-            rows.extend(await get_messages_for_recap(chat_id, target_date - timedelta(days=offset)))
+        if days <= 1:
+            rows = await get_messages_for_recap(chat_id, target_date)
+        else:
+            start_date = target_date - timedelta(days=days - 1)
+            rows = await get_messages_for_recap_range(chat_id, start_date, target_date)
     except Exception as e:
         error_logger.error(f"Recap: failed to fetch messages for chat {chat_id}: {e}")
         raise RecapError(f"could not fetch messages: {e}") from e
@@ -221,13 +225,14 @@ async def generate_recap(
     chat_type = (chat_info or {}).get("chat_type") or "group"
     chat_title = (chat_info or {}).get("title")
 
+    gpt_cfg: GPTConfig | None = None
     try:
-        chat_config = await get_shared_config_manager().get_config(str(chat_id), chat_type, chat_name=chat_title)
+        await config_manager().ensure_chat(str(chat_id), chat_type, chat_title or "")
+        gpt_cfg = await get_config(str(chat_id), GPTConfig)
     except Exception as e:
         error_logger.error(f"Recap: failed to load config for chat {chat_id}: {e}")
-        chat_config = {}
 
-    system_prompt = await get_system_prompt("recap", chat_config)
+    system_prompt = await get_system_prompt("recap", gpt_cfg)
     if any(row[3] == privacy.ANON_LABEL and not row[2] for row in rows):
         # Some senders use private mode (/private): they come in as ANON_LABEL.
         system_prompt += (

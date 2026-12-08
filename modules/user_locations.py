@@ -9,6 +9,8 @@ read and write it too. When D1 is not configured or fails, the legacy CSV file
 is used instead.
 """
 
+import asyncio
+
 from modules import file_manager, utils
 from modules.d1_api_client import D1ApiError, get_d1_api_client
 from modules.logger import error_logger, general_logger
@@ -43,9 +45,9 @@ async def save_user_location(user_id: int, city: str, chat_id: int | None = None
         except D1ApiError as e:
             error_logger.error(f"Saving location to D1 failed, using CSV fallback: {e}")
 
-    file_manager.save_user_location(user_id, city)
+    await asyncio.to_thread(file_manager.save_user_location, user_id, city)
     if group_id is not None:
-        file_manager.save_user_location(user_id, city, group_id)
+        await asyncio.to_thread(file_manager.save_user_location, user_id, city, group_id)
 
 
 async def get_last_used_city(user_id: int, chat_id: int | None = None) -> str | None:
@@ -59,7 +61,7 @@ async def get_last_used_city(user_id: int, chat_id: int | None = None) -> str | 
         except D1ApiError as e:
             error_logger.error(f"Reading location from D1 failed, using CSV fallback: {e}")
 
-    city = utils.get_last_used_city(user_id, group_id if group_id is not None else chat_id)
+    city = await asyncio.to_thread(utils.get_last_used_city, user_id, group_id if group_id is not None else chat_id)
     if city:
         general_logger.info(f"Using CSV location for user {user_id}")
     return city

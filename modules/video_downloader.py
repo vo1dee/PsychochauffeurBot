@@ -2662,7 +2662,7 @@ class VideoDownloader:
         # Check per-chat disable config
         if self.config_manager and update.effective_chat:
             try:
-                config = await self.config_manager.get_config(module_name="music_auto")
+                config = await self.config_manager.get_raw_config("global", "music_auto")
                 disabled_chats = config.get("disabled_chats", [])
                 if update.effective_chat.id in disabled_chats:
                     return

@@ -10,6 +10,9 @@ from typing import Any
 from telegram import Update
 from telegram.ext import ContextTypes
 
+from config_v2.manager import telegram_actor
+from config_v2.schema import SpeechmaticsConfig
+
 # Service registry will be accessed through context
 
 logger = logging.getLogger(__name__)
@@ -20,7 +23,6 @@ async def speech_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     if not update.effective_chat:
         return
     chat_id = str(update.effective_chat.id)
-    chat_type = update.effective_chat.type
     if not update.effective_user:
         return
     args = context.args if hasattr(context, "args") else []
@@ -42,10 +44,8 @@ async def speech_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     # Get config manager service
     config_manager = service_registry.get_service("config_manager")
 
-    speech_config = await get_speech_config(chat_id, chat_type, config_manager)
-
-    overrides = speech_config.get("overrides", {})
-    allow_all = overrides.get("allow_all_users", False)
+    speech_config = await get_speech_config(chat_id, config_manager)
+    allow_all = speech_config.allow_all_users
 
     if not update.message:
         return
@@ -60,16 +60,11 @@ async def speech_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 
     enabled = args[0] == "on"
 
-    # Update config - use "enabled" not "overrides.enabled" because update_module_setting
-    # already starts inside the overrides object
-    from config_v2.manager import telegram_actor
-
-    await config_manager.update_module_setting(
-        module_name="speechmatics",
-        setting_path="enabled",
-        value=enabled,
-        chat_id=chat_id,
-        chat_type=chat_type,
+    await config_manager.set_leaf(
+        chat_id,
+        "speechmatics",
+        "enabled",
+        enabled,
         actor=telegram_actor(update.effective_user),
     )
 
@@ -77,11 +72,9 @@ async def speech_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         await update.message.reply_text(f"Speech recognition {'enabled' if enabled else 'disabled'}.")
 
 
-async def get_speech_config(chat_id: str, chat_type: str, config_manager: Any) -> dict[str, Any]:
-    """Get speech configuration for a chat."""
-    config = await config_manager.get_config(chat_id, chat_type)
-    # Explicitly type the return value to avoid Any return
-    result: dict[str, Any] = config.get("config_modules", {}).get("speechmatics", {})
+async def get_speech_config(chat_id: str, config_manager: Any) -> SpeechmaticsConfig:
+    """Get typed speech configuration for a chat."""
+    result: SpeechmaticsConfig = await config_manager.get_typed_config(chat_id, SpeechmaticsConfig)
     return result
 
 

@@ -179,12 +179,9 @@ class TestGPTRegressions:
         context = MagicMock()
         context.args = ["period", "2026-01-01", "2026-01-02"]
 
-        mock_cfg_mgr = MagicMock()
-        mock_cfg_mgr.get_analysis_cache_config.return_value = {"enabled": False, "ttl": 300}
-
         with (
             patch("modules.gpt.Database.health_check", new=AsyncMock(return_value=True)),
-            patch("modules.gpt.get_shared_config_manager", return_value=mock_cfg_mgr),
+            patch("modules.gpt.ANALYSIS_CACHE_ENABLED", False),
             patch("modules.gpt.get_messages_for_chat_date_period", new=AsyncMock(return_value=[])) as mock_period,
             patch("modules.gpt.get_messages_for_chat_single_date", new=AsyncMock(return_value=[])) as mock_single,
         ):

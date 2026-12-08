@@ -26,7 +26,8 @@ from telegram.constants import ParseMode
 from telegram.error import BadRequest
 from telegram.ext import CallbackContext
 
-from config_v2.compat import get_shared_config_manager
+from config_v2.manager import get_config
+from config_v2.schema import WeatherConfig
 from modules.const import Config, Weather
 from modules.gpt import gpt_response
 from modules.logger import error_logger, general_logger
@@ -918,7 +919,6 @@ class WeatherCommandHandler:
     def __init__(self) -> None:
         global _active_handler
         self.weather_api = get_weather_api()
-        self.config_manager = get_shared_config_manager()
         from modules.geomagnetic import GeomagneticAPI
 
         self.geo_api = GeomagneticAPI()
@@ -985,10 +985,9 @@ class WeatherCommandHandler:
         units = "metric"
         try:
             chat = update.effective_chat
-            weather_cfg = await self.config_manager.get_config(
-                str(chat.id if chat else None), chat.type if chat else "private", module_name="weather"
-            )
-            units = weather_cfg.get("overrides", {}).get("units", "metric")
+            chat_id = str(chat.id) if chat else "global"
+            weather_cfg = await get_config(chat_id, WeatherConfig)
+            units = weather_cfg.units
         except Exception as e:
             general_logger.warning(f"Failed to read weather units config: {e}")
         return replace(weather, units=units)
