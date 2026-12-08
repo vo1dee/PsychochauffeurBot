@@ -103,11 +103,14 @@ class TestOpenAIAsyncClient:
             assert result == mock_response_data
             mock_post.assert_called_once()
 
-            # Verify the request payload
+            # Verify the orjson-serialized request payload
+            import orjson
+
             call_args = mock_post.call_args
-            assert call_args[1]["json"]["model"] == "gpt-4o-mini"
-            assert call_args[1]["json"]["max_tokens"] == 100
-            assert call_args[1]["json"]["temperature"] == 0.7
+            sent_payload = orjson.loads(call_args[1]["content"])
+            assert sent_payload["model"] == "gpt-4o-mini"
+            assert sent_payload["max_tokens"] == 100
+            assert sent_payload["temperature"] == 0.7
 
     @pytest.mark.asyncio
     async def test_chat_completions_create_http_error(self, client):

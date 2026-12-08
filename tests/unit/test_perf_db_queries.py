@@ -32,11 +32,41 @@ def _make_pool(conn: Any) -> MagicMock:
 
 class TestDatabaseIndexesAndConnectionManager:
     def test_create_tables_sql_adds_composite_index_and_drops_unused_gin(self) -> None:
+        assert "CREATE EXTENSION IF NOT EXISTS btree_gin;" in CREATE_TABLES_SQL
+        assert "idx_messages_chat_text_trgm" in CREATE_TABLES_SQL
+        assert "ON messages USING GIN(chat_id, text gin_trgm_ops)" in CREATE_TABLES_SQL
+        assert "DROP INDEX IF EXISTS idx_messages_text_gin;" in CREATE_TABLES_SQL
         assert (
             "CREATE INDEX IF NOT EXISTS idx_messages_chat_user_ts ON messages(chat_id, user_id, timestamp DESC);"
             in CREATE_TABLES_SQL
         )
         assert "DROP INDEX IF EXISTS idx_messages_text_search;" in CREATE_TABLES_SQL
+
+    @pytest.mark.asyncio
+    async def test_background_d1_mirror_is_non_blocking_and_flushes(self) -> None:
+        import asyncio
+
+        from modules import database
+
+        started = asyncio.Event()
+        release = asyncio.Event()
+        finished = False
+
+        async def slow_action() -> None:
+            nonlocal finished
+            started.set()
+            await release.wait()
+            finished = True
+
+        with patch.object(database, "get_d1_api_client", new=AsyncMock(return_value=MagicMock())):
+            task = database._schedule_d1_mirror("save_message", slow_action)
+            assert task is not None
+            await started.wait()
+            assert finished is False
+            release.set()
+            await database.flush_d1_mirrors()
+            assert finished is True
+            assert task not in database._d1_mirror_tasks
 
     @pytest.mark.asyncio
     async def test_get_connection_uses_get_pool_directly_without_inline_health_check(self) -> None:

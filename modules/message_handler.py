@@ -1,7 +1,7 @@
-import json
 import logging
 from typing import Any
 
+import orjson
 from telegram import Update
 from telegram.ext import Application, ContextTypes, MessageHandler, filters
 
@@ -17,9 +17,9 @@ async def handle_message_logging(update: Update, context: ContextTypes.DEFAULT_T
     """Handle incoming messages, stream them to logs, trigger side-effects, and persist to DB."""
     try:
         if update.effective_chat:
-            general_logger.info(f"Received message in chat {update.effective_chat.id}")
+            general_logger.debug(f"Received message in chat {update.effective_chat.id}")
         else:
-            general_logger.info("Received message in unknown chat")
+            general_logger.debug("Received message in unknown chat")
 
         await chat_streamer.stream_message(update, context)
 
@@ -36,9 +36,9 @@ async def handle_message_logging(update: Update, context: ContextTypes.DEFAULT_T
             await _maybe_react_to_message(update, context)
 
             if should_save:
-                general_logger.info(f"Attempting to save message: {update.message.text!r}")
+                general_logger.debug(f"Attempting to save message: {update.message.text!r}")
                 await Database.save_message(update.message)
-                general_logger.info("Message saved to database")
+                general_logger.debug("Message saved to database")
 
     except Exception as e:
         error_logger.error(f"Error processing message: {str(e)}", exc_info=True)
@@ -107,7 +107,7 @@ async def _maybe_react_to_message(update: Update, context: ContextTypes.DEFAULT_
             data={
                 "chat_id": update.effective_chat.id,
                 "message_id": update.message.message_id,
-                "reaction": json.dumps([{"type": "emoji", "emoji": emoji}]),
+                "reaction": orjson.dumps([{"type": "emoji", "emoji": emoji}]).decode(),
             },
         )
     except Exception as e:

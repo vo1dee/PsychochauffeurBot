@@ -1,8 +1,9 @@
 -- Database initialization script for PsychochauffeurBot
 -- This script creates all necessary tables and indexes
 
--- Create extensions (required for text search)
+-- Create extensions (required for text search and composite GIN indexes)
 CREATE EXTENSION IF NOT EXISTS pg_trgm;
+CREATE EXTENSION IF NOT EXISTS btree_gin;
 
 -- Create chats table
 CREATE TABLE IF NOT EXISTS chats (
@@ -56,11 +57,14 @@ CREATE INDEX IF NOT EXISTS idx_messages_timestamp ON messages(timestamp);
 CREATE INDEX IF NOT EXISTS idx_messages_is_command ON messages(is_command);
 CREATE INDEX IF NOT EXISTS idx_messages_is_gpt_reply ON messages(is_gpt_reply);
 
--- Text search indexes for /count command optimization
-CREATE INDEX IF NOT EXISTS idx_messages_text_gin ON messages USING GIN(text gin_trgm_ops);
-CREATE INDEX IF NOT EXISTS idx_messages_text_search ON messages USING GIN(to_tsvector('english', text));
+-- Composite trigram GIN index for fast chat-scoped /count regex searches
+CREATE INDEX IF NOT EXISTS idx_messages_chat_text_trgm
+    ON messages USING GIN(chat_id, text gin_trgm_ops)
+    WHERE text IS NOT NULL;
 
--- Composite index for faster chat-specific text searches
+-- Composite indexes for chat timeline, per-user stats, and text queries
+CREATE INDEX IF NOT EXISTS idx_messages_chat_ts ON messages(chat_id, timestamp DESC);
+CREATE INDEX IF NOT EXISTS idx_messages_chat_user_ts ON messages(chat_id, user_id, timestamp DESC);
 CREATE INDEX IF NOT EXISTS idx_messages_chat_text ON messages(chat_id) WHERE text IS NOT NULL;
 
 -- Bot events tracking (url_modification, video_download)

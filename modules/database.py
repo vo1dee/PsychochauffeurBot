@@ -1,6 +1,5 @@
 import asyncio
 import functools
-import json
 import logging
 import os
 import time
@@ -11,6 +10,7 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import asyncpg
+import orjson
 from dotenv import load_dotenv
 from telegram import Chat, Message, User
 
@@ -151,6 +151,46 @@ class _D1MirrorState:
 
 
 _d1_state = _D1MirrorState()
+_D1_MAX_INFLIGHT = 32
+_d1_mirror_tasks: set[asyncio.Task[None]] = set()
+
+
+def _schedule_d1_mirror(operation: str, action: Callable[[], Awaitable[None]]) -> asyncio.Task[None] | None:
+    """Dispatch a best-effort D1 mirror onto a bounded background task so hot writes never block.
+
+    If D1_DUAL_WRITE_REQUIRED is enabled, callers should await `_mirror_d1` directly instead.
+    """
+    if len(_d1_mirror_tasks) >= _D1_MAX_INFLIGHT:
+        logger.warning("D1 dual-write backlog full (%d in-flight); dropping %s mirror", _D1_MAX_INFLIGHT, operation)
+        return None
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return None
+    task = loop.create_task(_mirror_d1(operation, action))
+    _d1_mirror_tasks.add(task)
+    task.add_done_callback(_d1_mirror_tasks.discard)
+    return task
+
+
+async def _dispatch_d1_mirror(operation: str, action: Callable[[], Awaitable[None]]) -> None:
+    """Await D1 mirror when required, else dispatch it onto a bounded background task."""
+    required = os.getenv("D1_DUAL_WRITE_REQUIRED", "false").lower() in {"1", "true", "yes"}
+    if required:
+        await _mirror_d1(operation, action)
+    else:
+        _schedule_d1_mirror(operation, action)
+
+
+async def flush_d1_mirrors(timeout: float = 5.0) -> None:
+    """Wait for any in-flight background D1 mirror tasks to finish before closing the client."""
+    if not _d1_mirror_tasks:
+        return
+    pending = list(_d1_mirror_tasks)
+    try:
+        await asyncio.wait_for(asyncio.gather(*pending, return_exceptions=True), timeout=timeout)
+    except TimeoutError:
+        logger.warning("Timed out waiting for %d D1 mirror tasks during shutdown", len(pending))
 
 
 def _is_d1_quota_error(error: Exception) -> bool:
@@ -241,8 +281,9 @@ QUERY_TIMEOUT: int = int(os.getenv("DB_QUERY_TIMEOUT", "30"))
 
 # SQL for creating tables
 CREATE_TABLES_SQL = """
--- Create extensions (required for text search)
+-- Create extensions (required for text search and composite GIN indexes)
 CREATE EXTENSION IF NOT EXISTS pg_trgm;
+CREATE EXTENSION IF NOT EXISTS btree_gin;
 
 -- Create chats table
 CREATE TABLE IF NOT EXISTS chats (
@@ -317,8 +358,11 @@ CREATE INDEX IF NOT EXISTS idx_messages_timestamp ON messages(timestamp);
 CREATE INDEX IF NOT EXISTS idx_messages_is_command ON messages(is_command);
 CREATE INDEX IF NOT EXISTS idx_messages_is_gpt_reply ON messages(is_gpt_reply);
 
--- Text search index for /count command optimization
-CREATE INDEX IF NOT EXISTS idx_messages_text_gin ON messages USING GIN(text gin_trgm_ops);
+-- Composite trigram GIN index for fast chat-scoped /count regex searches
+CREATE INDEX IF NOT EXISTS idx_messages_chat_text_trgm
+    ON messages USING GIN(chat_id, text gin_trgm_ops)
+    WHERE text IS NOT NULL;
+DROP INDEX IF EXISTS idx_messages_text_gin;
 DROP INDEX IF EXISTS idx_messages_text_search;
 
 -- Composite indexes for chat timeline, per-user stats, and text queries
@@ -665,7 +709,7 @@ class Database:
             manager._connection_stats["queries_executed"] += 1
         d1_client = await get_d1_api_client()
         if d1_client:
-            await _mirror_d1("save_chat_info", lambda: d1_client.save_chat(chat.id, chat.type, chat.title))
+            await _dispatch_d1_mirror("save_chat_info", lambda: d1_client.save_chat(chat.id, chat.type, chat.title))
 
     @classmethod
     @database_operation("save_user_info")
@@ -716,7 +760,7 @@ class Database:
             manager._connection_stats["queries_executed"] += 1
         d1_client = await get_d1_api_client()
         if d1_client:
-            await _mirror_d1(
+            await _dispatch_d1_mirror(
                 "save_user_info",
                 lambda: d1_client.save_user(user.id, user.first_name, user.last_name, user.username, user.is_bot),
             )
@@ -746,8 +790,12 @@ class Database:
                 message.reply_to_message.message_id if (message.reply_to_message is not None) else None
             )
 
-            # Convert the entire message object to JSON
+            # Serialize JSON payloads once via orjson (reused for Postgres and D1 mirror)
             raw_message: dict[str, Any] = message.to_dict()
+            gpt_context_json: str | None = (
+                orjson.dumps(gpt_context_message_ids).decode() if gpt_context_message_ids else None
+            )
+            raw_message_json: str = orjson.dumps(raw_message).decode()
 
             async with manager.get_connection() as conn:
                 await conn.execute(
@@ -770,33 +818,27 @@ class Database:
                     command_name,
                     is_gpt_reply,
                     replied_to_message_id,
-                    json.dumps(gpt_context_message_ids) if gpt_context_message_ids else None,
-                    json.dumps(raw_message),
+                    gpt_context_json,
+                    raw_message_json,
                 )
                 manager._connection_stats["queries_executed"] += 1
                 logger.debug(f"Message saved successfully: chat_id={message.chat.id}, message_id={message.message_id}")
             d1_client = await get_d1_api_client()
             if d1_client:
-                await _mirror_d1(
-                    "save_message",
-                    lambda: d1_client.save_message(
-                        {
-                            "message_id": message.message_id,
-                            "chat_id": message.chat.id,
-                            "user_id": message.from_user.id if message.from_user else None,
-                            "timestamp": serialize_datetime(message.date),
-                            "text": message.text,
-                            "is_command": is_command,
-                            "command_name": command_name,
-                            "is_gpt_reply": is_gpt_reply,
-                            "replied_to_message_id": replied_to_message_id,
-                            "gpt_context_message_ids": json.dumps(gpt_context_message_ids)
-                            if gpt_context_message_ids
-                            else None,
-                            "raw_telegram_message": json.dumps(raw_message),
-                        }
-                    ),
-                )
+                d1_payload = {
+                    "message_id": message.message_id,
+                    "chat_id": message.chat.id,
+                    "user_id": message.from_user.id if message.from_user else None,
+                    "timestamp": serialize_datetime(message.date),
+                    "text": message.text,
+                    "is_command": is_command,
+                    "command_name": command_name,
+                    "is_gpt_reply": is_gpt_reply,
+                    "replied_to_message_id": replied_to_message_id,
+                    "gpt_context_message_ids": gpt_context_json,
+                    "raw_telegram_message": raw_message_json,
+                }
+                await _dispatch_d1_mirror("save_message", lambda: d1_client.save_message(d1_payload))
 
         except Exception as e:
             logger.error(
@@ -1367,7 +1409,8 @@ class Database:
 
     @classmethod
     async def close(cls) -> None:
-        """Close the database connection pool."""
+        """Close the database connection pool and flush background D1 mirrors."""
+        await flush_d1_mirrors()
         if cls._connection_manager:
             await cls._connection_manager.close()
             cls._connection_manager = None

@@ -3,7 +3,6 @@
 # Standard library imports
 import asyncio
 import hashlib
-import json
 import os
 import re
 from collections.abc import Awaitable, Callable
@@ -12,6 +11,7 @@ from typing import Any
 
 # Third-party imports
 import httpx
+import orjson
 from telegram import ReactionTypeEmoji, Update
 from telegram.constants import ReactionEmoji
 from telegram.error import BadRequest, TelegramError
@@ -168,6 +168,7 @@ class OpenAIAsyncClient:
             ) -> dict[str, Any]:
                 payload = {"model": model, "messages": messages, "max_tokens": max_tokens, "temperature": temperature}
                 payload.update(kwargs)
+                body = orjson.dumps(payload)
                 url = f"{self.outer.outer.base_url}/chat/completions"
 
                 last_exception: Exception | None = None
@@ -175,14 +176,19 @@ class OpenAIAsyncClient:
                     try:
                         if timeout is not None:
                             response = await self.outer.outer._client.post(
-                                url, headers=self.outer.outer.headers, json=payload, timeout=timeout
+                                url, headers=self.outer.outer.headers, content=body, timeout=timeout
                             )
                         else:
                             response = await self.outer.outer._client.post(
-                                url, headers=self.outer.outer.headers, json=payload
+                                url, headers=self.outer.outer.headers, content=body
                             )
                         response.raise_for_status()
-                        result = response.json()
+                        raw_content = getattr(response, "content", None)
+                        result = (
+                            orjson.loads(raw_content)
+                            if isinstance(raw_content, (bytes, bytearray))
+                            else response.json()
+                        )
                         return dict(result) if isinstance(result, dict) else {}
                     except (httpx.ConnectTimeout, httpx.ConnectError, httpx.PoolTimeout) as e:
                         last_exception = e
@@ -498,7 +504,7 @@ def _ask_chat_tool_handler(lines: list[str]) -> Callable[[dict[str, Any]], Await
         end = len(lines) - seen
         page = lines[max(0, end - ASK_CHAT_PAGE_SIZE) : end]
         seen += len(page)
-        return json.dumps({"messages": page, "has_more": seen < len(lines)}, ensure_ascii=False)
+        return orjson.dumps({"messages": page, "has_more": seen < len(lines)}).decode()
 
     return load_older
 
