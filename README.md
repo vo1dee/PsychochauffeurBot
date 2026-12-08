@@ -92,7 +92,7 @@ A versatile Telegram bot that downloads videos and images from social media plat
 
 1. Clone the repository:
    ```bash
-   git clone https://github.com/yourusername/PsychochauffeurBot.git
+   git clone https://github.com/vo1dee/PsychochauffeurBot.git
    cd PsychochauffeurBot
    ```
 
