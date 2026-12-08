@@ -1,18 +1,16 @@
-import unittest
-import sys
-import os
-import json
-import base64
-from unittest.mock import patch, MagicMock, AsyncMock
-import tempfile
 import asyncio
-import pytest
+import base64
+import json
+import os
+import sys
+import tempfile
+import unittest
+from unittest.mock import AsyncMock, patch
 
 # Add the project root to the Python path so we can import modules
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..")))
 
-from modules.utils import extract_urls
-from modules.video_downloader import VideoDownloader, Platform, LowConfidenceMatchError
+from modules.video_downloader import Platform, VideoDownloader
 
 
 class TestVideoDownloader(unittest.TestCase):
@@ -49,32 +47,21 @@ class TestVideoDownloader(unittest.TestCase):
 
     def test_normalize_music_platform_url_from_query_param(self):
         """Should extract encoded platform URL from generic wrapper query params."""
-        wrapped_url = (
-            "https://example.com/redirect"
-            "?url=https%3A%2F%2Fopen.spotify.com%2Ftrack%2Fabc123%3Fsi%3Dxyz"
-        )
+        wrapped_url = "https://example.com/redirect?url=https%3A%2F%2Fopen.spotify.com%2Ftrack%2Fabc123%3Fsi%3Dxyz"
 
-        normalized = asyncio.run(
-            self.video_downloader.normalize_music_platform_url(wrapped_url)
-        )
+        normalized = asyncio.run(self.video_downloader.normalize_music_platform_url(wrapped_url))
         self.assertEqual(normalized, "https://open.spotify.com/track/abc123?si=xyz")
 
     def test_extract_spotify_artist_from_description(self):
         """Should parse artist from Spotify-style description string."""
         description = "Listen to Test Song on Spotify. Song · Test Artist · 2026"
-        artist = self.video_downloader._extract_spotify_artist_from_description(
-            description
-        )
+        artist = self.video_downloader._extract_spotify_artist_from_description(description)
         self.assertEqual(artist, "Test Artist")
 
     def test_extract_spotify_title_artist_from_description(self):
         """Should parse both title and artist from Spotify description."""
         description = "Listen to Test Song on Spotify. Song · Test Artist · 2026"
-        title, artist = (
-            self.video_downloader._extract_spotify_title_artist_from_description(
-                description
-            )
-        )
+        title, artist = self.video_downloader._extract_spotify_title_artist_from_description(description)
         self.assertEqual(title, "Test Song")
         self.assertEqual(artist, "Test Artist")
 
@@ -87,18 +74,12 @@ class TestVideoDownloader(unittest.TestCase):
 
     def test_normalize_spotify_title(self):
         """Should trim Spotify-specific suffixes from title."""
-        normalized = self.video_downloader._normalize_spotify_title(
-            "Very Noise - song and lyrics by IGORRR | Spotify"
-        )
+        normalized = self.video_downloader._normalize_spotify_title("Very Noise - song and lyrics by IGORRR | Spotify")
         self.assertEqual(normalized, "Very Noise")
 
     def test_is_generic_spotify_title(self):
         """Should detect generic Spotify page titles."""
-        self.assertTrue(
-            self.video_downloader._is_generic_spotify_title(
-                "Spotify - Web Player: Music for everyone"
-            )
-        )
+        self.assertTrue(self.video_downloader._is_generic_spotify_title("Spotify - Web Player: Music for everyone"))
         self.assertFalse(self.video_downloader._is_generic_spotify_title("ADHD"))
 
     def test_resolve_spotify_prefers_scraped_metadata_on_mismatch(self):
@@ -126,15 +107,9 @@ class TestVideoDownloader(unittest.TestCase):
                 return MockResponse(self.payload)
 
         session = MockSession({"title": "2025 - ADHD", "author_name": "2025"})
-        self.video_downloader._resolve_spotify_track_via_open_api = AsyncMock(
-            return_value=(None, None, None)
-        )
-        self.video_downloader._resolve_spotify_via_embed = AsyncMock(
-            return_value=(None, None, None)
-        )
-        self.video_downloader._scrape_spotify_metadata = AsyncMock(
-            return_value=("ADHD", "IGORRR")
-        )
+        self.video_downloader._resolve_spotify_track_via_open_api = AsyncMock(return_value=(None, None, None))
+        self.video_downloader._resolve_spotify_via_embed = AsyncMock(return_value=(None, None, None))
+        self.video_downloader._scrape_spotify_metadata = AsyncMock(return_value=("ADHD", "IGORRR"))
 
         title, artist, duration = asyncio.run(
             self.video_downloader._resolve_spotify(
@@ -184,21 +159,11 @@ class TestVideoDownloader(unittest.TestCase):
         url = "https://www.shazam.com/track/40001020/poppin-them-thangs?referrer=share"
         self.assertTrue(self.video_downloader._is_music_platform_url(url))
         self.assertTrue(self.video_downloader._is_shazam_url(url))
-        self.assertFalse(
-            self.video_downloader._is_shazam_url("https://notshazam.com/track/1")
-        )
+        self.assertFalse(self.video_downloader._is_shazam_url("https://notshazam.com/track/1"))
         self.assertIn("shazam.com", MusicPlatforms.AUTO_DOWNLOAD_DOMAINS)
         self.assertTrue(self.video_downloader._is_shazam_track_url(url))
-        self.assertTrue(
-            self.video_downloader._is_shazam_track_url(
-                "https://www.shazam.com/song/1787023936/dtmf"
-            )
-        )
-        self.assertFalse(
-            self.video_downloader._is_shazam_track_url(
-                "https://www.shazam.com/charts/top-200/world"
-            )
-        )
+        self.assertTrue(self.video_downloader._is_shazam_track_url("https://www.shazam.com/song/1787023936/dtmf"))
+        self.assertFalse(self.video_downloader._is_shazam_track_url("https://www.shazam.com/charts/top-200/world"))
 
     def test_resolve_shazam_track_uses_api_and_itunes_duration(self):
         """/track/<id> links resolve via the Shazam API, duration via iTunes."""
@@ -244,13 +209,9 @@ class TestVideoDownloader(unittest.TestCase):
 
     def test_resolve_shazam_track_without_duration(self):
         """A failed iTunes lookup must not lose the Shazam title/artist."""
-        session = self._shazam_session(
-            {"amp.shazam.com": (200, {"title": "DtMF", "subtitle": "Bad Bunny"})}
-        )
+        session = self._shazam_session({"amp.shazam.com": (200, {"title": "DtMF", "subtitle": "Bad Bunny"})})
         result = asyncio.run(
-            self.video_downloader._resolve_shazam(
-                session, "https://www.shazam.com/uk-ua/track/808381470/dtmf"
-            )
+            self.video_downloader._resolve_shazam(session, "https://www.shazam.com/uk-ua/track/808381470/dtmf")
         )
         self.assertEqual(result, ("DtMF", "Bad Bunny", None))
 
@@ -274,9 +235,7 @@ class TestVideoDownloader(unittest.TestCase):
             }
         )
         result = asyncio.run(
-            self.video_downloader._resolve_shazam(
-                session, "https://www.shazam.com/song/1787023936/dtmf"
-            )
+            self.video_downloader._resolve_shazam(session, "https://www.shazam.com/song/1787023936/dtmf")
         )
         self.assertEqual(result, ("DtMF", "Bad Bunny", 237))
         self.assertEqual(len(session.requested), 1)
@@ -361,13 +320,13 @@ class TestVideoDownloader(unittest.TestCase):
                 "webpage_url": "https://www.youtube.com/watch?v=lc0zKB88XPM",
             },
         )
-        with tempfile.TemporaryDirectory() as music_dir, patch(
-            "modules.video_downloader.MUSIC_DIR", music_dir
-        ), patch("modules.video_downloader.aiohttp.ClientSession", factory):
+        with (
+            tempfile.TemporaryDirectory() as music_dir,
+            patch("modules.video_downloader.MUSIC_DIR", music_dir),
+            patch("modules.video_downloader.aiohttp.ClientSession", factory),
+        ):
             filename, title, performer, webpage_url, video_id = asyncio.run(
-                self.video_downloader._download_youtube_by_url(
-                    "https://www.youtube.com/watch?v=lc0zKB88XPM"
-                )
+                self.video_downloader._download_youtube_by_url("https://www.youtube.com/watch?v=lc0zKB88XPM")
             )
             self.assertEqual(filename, os.path.join(music_dir, "abc12345.mp3"))
             with open(filename, "rb") as f:
@@ -386,13 +345,9 @@ class TestVideoDownloader(unittest.TestCase):
         self._configure_service()
         factory, calls = self._service_session_factory(health={"status": "healthy"})
         with patch("modules.video_downloader.aiohttp.ClientSession", factory):
-            result = asyncio.run(
-                self.video_downloader._download_audio_from_service("ytsearch1:x")
-            )
+            result = asyncio.run(self.video_downloader._download_audio_from_service("ytsearch1:x"))
             # Second call uses the cached answer instead of asking /health again.
-            asyncio.run(
-                self.video_downloader._download_audio_from_service("ytsearch1:x")
-            )
+            asyncio.run(self.video_downloader._download_audio_from_service("ytsearch1:x"))
         self.assertEqual(result, (None, None, None, None, None))
         self.assertEqual([c[0] for c in calls], ["GET"])
 
@@ -404,9 +359,7 @@ class TestVideoDownloader(unittest.TestCase):
             download={"success": True, "file_path": "abc12345.mp4", "title": "x"},
         )
         with patch("modules.video_downloader.aiohttp.ClientSession", factory):
-            result = asyncio.run(
-                self.video_downloader._download_audio_from_service("ytsearch1:x")
-            )
+            result = asyncio.run(self.video_downloader._download_audio_from_service("ytsearch1:x"))
         self.assertEqual(result, (None, None, None, None, None))
         self.assertFalse(any("/files/" in c[1] for c in calls))
 
@@ -432,13 +385,13 @@ class TestVideoDownloader(unittest.TestCase):
                 },
             ],
         )
-        with tempfile.TemporaryDirectory() as music_dir, patch(
-            "modules.video_downloader.MUSIC_DIR", music_dir
-        ), patch("modules.video_downloader.aiohttp.ClientSession", factory):
+        with (
+            tempfile.TemporaryDirectory() as music_dir,
+            patch("modules.video_downloader.MUSIC_DIR", music_dir),
+            patch("modules.video_downloader.aiohttp.ClientSession", factory),
+        ):
             filename, *_ = asyncio.run(
-                self.video_downloader._download_audio_from_service(
-                    "https://music.youtube.com/watch?v=x"
-                )
+                self.video_downloader._download_audio_from_service("https://music.youtube.com/watch?v=x")
             )
             self.assertEqual(filename, os.path.join(music_dir, "abc12345.mp3"))
         self.assertEqual(sum(1 for c in calls if c[0] == "POST"), 2)
@@ -456,33 +409,26 @@ class TestVideoDownloader(unittest.TestCase):
             },
         )
         with patch("modules.video_downloader.aiohttp.ClientSession", factory):
-            result = asyncio.run(
-                self.video_downloader._download_audio_from_service("ytsearch1:x")
-            )
+            result = asyncio.run(self.video_downloader._download_audio_from_service("ytsearch1:x"))
         self.assertEqual(result, (None, None, None, None, None))
         self.assertEqual(sum(1 for c in calls if c[0] == "POST"), 1)
 
     def test_youtube_music_failure_reports_last_error(self):
         """The final error names yt-dlp's last ERROR line; default client goes first."""
-        self.video_downloader._download_audio_from_service = AsyncMock(
-            return_value=(None, None, None, None, None)
-        )
+        self.video_downloader._download_audio_from_service = AsyncMock(return_value=(None, None, None, None, None))
         self.video_downloader._run_yt_dlp_subprocess = AsyncMock(
             return_value=(
                 1,
                 b"",
-                b"WARNING: [youtube] x: some warning\n"
-                b"ERROR: [youtube] x: Requested format is not available.\n",
+                b"WARNING: [youtube] x: some warning\nERROR: [youtube] x: Requested format is not available.\n",
             )
         )
-        with tempfile.TemporaryDirectory() as music_dir, patch(
-            "modules.video_downloader.MUSIC_DIR", music_dir
-        ), patch("modules.video_downloader.error_logger") as log:
-            result = asyncio.run(
-                self.video_downloader.download_youtube_music(
-                    "https://music.youtube.com/watch?v=x"
-                )
-            )
+        with (
+            tempfile.TemporaryDirectory() as music_dir,
+            patch("modules.video_downloader.MUSIC_DIR", music_dir),
+            patch("modules.video_downloader.error_logger") as log,
+        ):
+            result = asyncio.run(self.video_downloader.download_youtube_music("https://music.youtube.com/watch?v=x"))
         self.assertEqual(result, (None, None, None, None, None))
         first_cmd = self.video_downloader._run_yt_dlp_subprocess.await_args_list[0][0][0]
         self.assertNotIn("--extractor-args", first_cmd)
@@ -492,24 +438,16 @@ class TestVideoDownloader(unittest.TestCase):
 
     def test_download_by_url_falls_back_to_local_ytdlp(self):
         """When the service cannot do audio, local yt-dlp is still used."""
-        self.video_downloader._download_audio_from_service = AsyncMock(
-            return_value=(None, None, None, None, None)
-        )
-        self.video_downloader._run_yt_dlp_subprocess = AsyncMock(
-            return_value=(1, b"", b"ERROR: nope")
-        )
-        result = asyncio.run(
-            self.video_downloader._download_youtube_by_url("ytsearch1:x")
-        )
+        self.video_downloader._download_audio_from_service = AsyncMock(return_value=(None, None, None, None, None))
+        self.video_downloader._run_yt_dlp_subprocess = AsyncMock(return_value=(1, b"", b"ERROR: nope"))
+        result = asyncio.run(self.video_downloader._download_youtube_by_url("ytsearch1:x"))
         self.assertEqual(result, (None, None, None, None, None))
         self.video_downloader._run_yt_dlp_subprocess.assert_awaited_once()
 
     def test_fast_youtube_search_is_flat(self):
         """Search must not extract each result (blocked on datacenter IPs)."""
         line = json.dumps({"id": "abc", "title": "T", "uploader": "U", "duration": 10})
-        self.video_downloader._run_yt_dlp_subprocess = AsyncMock(
-            return_value=(0, line.encode(), b"")
-        )
+        self.video_downloader._run_yt_dlp_subprocess = AsyncMock(return_value=(0, line.encode(), b""))
         results = asyncio.run(self.video_downloader.fast_youtube_search("q", limit=3))
         cmd = self.video_downloader._run_yt_dlp_subprocess.await_args.args[0]
         self.assertIn("--flat-playlist", cmd)
@@ -541,20 +479,12 @@ class TestVideoDownloader(unittest.TestCase):
                 return MockResponse(self.payload)
 
         session = MockSession({"title": "Track Name", "author_name": "Artist Name"})
-        self.video_downloader._resolve_spotify_track_via_open_api = AsyncMock(
-            return_value=(None, None, None)
-        )
-        self.video_downloader._resolve_spotify_via_embed = AsyncMock(
-            return_value=(None, None, None)
-        )
-        self.video_downloader._scrape_spotify_metadata = AsyncMock(
-            return_value=(None, None)
-        )
+        self.video_downloader._resolve_spotify_track_via_open_api = AsyncMock(return_value=(None, None, None))
+        self.video_downloader._resolve_spotify_via_embed = AsyncMock(return_value=(None, None, None))
+        self.video_downloader._scrape_spotify_metadata = AsyncMock(return_value=(None, None))
 
         title, artist, duration = asyncio.run(
-            self.video_downloader._resolve_spotify(
-                session, "https://open.spotify.com/track/example"
-            )
+            self.video_downloader._resolve_spotify(session, "https://open.spotify.com/track/example")
         )
         self.assertEqual(title, "Track Name")
         self.assertEqual(artist, "Artist Name")
@@ -568,9 +498,7 @@ class TestVideoDownloader(unittest.TestCase):
                 raise AssertionError("session.get should not be called when Web API succeeds")
 
         session = MockSession()
-        self.video_downloader._resolve_spotify_track_via_open_api = AsyncMock(
-            return_value=("ADHD", "Igorrr", 197)
-        )
+        self.video_downloader._resolve_spotify_track_via_open_api = AsyncMock(return_value=("ADHD", "Igorrr", 197))
 
         title, artist, duration = asyncio.run(
             self.video_downloader._resolve_spotify(
@@ -591,9 +519,7 @@ class TestVideoDownloader(unittest.TestCase):
                         "data": {
                             "entity": {
                                 "name": "ADHD",
-                                "artists": [
-                                    {"name": "Igorrr", "uri": "spotify:artist:abc"}
-                                ],
+                                "artists": [{"name": "Igorrr", "uri": "spotify:artist:abc"}],
                                 "duration": 197000,
                             }
                         }
@@ -601,11 +527,7 @@ class TestVideoDownloader(unittest.TestCase):
                 }
             }
         }
-        html = (
-            '<script id="__NEXT_DATA__" type="application/json">'
-            + json.dumps(next_data)
-            + "</script>"
-        )
+        html = '<script id="__NEXT_DATA__" type="application/json">' + json.dumps(next_data) + "</script>"
 
         class MockResponse:
             status = 200
@@ -650,11 +572,7 @@ class TestVideoDownloader(unittest.TestCase):
                 }
             }
         }
-        html = (
-            '<script id="__NEXT_DATA__" type="application/json">'
-            + json.dumps(next_data)
-            + "</script>"
-        )
+        html = '<script id="__NEXT_DATA__" type="application/json">' + json.dumps(next_data) + "</script>"
 
         class MockResponse:
             status = 200

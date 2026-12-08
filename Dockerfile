@@ -4,7 +4,9 @@ FROM python:3.11-slim-bookworm
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    PIP_NO_CACHE_DIR=1
+    UV_COMPILE_BYTECODE=1 \
+    UV_LINK_MODE=copy \
+    PATH="/app/.venv/bin:$PATH"
 
 WORKDIR /app
 
@@ -16,7 +18,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     fontconfig \
     fonts-dejavu-core \
     curl \
-    iputils-ping \
     ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
@@ -24,12 +25,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # without it YouTube returns no usable formats and every download fails.
 COPY --from=denoland/deno:bin-2.9.7 /deno /usr/local/bin/deno
 
-# Copy requirements first for better caching; install compilers only for wheel
+# uv: fast, deterministic Python package manager.
+COPY --from=ghcr.io/astral-sh/uv:0.9.4 /uv /usr/local/bin/uv
+
+# Copy lockfile first for better caching; install compilers only for wheel
 # builds and purge them in the same layer so they do not bloat the final image.
-COPY requirements.txt .
+COPY pyproject.toml uv.lock ./
 RUN apt-get update \
     && apt-get install -y --no-install-recommends gcc g++ \
-    && pip install -r requirements.txt \
+    && uv sync --frozen --no-dev --no-install-project --no-cache \
     && apt-get purge -y --auto-remove gcc g++ \
     && rm -rf /var/lib/apt/lists/*
 

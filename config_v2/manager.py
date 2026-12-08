@@ -21,7 +21,7 @@ import json
 import logging
 from collections import OrderedDict
 from dataclasses import dataclass
-from typing import Any, Optional, TypeVar, Type
+from typing import Any, TypeVar
 
 from pydantic import BaseModel
 
@@ -38,8 +38,8 @@ class AuditActor:
     """Who is responsible for a config change (recorded in the audit ledger)."""
 
     source: str  # 'telegram' | 'web' | 'system'
-    id: Optional[str] = None
-    username: Optional[str] = None
+    id: str | None = None
+    username: str | None = None
 
 
 SYSTEM_ACTOR = AuditActor("system")
@@ -55,7 +55,7 @@ def telegram_actor(user: Any) -> AuditActor:
 
 
 # Singleton
-_instance: Optional[ConfigManager] = None
+_instance: ConfigManager | None = None
 
 
 def config_manager() -> ConfigManager:
@@ -64,7 +64,7 @@ def config_manager() -> ConfigManager:
     return _instance
 
 
-async def get_config(chat_id: str | int, model_class: Type[T]) -> T:
+async def get_config(chat_id: str | int, model_class: type[T]) -> T:
     """
     Get resolved config for a chat.
 
@@ -112,7 +112,7 @@ class ConfigManager:
     # ------------------------------------------------------------------
     # Typed config access (the main API)
     # ------------------------------------------------------------------
-    async def get_typed_config(self, chat_id: str, model_class: Type[T]) -> T:
+    async def get_typed_config(self, chat_id: str, model_class: type[T]) -> T:
         """
         Resolve config for a chat by merging:
         1. Pydantic defaults (from the model class)
@@ -138,15 +138,11 @@ class ConfigManager:
 
         return model_class.model_validate(merged)
 
-    async def get_raw_config(
-        self, chat_id: str, module: str
-    ) -> dict[str, Any]:
+    async def get_raw_config(self, chat_id: str, module: str) -> dict[str, Any]:
         """Get raw (unmerged) config values for a module in a chat."""
         return await self.db.get_module_config(chat_id, module)
 
-    async def get_resolved_raw(
-        self, chat_id: str, module: str
-    ) -> dict[str, Any]:
+    async def get_resolved_raw(self, chat_id: str, module: str) -> dict[str, Any]:
         """Get merged config as a dict (global + per-chat)."""
         model_class = MODULE_REGISTRY.get(module)
         if not model_class:
@@ -202,9 +198,7 @@ class ConfigManager:
         if old is not None:
             await self._audit(chat_id, module, key, old, None, actor)
 
-    async def delete_module_overrides(
-        self, chat_id: str, module: str, actor: AuditActor = SYSTEM_ACTOR
-    ) -> None:
+    async def delete_module_overrides(self, chat_id: str, module: str, actor: AuditActor = SYSTEM_ACTOR) -> None:
         """Delete all overrides for a specific module (reverts to global)."""
         chat_id = str(chat_id)
         old_data = await self.db.get_module_config(chat_id, module)
@@ -212,9 +206,7 @@ class ConfigManager:
         for key, old in old_data.items():
             await self._audit(chat_id, module, key, old, None, actor)
 
-    async def delete_chat_overrides(
-        self, chat_id: str, actor: AuditActor = SYSTEM_ACTOR
-    ) -> None:
+    async def delete_chat_overrides(self, chat_id: str, actor: AuditActor = SYSTEM_ACTOR) -> None:
         """Delete all overrides for a chat (reverts entirely to global)."""
         chat_id = str(chat_id)
         await self.db.delete_chat_config(chat_id)
@@ -295,13 +287,17 @@ class ConfigManager:
         actor: AuditActor,
     ) -> None:
         await self.db.add_audit_entry(
-            chat_id, module, key, old, new,
-            actor_id=actor.id, actor_username=actor.username, source=actor.source,
+            chat_id,
+            module,
+            key,
+            old,
+            new,
+            actor_id=actor.id,
+            actor_username=actor.username,
+            source=actor.source,
         )
 
-    async def ensure_chat(
-        self, chat_id: str | int, chat_type: str, chat_name: str = ""
-    ) -> None:
+    async def ensure_chat(self, chat_id: str | int, chat_type: str, chat_name: str = "") -> None:
         """Ensure a chat exists in the DB without writing on every read."""
         key = str(chat_id)
         cached = self._seen_chats.get(key)
@@ -324,12 +320,10 @@ class ConfigManager:
     async def create_backup(self, name: str, chat_id: str = "__full__") -> int:
         return await self.db.create_backup(name, chat_id)
 
-    async def list_backups(self, chat_id: Optional[str] = None) -> list[dict]:
+    async def list_backups(self, chat_id: str | None = None) -> list[dict]:
         return await self.db.list_backups(chat_id)
 
-    async def restore_backup(
-        self, backup_id: int, actor: AuditActor = SYSTEM_ACTOR
-    ) -> bool:
+    async def restore_backup(self, backup_id: int, actor: AuditActor = SYSTEM_ACTOR) -> bool:
         ok = await self.db.restore_backup(backup_id)
         if ok:
             await self._audit("*", "*", "*", None, {"restored_backup": backup_id}, actor)
@@ -341,9 +335,7 @@ class ConfigManager:
     async def export_chat(self, chat_id: str) -> dict[str, Any]:
         return await self.db.export_chat_json(chat_id)
 
-    async def import_chat(
-        self, chat_id: str, data: dict[str, Any], actor: AuditActor = SYSTEM_ACTOR
-    ) -> None:
+    async def import_chat(self, chat_id: str, data: dict[str, Any], actor: AuditActor = SYSTEM_ACTOR) -> None:
         await self.db.import_chat_json(chat_id, data)
         self._seen_chats.pop(str(chat_id), None)
         await self._audit(str(chat_id), "*", "*", None, {"imported": True}, actor)
@@ -351,7 +343,7 @@ class ConfigManager:
     # ------------------------------------------------------------------
     # Internals
     # ------------------------------------------------------------------
-    def _model_to_key(self, model_class: Type[BaseModel]) -> str:
+    def _model_to_key(self, model_class: type[BaseModel]) -> str:
         """Find the module key for a Pydantic model class."""
         for key, cls in MODULE_REGISTRY.items():
             if cls is model_class:
@@ -382,35 +374,47 @@ class ConfigManager:
     # (module, key, {leaf: old_value}). The first leaf marks the blob as a stale copy;
     # only then are the listed leaves still equal to their old value removed.
     _STALE_DEFAULTS: tuple[tuple[str, str, dict[str, Any]], ...] = (
-        ("gpt", "command", {
-            "system_prompt": (
-                "You are a helpful assistant. Respond to user commands in a clear "
-                "and concise manner. If the user's request appears to be in Russian, "
-                "respond in Ukrainian instead. Do not reply in Russian under any "
-                "circumstance. You answer like a helpfull assistant and stick to the "
-                "point of the conversation. Keep your responses concise and relevant "
-                "to the conversation."
-            ),
-            "max_tokens": 1500,
-        }),
-        ("gpt", "command", {
-            "system_prompt": (
-                "You are a helpful assistant answering one-off questions sent with "
-                "the /ask command. Give a concise, direct answer: 1-3 short sentences "
-                "or a brief list. Skip preambles, disclaimers and follow-up questions "
-                "unless the user explicitly asks for detail. If the user's request "
-                "appears to be in Russian, respond in Ukrainian instead. Do not reply "
-                "in Russian under any circumstance."
-            ),
-        }),
-        ("gpt", "mention", {
-            "system_prompt": (
-                "You are a helpful assistant who responds to mentions in group chats. "
-                "Keep your responses concise and relevant to the conversation. "
-                "If the user's request appears to be in Russian, respond in Ukrainian "
-                "instead. Do not reply in Russian under any circumstance."
-            ),
-        }),
+        (
+            "gpt",
+            "command",
+            {
+                "system_prompt": (
+                    "You are a helpful assistant. Respond to user commands in a clear "
+                    "and concise manner. If the user's request appears to be in Russian, "
+                    "respond in Ukrainian instead. Do not reply in Russian under any "
+                    "circumstance. You answer like a helpfull assistant and stick to the "
+                    "point of the conversation. Keep your responses concise and relevant "
+                    "to the conversation."
+                ),
+                "max_tokens": 1500,
+            },
+        ),
+        (
+            "gpt",
+            "command",
+            {
+                "system_prompt": (
+                    "You are a helpful assistant answering one-off questions sent with "
+                    "the /ask command. Give a concise, direct answer: 1-3 short sentences "
+                    "or a brief list. Skip preambles, disclaimers and follow-up questions "
+                    "unless the user explicitly asks for detail. If the user's request "
+                    "appears to be in Russian, respond in Ukrainian instead. Do not reply "
+                    "in Russian under any circumstance."
+                ),
+            },
+        ),
+        (
+            "gpt",
+            "mention",
+            {
+                "system_prompt": (
+                    "You are a helpful assistant who responds to mentions in group chats. "
+                    "Keep your responses concise and relevant to the conversation. "
+                    "If the user's request appears to be in Russian, respond in Ukrainian "
+                    "instead. Do not reply in Russian under any circumstance."
+                ),
+            },
+        ),
     )
 
     async def _retire_stale_defaults(self) -> None:
@@ -479,7 +483,7 @@ def _pop_nested(data: dict, path: str) -> Any:
     if parts[-1] not in current:
         return _MISSING
     value = current.pop(parts[-1])
-    for parent, part in zip(reversed(parents), reversed(parts[:-1])):
+    for parent, part in zip(reversed(parents), reversed(parts[:-1]), strict=True):
         if not parent[part]:
             del parent[part]
     return value

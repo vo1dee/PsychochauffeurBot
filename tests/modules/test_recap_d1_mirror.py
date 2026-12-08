@@ -1,8 +1,8 @@
 """Recap settings writes are mirrored to D1 with the full row PostgreSQL returned."""
 
 from contextlib import asynccontextmanager
-from datetime import date, datetime, timezone
-from typing import Any, Optional
+from datetime import UTC, date, datetime
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -17,11 +17,11 @@ ROW = {
     "send_time": "09:30",
     "last_sent_date": date(2026, 10, 5),
     "last_pinned_message_id": 42,
-    "updated_at": datetime(2026, 10, 5, 7, 0, tzinfo=timezone.utc),
+    "updated_at": datetime(2026, 10, 5, 7, 0, tzinfo=UTC),
 }
 
 
-def _pool_returning(row: Optional[dict[str, Any]]) -> tuple[MagicMock, AsyncMock]:
+def _pool_returning(row: dict[str, Any] | None) -> tuple[MagicMock, AsyncMock]:
     conn = MagicMock()
     conn.fetchrow = AsyncMock(return_value=row)
 
@@ -54,8 +54,10 @@ def d1_client() -> MagicMock:
 )
 async def test_recap_writes_mirror_returned_row(call, d1_client: MagicMock) -> None:  # type: ignore[no-untyped-def]
     pool, fetchrow = _pool_returning(ROW)
-    with patch.object(Database, "get_pool", new=AsyncMock(return_value=pool)), \
-         patch.object(database, "get_d1_api_client", new=AsyncMock(return_value=d1_client)):
+    with (
+        patch.object(Database, "get_pool", new=AsyncMock(return_value=pool)),
+        patch.object(database, "get_d1_api_client", new=AsyncMock(return_value=d1_client)),
+    ):
         await call()
     assert "RETURNING chat_id, enabled, send_time" in fetchrow.call_args.args[0]
     d1_client.save_recap_settings.assert_awaited_once_with(ROW)
@@ -64,8 +66,10 @@ async def test_recap_writes_mirror_returned_row(call, d1_client: MagicMock) -> N
 @pytest.mark.asyncio
 async def test_mark_recap_sent_lost_race_does_not_mirror(d1_client: MagicMock) -> None:
     pool, _ = _pool_returning(None)
-    with patch.object(Database, "get_pool", new=AsyncMock(return_value=pool)), \
-         patch.object(database, "get_d1_api_client", new=AsyncMock(return_value=d1_client)):
+    with (
+        patch.object(Database, "get_pool", new=AsyncMock(return_value=pool)),
+        patch.object(database, "get_d1_api_client", new=AsyncMock(return_value=d1_client)),
+    ):
         claimed = await Database.mark_recap_sent(ROW["chat_id"], date(2026, 10, 5))
     assert claimed is False
     d1_client.save_recap_settings.assert_not_awaited()
@@ -74,8 +78,10 @@ async def test_mark_recap_sent_lost_race_does_not_mirror(d1_client: MagicMock) -
 @pytest.mark.asyncio
 async def test_mark_recap_sent_claims_without_d1() -> None:
     pool, _ = _pool_returning(ROW)
-    with patch.object(Database, "get_pool", new=AsyncMock(return_value=pool)), \
-         patch.object(database, "get_d1_api_client", new=AsyncMock(return_value=None)):
+    with (
+        patch.object(Database, "get_pool", new=AsyncMock(return_value=pool)),
+        patch.object(database, "get_d1_api_client", new=AsyncMock(return_value=None)),
+    ):
         assert await Database.mark_recap_sent(ROW["chat_id"], date(2026, 10, 5)) is True
 
 

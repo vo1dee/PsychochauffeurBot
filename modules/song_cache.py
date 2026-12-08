@@ -1,9 +1,8 @@
 import json
 import logging
 import os
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Optional
 
 logger = logging.getLogger(__name__)
 
@@ -23,29 +22,36 @@ class SongCache:
             logger.info(f"SongCache: no existing cache at {self._path}")
             return
         try:
-            with open(self._path, encoding='utf-8') as f:
+            with open(self._path, encoding="utf-8") as f:
                 self._data = json.load(f)
             logger.info(f"SongCache: loaded {len(self._data)} entries")
         except Exception as e:
             logger.warning(f"SongCache: load failed ({e}), starting empty")
             self._data = {}
 
-    def get(self, video_id: str) -> Optional[dict]:
+    def get(self, video_id: str) -> dict | None:
         return self._data.get(video_id)
 
-    def set(self, video_id: str, file_id: str, title: str, performer: Optional[str],
-            webpage_url: str, duration: Optional[int] = None) -> None:
+    def set(
+        self,
+        video_id: str,
+        file_id: str,
+        title: str,
+        performer: str | None,
+        webpage_url: str,
+        duration: int | None = None,
+    ) -> None:
         self._data[video_id] = {
-            'file_id': file_id,
-            'title': title,
-            'performer': performer,
-            'webpage_url': webpage_url,
-            'duration': duration,
-            'stored_at': datetime.utcnow().isoformat(),
+            "file_id": file_id,
+            "title": title,
+            "performer": performer,
+            "webpage_url": webpage_url,
+            "duration": duration,
+            "stored_at": datetime.now(UTC).isoformat(),
         }
         if len(self._data) > _CAP:
-            oldest = sorted(self._data.items(), key=lambda x: x[1].get('stored_at', ''))
-            for old_id, _ in oldest[:len(self._data) - _CAP]:
+            oldest = sorted(self._data.items(), key=lambda x: x[1].get("stored_at", ""))
+            for old_id, _ in oldest[: len(self._data) - _CAP]:
                 del self._data[old_id]
         self._save()
 
@@ -56,9 +62,9 @@ class SongCache:
             logger.info(f"SongCache: evicted stale entry {video_id}")
 
     def _save(self) -> None:
-        tmp = str(self._path) + '.tmp'
+        tmp = str(self._path) + ".tmp"
         try:
-            with open(tmp, 'w', encoding='utf-8') as f:
+            with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(self._data, f, ensure_ascii=False)
             os.replace(tmp, self._path)
         except Exception as e:

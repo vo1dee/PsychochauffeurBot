@@ -5,7 +5,8 @@ Contains handlers for speech-related functionality.
 """
 
 import logging
-from typing import Any, Dict
+from typing import Any
+
 from telegram import Update
 from telegram.ext import ContextTypes
 
@@ -22,25 +23,25 @@ async def speech_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     chat_type = update.effective_chat.type
     if not update.effective_user:
         return
-    args = context.args if hasattr(context, 'args') else []
-    
+    args = context.args if hasattr(context, "args") else []
+
     # Get service registry from bot application
     service_registry = None
-    if hasattr(context, 'application') and context.application and hasattr(context.application, 'bot_data'):
+    if hasattr(context, "application") and context.application and hasattr(context.application, "bot_data"):
         # Type annotation to help mypy understand the context structure
         app: Any = context.application
-        if hasattr(app, 'bot_data'):
-            service_registry = app.bot_data.get('service_registry')
-    
+        if hasattr(app, "bot_data"):
+            service_registry = app.bot_data.get("service_registry")
+
     if not service_registry:
         logger.warning("Service registry not available in context")
         if update.message:
             await update.message.reply_text("❌ Service registry not available.")
         return
-    
+
     # Get config manager service
-    config_manager = service_registry.get_service('config_manager')
-    
+    config_manager = service_registry.get_service("config_manager")
+
     speech_config = await get_speech_config(chat_id, chat_type, config_manager)
 
     overrides = speech_config.get("overrides", {})
@@ -71,16 +72,16 @@ async def speech_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         chat_type=chat_type,
         actor=telegram_actor(update.effective_user),
     )
-    
+
     if update.message:
         await update.message.reply_text(f"Speech recognition {'enabled' if enabled else 'disabled'}.")
 
 
-async def get_speech_config(chat_id: str, chat_type: str, config_manager: Any) -> Dict[str, Any]:
+async def get_speech_config(chat_id: str, chat_type: str, config_manager: Any) -> dict[str, Any]:
     """Get speech configuration for a chat."""
     config = await config_manager.get_config(chat_id, chat_type)
     # Explicitly type the return value to avoid Any return
-    result: Dict[str, Any] = config.get("config_modules", {}).get("speechmatics", {})
+    result: dict[str, Any] = config.get("config_modules", {}).get("speechmatics", {})
     return result
 
 
@@ -88,13 +89,13 @@ async def is_admin(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
     """Check if user is admin."""
     chat = update.effective_chat
     user = update.effective_user
-    
+
     if not chat or not user:
         return False
-        
-    if chat.type == 'private':
+
+    if chat.type == "private":
         return True
-        
+
     try:
         member = await context.bot.get_chat_member(chat.id, user.id)
         return member.status in {"administrator", "creator"}

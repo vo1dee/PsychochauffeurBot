@@ -6,12 +6,14 @@ for the PsychoChauffeur bot application.
 """
 
 import asyncio
+import inspect
 import logging
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, List, Optional, Type, TypeVar, Union
+from typing import Any, TypeVar
 
-T = TypeVar('T')
+T = TypeVar("T")
 
 logger = logging.getLogger(__name__)
 
@@ -33,10 +35,11 @@ class ServiceInterface(ABC):
 @dataclass
 class ServiceDescriptor:
     """Describes how a singleton service should be created and managed."""
-    service_type: Type[Any]
-    implementation: Union[Type[Any], Callable[..., Any]]
-    dependencies: Optional[List[str]] = None
-    factory: Optional[Callable[..., Any]] = None
+
+    service_type: type[Any]
+    implementation: type[Any] | Callable[..., Any]
+    dependencies: list[str] | None = None
+    factory: Callable[..., Any] | None = None
 
     def __post_init__(self) -> None:
         if self.dependencies is None:
@@ -47,12 +50,12 @@ class ServiceRegistry:
     """Central service registry for dependency injection and lifecycle management."""
 
     def __init__(self) -> None:
-        self._services: Dict[str, ServiceDescriptor] = {}
-        self._instances: Dict[str, Any] = {}
-        self._initialization_order: List[str] = []
+        self._services: dict[str, ServiceDescriptor] = {}
+        self._instances: dict[str, Any] = {}
+        self._initialization_order: list[str] = []
         self._initialized_services: set[str] = set()
 
-    def register_instance(self, name: str, instance: Any) -> 'ServiceRegistry':
+    def register_instance(self, name: str, instance: Any) -> "ServiceRegistry":
         """Register an existing instance as a singleton."""
         self._instances[name] = instance
         self._services[name] = ServiceDescriptor(
@@ -64,10 +67,10 @@ class ServiceRegistry:
     def register_singleton(
         self,
         name: str,
-        service_type: Type[T],
-        implementation: Optional[Union[Type[T], Callable[[], T]]] = None,
-        dependencies: Optional[List[str]] = None,
-    ) -> 'ServiceRegistry':
+        service_type: type[T],
+        implementation: type[T] | Callable[[], T] | None = None,
+        dependencies: list[str] | None = None,
+    ) -> "ServiceRegistry":
         """Register a singleton service that will be created once and reused."""
         self._services[name] = ServiceDescriptor(
             service_type=service_type,
@@ -79,10 +82,10 @@ class ServiceRegistry:
     def register_factory(
         self,
         name: str,
-        service_type: Type[T],
+        service_type: type[T],
         factory: Callable[..., T],
-        dependencies: Optional[List[str]] = None,
-    ) -> 'ServiceRegistry':
+        dependencies: list[str] | None = None,
+    ) -> "ServiceRegistry":
         """Register a singleton service created via a custom factory function."""
         self._services[name] = ServiceDescriptor(
             service_type=service_type,
@@ -105,10 +108,7 @@ class ServiceRegistry:
     def _create_service_instance(self, name: str, descriptor: ServiceDescriptor) -> Any:
         """Create a new service instance, resolving declared dependencies first."""
         try:
-            dependencies = {
-                dep_name: self.get_service(dep_name)
-                for dep_name in (descriptor.dependencies or [])
-            }
+            dependencies = {dep_name: self.get_service(dep_name) for dep_name in (descriptor.dependencies or [])}
 
             if descriptor.factory:
                 if dependencies:
@@ -134,7 +134,7 @@ class ServiceRegistry:
         """Topologically sort services based on declared dependencies."""
         visited: set[str] = set()
         temp_visited: set[str] = set()
-        order: List[str] = []
+        order: list[str] = []
 
         def visit(service_name: str) -> None:
             if service_name in temp_visited:
@@ -161,8 +161,8 @@ class ServiceRegistry:
         """Initialize a specific service if it defines an initialize method."""
         try:
             service = self.get_service(service_name)
-            if hasattr(service, 'initialize') and callable(getattr(service, 'initialize')):
-                if asyncio.iscoroutinefunction(service.initialize):
+            if hasattr(service, "initialize") and callable(service.initialize):
+                if inspect.iscoroutinefunction(service.initialize):
                     await service.initialize()
                 else:
                     service.initialize()
@@ -185,13 +185,13 @@ class ServiceRegistry:
             service = self._instances.get(service_name)
             if service is None:
                 return
-            if hasattr(service, 'shutdown') and callable(getattr(service, 'shutdown')):
-                if asyncio.iscoroutinefunction(service.shutdown):
+            if hasattr(service, "shutdown") and callable(service.shutdown):
+                if inspect.iscoroutinefunction(service.shutdown):
                     await asyncio.wait_for(service.shutdown(), timeout=5.0)
                 else:
                     service.shutdown()
             logger.info(f"Shutdown service: {service_name}")
-        except asyncio.TimeoutError:
+        except TimeoutError:
             logger.warning(f"Service '{service_name}' shutdown timed out")
         except Exception as e:
             logger.error(f"Failed to shutdown service '{service_name}': {e}")
@@ -200,7 +200,7 @@ class ServiceRegistry:
         """Check if a service is registered."""
         return name in self._services
 
-    def get_registered_services(self) -> List[str]:
+    def get_registered_services(self) -> list[str]:
         """Get list of all registered service names."""
         return list(self._services.keys())
 

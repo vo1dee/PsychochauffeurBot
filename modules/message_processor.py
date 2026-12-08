@@ -3,7 +3,7 @@ Message processing module for handling message-related operations.
 """
 
 from collections import OrderedDict
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 from telegram import Update
 from telegram.ext import CallbackContext
@@ -15,36 +15,34 @@ from modules.url_processor import extract_urls, modify_url
 MAX_TRACKED_USERS = 5000
 
 # Bounded per-user message history (LRU-evicted beyond MAX_TRACKED_USERS)
-last_user_messages: OrderedDict[int, Dict[str, str]] = OrderedDict()
+last_user_messages: OrderedDict[int, dict[str, str]] = OrderedDict()
 
 SPEECH_TRANSCRIPT_PREFIX = "🗣️ Recognized speech:"
 
 
 def needs_gpt_response(
     update: Update, context: CallbackContext[Any, Any, Any, Any], message_text: str
-) -> Tuple[bool, str]:
+) -> tuple[bool, str]:
     """Determine if a message needs a GPT response and what type of response it needs."""
     if extract_urls(message_text):
-        return False, ''
+        return False, ""
 
     bot_username = context.bot.username
-    is_private_chat = update.effective_chat and update.effective_chat.type == 'private'
+    is_private_chat = update.effective_chat and update.effective_chat.type == "private"
     mentioned = f"@{bot_username}" in message_text
-    contains_video_platform = any(
-        platform in message_text.lower() for platform in VideoPlatforms.SUPPORTED_PLATFORMS
-    )
+    contains_video_platform = any(platform in message_text.lower() for platform in VideoPlatforms.SUPPORTED_PLATFORMS)
     contains_modified_domain = any(domain in message_text for domain in LinkModification.DOMAINS)
 
     general_logger.info(
         f"GPT response check: bot_username={bot_username}, mentioned={mentioned}, is_private={is_private_chat}",
         extra={
-            'chat_id': update.effective_chat.id if update.effective_chat else 0,
-            'chattitle': (
+            "chat_id": update.effective_chat.id if update.effective_chat else 0,
+            "chattitle": (
                 update.effective_chat.title or f"Private_{update.effective_chat.id}"
                 if update.effective_chat
                 else "Unknown"
             ),
-            'username': (
+            "username": (
                 update.effective_user.username or f"ID:{update.effective_user.id}"
                 if update.effective_user
                 else "Unknown"
@@ -55,20 +53,18 @@ def needs_gpt_response(
     if mentioned:
         parts = message_text.split(f"@{bot_username}", 1)
         if parts[0].strip() or (len(parts) > 1 and parts[1].strip()):
-            return True, 'mention'
+            return True, "mention"
 
     if is_private_chat and not (contains_video_platform or contains_modified_domain):
-        return True, 'private'
+        return True, "private"
 
     if is_reply_to_bot_gpt_message(update, context):
-        return True, 'mention'
+        return True, "mention"
 
-    return False, ''
+    return False, ""
 
 
-def is_reply_to_bot_gpt_message(
-    update: Update, context: CallbackContext[Any, Any, Any, Any]
-) -> bool:
+def is_reply_to_bot_gpt_message(update: Update, context: CallbackContext[Any, Any, Any, Any]) -> bool:
     """Return whether the message replies to a bot message that continues a conversation."""
     message = update.message
     reply = message.reply_to_message if message else None
@@ -79,6 +75,7 @@ def is_reply_to_bot_gpt_message(
     if (reply.text or "").startswith(SPEECH_TRANSCRIPT_PREFIX):
         return True
     from modules.utils import chat_history_manager
+
     stored = chat_history_manager.find_message(update.effective_chat.id, reply.message_id)
     return bool(stored and stored.get("is_gpt"))
 
@@ -94,20 +91,20 @@ def update_message_history(user_id: int, message_text: str) -> None:
         if len(last_user_messages) > MAX_TRACKED_USERS:
             last_user_messages.popitem(last=False)
 
-    if 'current' in entry:
-        entry['previous'] = entry['current']
-    entry['current'] = message_text
+    if "current" in entry:
+        entry["previous"] = entry["current"]
+    entry["current"] = message_text
 
 
-def get_previous_message(user_id: int) -> Optional[str]:
+def get_previous_message(user_id: int) -> str | None:
     """Get the previous message for a user."""
-    return last_user_messages.get(user_id, {}).get('previous')
+    return last_user_messages.get(user_id, {}).get("previous")
 
 
-def process_message_content(message_text: str) -> Tuple[str, List[str]]:
+def process_message_content(message_text: str) -> tuple[str, list[str]]:
     """Process message content to extract and modify URLs."""
     urls = extract_urls(message_text)
-    modified_links: List[str] = []
+    modified_links: list[str] = []
     cleaned_text = message_text
 
     for url in urls:
@@ -121,11 +118,11 @@ def process_message_content(message_text: str) -> Tuple[str, List[str]]:
 
 def should_restrict_user(
     message_text: str,
-    ban_words: Optional[List[str]] = None,
-    ban_symbols: Optional[List[str]] = None,
+    ban_words: list[str] | None = None,
+    ban_symbols: list[str] | None = None,
 ) -> bool:
     """Check if a user should be restricted based on message content."""
-    prohibited_chars = {'Ы', 'ы', 'Ъ', 'ъ', 'Э', 'э', 'Ё', 'ё'}
+    prohibited_chars = {"Ы", "ы", "Ъ", "ъ", "Э", "э", "Ё", "ё"}
     if any(char in message_text for char in prohibited_chars):
         return True
 

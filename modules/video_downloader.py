@@ -1,44 +1,52 @@
 import asyncio
-import random
-import os
-import logging
-import aiohttp
-import re
-import json
 import base64
 import html as html_lib
-import uuid
+import json
+import logging
+import os
+import random
+import re
 import shutil
 import subprocess
 import time
-from pathlib import Path
-from urllib.parse import urljoin, urlparse, parse_qs, unquote
-from typing import Optional, Tuple, List, Dict, Any, Callable, TypedDict, cast
+import uuid
 from asyncio import Semaphore
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from enum import Enum
+from pathlib import Path
+from typing import Any, TypedDict
+from urllib.parse import parse_qs, unquote, urljoin, urlparse
+
+import aiofiles
+import aiohttp
+from dotenv import load_dotenv
 from telegram import (
-    Update,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
     InlineQueryResultArticle,
     InputTextMessageContent,
-    InlineKeyboardMarkup,
-    InlineKeyboardButton,
+    Update,
 )
 from telegram.constants import ChatAction
 from telegram.error import BadRequest
-from telegram.ext import ContextTypes, MessageHandler, filters, InlineQueryHandler
+from telegram.ext import ContextTypes, InlineQueryHandler, MessageHandler, filters
+
+from modules import privacy, social_images
 from modules.chat_action import chat_action as _chat_action
 from modules.const import (
-    VideoPlatforms,
-    InstagramConfig,
     MUSIC_DIR,
     SONG_CACHE_PATH,
     VIDEO_CACHE_PATH,
+    InstagramConfig,
+    VideoPlatforms,
 )
-from modules.song_cache import SongCache
-from modules import social_images
+from modules.logger import (
+    error_logger,
+    general_logger,  # Import new functions
+)
 from modules.social_images import ImagePost
-from modules.video_cache import VideoCache
+from modules.song_cache import SongCache
 from modules.telegram_files import (
     close_media_input,
     max_upload_bytes,
@@ -47,16 +55,7 @@ from modules.telegram_files import (
     upload_timeouts,
 )
 from modules.utils import extract_urls
-from modules import privacy
-from modules.logger import (
-    TelegramErrorHandler,
-    general_logger,
-    chat_logger,
-    error_logger,
-    init_telegram_error_handler,
-    shutdown_logging,  # Import new functions
-)
-from dotenv import load_dotenv
+from modules.video_cache import VideoCache
 
 logger = logging.getLogger(__name__)
 
@@ -80,12 +79,42 @@ _SERVICE_DOWNLOAD_BUDGET = float(os.getenv("SERVICE_DOWNLOAD_BUDGET", "45"))
 _VIDEO_DOWNLOAD_TIMEOUT = float(os.getenv("VIDEO_DOWNLOAD_TIMEOUT", "240"))
 # Concurrency cap for video/audio downloads (default 2 for 1 GB VM safety).
 MAX_CONCURRENT_DOWNLOADS = max(1, int(os.getenv("MAX_CONCURRENT_DOWNLOADS", "2")))
+_PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+async def _path_exists(path: str) -> bool:
+    return await asyncio.to_thread(os.path.exists, path)
+
+
+async def _path_getsize(path: str) -> int:
+    return await asyncio.to_thread(os.path.getsize, path)
+
+
+def _abspath_sync(path: str) -> str:
+    return os.path.abspath(path)
+
+
+def _expanduser_sync(path: str) -> str:
+    return os.path.expanduser(path)
+
+
+async def _path_abspath(path: str) -> str:
+    return await asyncio.to_thread(_abspath_sync, path)
+
+
+async def _yt_dlp_env() -> dict[str, str]:
+    """Return subprocess environment with ~/.deno/bin on PATH when present."""
+    env = os.environ.copy()
+    deno_path = await asyncio.to_thread(_expanduser_sync, "~/.deno/bin")
+    if await _path_exists(deno_path):
+        env["PATH"] = f"{deno_path}:{env.get('PATH', '')}"
+    return env
 
 
 class DownloadStrategy(TypedDict):
     name: str
     format: str
-    args: List[str]
+    args: list[str]
 
 
 class Platform(Enum):
@@ -96,11 +125,11 @@ class Platform(Enum):
 @dataclass
 class DownloadConfig:
     format: str
-    headers: Optional[Dict[str, str]] = None
-    cookies: Optional[Dict[str, str]] = None
-    max_height: Optional[int] = None
+    headers: dict[str, str] | None = None
+    cookies: dict[str, str] | None = None
+    max_height: int | None = None
     max_retries: int = 3
-    extra_args: Optional[List[str]] = None
+    extra_args: list[str] | None = None
 
 
 class LowConfidenceMatchError(Exception):
@@ -121,9 +150,7 @@ class VideoDownloader:
         def clean(s):
             return s.strip() if isinstance(s, str) else None
 
-        def drop_artist_prefix(
-            artist_name: Optional[str], track_name: Optional[str]
-        ) -> Optional[str]:
+        def drop_artist_prefix(artist_name: str | None, track_name: str | None) -> str | None:
             """Remove duplicated artist prefix from track title."""
             if not artist_name or not track_name:
                 return track_name
@@ -136,12 +163,7 @@ class VideoDownloader:
         def collapse_duplicate_title_artist_prefix(title_name: str) -> str:
             """Collapse titles like 'Artist - Artist - Song' to 'Artist - Song'."""
             parts = [p.strip() for p in title_name.split(" - ")]
-            while (
-                len(parts) >= 3
-                and parts[0]
-                and parts[1]
-                and parts[0].casefold() == parts[1].casefold()
-            ):
+            while len(parts) >= 3 and parts[0] and parts[1] and parts[0].casefold() == parts[1].casefold():
                 parts = [parts[0]] + parts[2:]
             return " - ".join(parts)
 
@@ -176,13 +198,8 @@ class VideoDownloader:
         title = collapse_duplicate_title_artist_prefix(title)
 
         # Strip ' - Topic' / 'VEVO' from uploader
-        uploader_clean = _re.sub(
-            r"\s*-\s*Topic\s*$", "", uploader, flags=_re.IGNORECASE
-        ).strip()
-        uploader_clean = (
-            _re.sub(r"VEVO\s*$", "", uploader_clean, flags=_re.IGNORECASE).strip()
-            or uploader_clean
-        )
+        uploader_clean = _re.sub(r"\s*-\s*Topic\s*$", "", uploader, flags=_re.IGNORECASE).strip()
+        uploader_clean = _re.sub(r"VEVO\s*$", "", uploader_clean, flags=_re.IGNORECASE).strip() or uploader_clean
 
         # Priority 1: structured artist + track fields
         if artist and track:
@@ -208,14 +225,10 @@ class VideoDownloader:
         return display, None, webpage_url
 
     @staticmethod
-    def _normalize_telegram_audio_metadata(
-        title: Optional[str], performer: Optional[str]
-    ) -> Tuple[str, Optional[str]]:
+    def _normalize_telegram_audio_metadata(title: str | None, performer: str | None) -> tuple[str, str | None]:
         """Ensure Telegram audio card doesn't duplicate performer in title."""
         normalized_title = (title or "Audio").strip() or "Audio"
-        normalized_performer = (
-            performer.strip() if isinstance(performer, str) else performer
-        )
+        normalized_performer = performer.strip() if isinstance(performer, str) else performer
         if normalized_performer:
             pattern = rf"^\s*{re.escape(normalized_performer)}\s*[-–—:]\s*(.+)$"
             match = re.match(pattern, normalized_title, flags=re.IGNORECASE)
@@ -226,22 +239,22 @@ class VideoDownloader:
     def __init__(
         self,
         download_path: str = "downloads",
-        extract_urls_func: Optional[Callable[..., Any]] = None,
-        config_manager: Optional[Any] = None,
+        extract_urls_func: Callable[..., Any] | None = None,
+        config_manager: Any | None = None,
     ) -> None:
         self.supported_platforms = VideoPlatforms.SUPPORTED_PLATFORMS
         self.download_path = os.path.abspath(download_path)
-        self.extract_urls = extract_urls_func
         self.config_manager = config_manager
 
         # Check if extract_urls_func is callable
-        if self.extract_urls is None or not callable(self.extract_urls):
+        if extract_urls_func is None or not callable(extract_urls_func):
             error_logger.error("extract_urls_func is not provided or not callable.")
             raise ValueError("extract_urls_func must be a callable function.")
+        self.extract_urls: Callable[..., Any] = extract_urls_func
 
         self.yt_dlp_path = self._get_yt_dlp_path()
         # Lazily probed: whether yt-dlp can impersonate browsers (needs curl_cffi)
-        self._impersonation_available: Optional[bool] = None
+        self._impersonation_available: bool | None = None
 
         # Service configuration - use environment variables with fallback
         self.service_url = os.getenv("YTDL_SERVICE_URL", "https://ytdl.vo1dee.com")
@@ -258,7 +271,7 @@ class VideoDownloader:
         self._init_download_path()
         self._verify_yt_dlp()
         self._download_semaphore = Semaphore(MAX_CONCURRENT_DOWNLOADS)
-        self.last_download: Dict[str, Any] = {}
+        self.last_download: dict[str, Any] = {}
 
         # Song file_id cache (persists across restarts)
         self.song_cache = SongCache(SONG_CACHE_PATH)
@@ -266,9 +279,9 @@ class VideoDownloader:
 
         # tikwm allows ~1 request/second; one TikTok link can need its data
         # several times (photo check, title, fallback), so share one response.
-        self._tikwm_cache: Dict[str, Tuple[float, Dict[str, Any]]] = {}
+        self._tikwm_cache: dict[str, tuple[float, dict[str, Any]]] = {}
         # Pending "send the sound" buttons for TikTok photo posts, by hash.
-        self._post_audio_requests: Dict[str, Dict[str, Any]] = {}
+        self._post_audio_requests: dict[str, dict[str, Any]] = {}
 
         # Platform-specific download configurations
         self.platform_configs = {
@@ -353,7 +366,7 @@ class VideoDownloader:
             ],
         )
 
-    def _load_api_key(self) -> Optional[str]:
+    def _load_api_key(self) -> str | None:
         """Load API key from environment variable or file."""
         # First try environment variable
         api_key = os.getenv("YTDL_SERVICE_API_KEY")
@@ -364,7 +377,7 @@ class VideoDownloader:
         try:
             api_key_path = "/opt/ytdl_service/api_key.txt"
             if os.path.exists(api_key_path):
-                with open(api_key_path, "r") as f:
+                with open(api_key_path) as f:
                     return f.read().strip()
         except Exception as e:
             error_logger.error(f"Failed to read API key file: {str(e)}")
@@ -375,9 +388,7 @@ class VideoDownloader:
     async def _check_service_health(self) -> bool:
         """Check if the download service is available."""
         if not self.service_url or not self.api_key:
-            error_logger.error(
-                "Service health check failed: URL or API key not configured."
-            )
+            error_logger.error("Service health check failed: URL or API key not configured.")
             error_logger.error(f"   YTDL_SERVICE_URL: {self.service_url}")
             error_logger.error(
                 f"   YTDL_SERVICE_API_KEY: {'***' + self.api_key[-4:] if self.api_key and len(self.api_key) > 4 else 'Not set'}"
@@ -394,41 +405,29 @@ class VideoDownloader:
                 async with session.get(
                     health_url,
                     headers=headers,
-                    timeout=_SERVICE_HEALTH_TIMEOUT,
+                    timeout=aiohttp.ClientTimeout(total=_SERVICE_HEALTH_TIMEOUT),
                 ) as response:
                     if response.status == 200:
                         try:
                             data = await response.json()
                             error_logger.info("✅ Service health check successful.")
-                            error_logger.info(
-                                f"   Service status: {data.get('status', 'unknown')}"
-                            )
-                            error_logger.info(
-                                f"   yt-dlp version: {data.get('yt_dlp_version', 'unknown')}"
-                            )
-                            error_logger.info(
-                                f"   FFmpeg available: {data.get('ffmpeg_available', 'unknown')}"
-                            )
+                            error_logger.info(f"   Service status: {data.get('status', 'unknown')}")
+                            error_logger.info(f"   yt-dlp version: {data.get('yt_dlp_version', 'unknown')}")
+                            error_logger.info(f"   FFmpeg available: {data.get('ffmpeg_available', 'unknown')}")
                             return True
                         except Exception as json_error:
-                            error_logger.warning(
-                                f"Service responded 200 but JSON parsing failed: {json_error}"
-                            )
+                            error_logger.warning(f"Service responded 200 but JSON parsing failed: {json_error}")
                             return True  # Still consider it healthy if it responds
                     else:
                         response_text = await response.text()
-                        error_logger.warning(
-                            f"❌ Service health check failed with status {response.status}"
-                        )
+                        error_logger.warning(f"❌ Service health check failed with status {response.status}")
                         error_logger.warning(f"   Response: {response_text[:200]}...")
                         return False
         except aiohttp.ClientConnectorError as e:
             error_logger.error(f"❌ Service health check - connection failed: {e}")
-            error_logger.error(
-                f"   This usually means the service is not running or not accessible"
-            )
+            error_logger.error("   This usually means the service is not running or not accessible")
             return False
-        except asyncio.TimeoutError:
+        except TimeoutError:
             # Direct yt-dlp is bot-blocked by YouTube from the server, so the service is the
             # only path that works: try it anyway instead of giving up on a slow /health.
             error_logger.warning(
@@ -443,12 +442,10 @@ class VideoDownloader:
         self,
         url: str,
         format: str = "bestvideo[height<=1080][ext=mp4]+bestaudio/best[height<=1080][ext=mp4]/best[ext=mp4]",
-    ) -> Tuple[Optional[str], Optional[str]]:
+    ) -> tuple[str | None, str | None]:
         """Download video using the local service with enhanced retry logic."""
         if not self.service_url or not self.api_key:
-            error_logger.warning(
-                "Skipping service download: no service URL or API key configured."
-            )
+            error_logger.warning("Skipping service download: no service URL or API key configured.")
             return None, None
 
         headers = {"X-API-Key": self.api_key}
@@ -476,9 +473,7 @@ class VideoDownloader:
                             "bestvideo+bestaudio/best",  # More explicit
                             "best[ext=mp4][height<=720]/best[ext=mp4]/best",  # Lower quality fallback
                         ]
-                        current_format = retry_formats[
-                            min(attempt - 1, len(retry_formats) - 1)
-                        ]
+                        current_format = retry_formats[min(attempt - 1, len(retry_formats) - 1)]
                         payload = {"url": url, "format": current_format}
                         error_logger.info(f"   Using retry format: {current_format}")
                     else:
@@ -489,7 +484,7 @@ class VideoDownloader:
                             download_url,
                             json=payload,
                             headers=headers,
-                            timeout=120,
+                            timeout=aiohttp.ClientTimeout(total=120),
                         ) as response:
                             error_logger.info(f"   Response status: {response.status}")
 
@@ -511,14 +506,10 @@ class VideoDownloader:
                                         error_logger.info(
                                             f"   Direct download completed: {data.get('title', 'Unknown title')}"
                                         )
-                                        return await self._fetch_service_file(
-                                            session, data, headers
-                                        )
+                                        return await self._fetch_service_file(session, data, headers)
                                 else:
                                     error_message = data.get("error", "Unknown error")
-                                    error_logger.error(
-                                        f"   Service reported failure: {error_message}"
-                                    )
+                                    error_logger.error(f"   Service reported failure: {error_message}")
 
                                     # YouTube may expose no mp4 formats (or only muxed
                                     # ones) for a session: retry with any format.
@@ -542,33 +533,20 @@ class VideoDownloader:
                                             f"   Instagram-specific error detected, will retry: {error_message}"
                                         )
                                         if attempt < max_attempts - 1:
-                                            await asyncio.sleep(
-                                                self._calculate_retry_delay(
-                                                    attempt, is_instagram
-                                                )
-                                            )
+                                            await asyncio.sleep(self._calculate_retry_delay(attempt, is_instagram))
                                             continue
                                     return None, None
                             elif response.status in [502, 503, 504]:
                                 error_logger.warning(
                                     f"   Service unavailable (HTTP {response.status}). Retrying in {self._calculate_retry_delay(attempt, is_instagram)}s..."
                                 )
-                                await asyncio.sleep(
-                                    self._calculate_retry_delay(attempt, is_instagram)
-                                )
+                                await asyncio.sleep(self._calculate_retry_delay(attempt, is_instagram))
                             elif response.status == 403:
-                                error_logger.error(
-                                    f"   Authentication failed (HTTP 403) - check API key"
-                                )
+                                error_logger.error("   Authentication failed (HTTP 403) - check API key")
                                 return None, None
                             elif response.status == 429:  # Rate limiting
-                                retry_delay = (
-                                    self._calculate_retry_delay(attempt, is_instagram)
-                                    * 2
-                                )
-                                error_logger.warning(
-                                    f"   Rate limited (HTTP 429). Retrying in {retry_delay}s..."
-                                )
+                                retry_delay = self._calculate_retry_delay(attempt, is_instagram) * 2
+                                error_logger.warning(f"   Rate limited (HTTP 429). Retrying in {retry_delay}s...")
                                 await asyncio.sleep(retry_delay)
                             else:
                                 response_text = await response.text()
@@ -583,41 +561,25 @@ class VideoDownloader:
                                 # For Instagram, retry on transient HTTP errors
                                 if is_instagram and response.status in [400, 500]:
                                     if attempt < max_attempts - 1:
-                                        await asyncio.sleep(
-                                            self._calculate_retry_delay(
-                                                attempt, is_instagram
-                                            )
-                                        )
+                                        await asyncio.sleep(self._calculate_retry_delay(attempt, is_instagram))
                                         continue
                                 return None, None
                     except aiohttp.ClientConnectorError as e:
-                        error_logger.error(
-                            f"   Connection error on attempt {attempt + 1}: {e}"
-                        )
+                        error_logger.error(f"   Connection error on attempt {attempt + 1}: {e}")
                         if attempt < max_attempts - 1:
-                            retry_delay = self._calculate_retry_delay(
-                                attempt, is_instagram
-                            )
+                            retry_delay = self._calculate_retry_delay(attempt, is_instagram)
                             error_logger.info(f"   Retrying in {retry_delay}s...")
                             await asyncio.sleep(retry_delay)
-                    except asyncio.TimeoutError:
-                        error_logger.error(
-                            f"   Timeout on attempt {attempt + 1} (120s limit)"
-                        )
+                    except TimeoutError:
+                        error_logger.error(f"   Timeout on attempt {attempt + 1} (120s limit)")
                         if attempt < max_attempts - 1:
-                            retry_delay = self._calculate_retry_delay(
-                                attempt, is_instagram
-                            )
+                            retry_delay = self._calculate_retry_delay(attempt, is_instagram)
                             error_logger.info(f"   Retrying in {retry_delay}s...")
                             await asyncio.sleep(retry_delay)
                     except Exception as e:
-                        error_logger.error(
-                            f"   Unexpected error on attempt {attempt + 1}: {e}"
-                        )
+                        error_logger.error(f"   Unexpected error on attempt {attempt + 1}: {e}")
                         if attempt < max_attempts - 1:
-                            await asyncio.sleep(
-                                self._calculate_retry_delay(attempt, is_instagram)
-                            )
+                            await asyncio.sleep(self._calculate_retry_delay(attempt, is_instagram))
         except Exception as e:
             error_logger.error(f"❌ Service session creation failed: {e}")
             return None, None
@@ -643,8 +605,8 @@ class VideoDownloader:
         return min(delay, max_delay)
 
     async def _poll_service_for_completion(
-        self, session: aiohttp.ClientSession, download_id: str, headers: Dict[str, str]
-    ) -> Tuple[Optional[str], Optional[str]]:
+        self, session: aiohttp.ClientSession, download_id: str, headers: dict[str, str]
+    ) -> tuple[str | None, str | None]:
         """Poll the service for download completion."""
         if not self.service_url:
             return None, None
@@ -656,15 +618,11 @@ class VideoDownloader:
                     if status_response.status == 200:
                         status_data = await status_response.json()
                         if status_data.get("status") == "completed":
-                            return await self._fetch_service_file(
-                                session, status_data, headers
-                            )
+                            return await self._fetch_service_file(session, status_data, headers)
                         elif status_data.get("status") == "failed":
-                            error_logger.error(
-                                f"Background download failed: {status_data.get('error')}"
-                            )
+                            error_logger.error(f"Background download failed: {status_data.get('error')}")
                             return None, None
-            except (aiohttp.ClientError, asyncio.TimeoutError) as e:
+            except (TimeoutError, aiohttp.ClientError) as e:
                 error_logger.error(f"Polling failed: {e}")
                 return None, None
         error_logger.error("Background download timed out.")
@@ -673,36 +631,32 @@ class VideoDownloader:
     async def _fetch_service_file(
         self,
         session: aiohttp.ClientSession,
-        data: Dict[str, Any],
-        headers: Dict[str, str],
-    ) -> Tuple[Optional[str], Optional[str]]:
+        data: dict[str, Any],
+        headers: dict[str, str],
+    ) -> tuple[str | None, str | None]:
         """Fetch the downloaded file from the service."""
         service_file_path = data.get("file_path")
         if not service_file_path or not self.service_url:
             return None, None
 
-        file_url = urljoin(
-            self.service_url, f"files/{os.path.basename(service_file_path)}"
-        )
-        local_file = os.path.join(
-            self.download_path, os.path.basename(service_file_path)
-        )
+        file_url = urljoin(self.service_url, f"files/{os.path.basename(service_file_path)}")
+        local_file = os.path.join(self.download_path, os.path.basename(service_file_path))
 
         try:
             async with session.get(file_url, headers=headers) as file_response:
                 if file_response.status == 200:
-                    with open(local_file, "wb") as f:
+                    async with aiofiles.open(local_file, "wb") as f:
                         async for chunk in file_response.content.iter_chunked(8192):
-                            f.write(chunk)
+                            await f.write(chunk)
                     video_title = data.get("title", "Video")
                     return local_file, video_title
-        except (aiohttp.ClientError, asyncio.TimeoutError) as e:
+        except (TimeoutError, aiohttp.ClientError) as e:
             error_logger.error(f"File fetch failed: {e}")
         return None, None
 
     async def download_video(
-        self, url: str, chat_id: Optional[str] = None, chat_type: Optional[str] = None
-    ) -> Tuple[Optional[str], Optional[str]]:
+        self, url: str, chat_id: str | None = None, chat_type: str | None = None
+    ) -> tuple[str | None, str | None]:
         async with self._download_semaphore:
             try:
                 url = url.strip().strip("\\")
@@ -710,10 +664,10 @@ class VideoDownloader:
                     error_logger.info(f"Story URL detected and skipped: {url}")
                     return None, None
 
-                current_download_path = os.path.abspath(self.download_path)
+                current_download_path = await _path_abspath(self.download_path)
 
                 # Ensure the download directory exists
-                os.makedirs(current_download_path, exist_ok=True)
+                await asyncio.to_thread(os.makedirs, current_download_path, exist_ok=True)
 
                 platform = self._get_platform(url)
                 is_youtube_shorts = "youtube.com/shorts" in url.lower()
@@ -730,39 +684,33 @@ class VideoDownloader:
 
                 # Prioritize service for YouTube, Instagram, and other problematic platforms
                 if is_youtube or is_instagram:
-                    error_logger.info(
-                        f"🎬 Processing {'YouTube' if is_youtube else 'Instagram'} URL: {url}"
-                    )
+                    error_logger.info(f"🎬 Processing {'YouTube' if is_youtube else 'Instagram'} URL: {url}")
                     error_logger.info(
                         f"   URL type: {'Shorts' if is_youtube_shorts else 'Clips' if is_youtube_clips else 'Regular'}"
                     )
 
                     # Try service first
-                    error_logger.info(f"🔧 Checking service availability...")
+                    error_logger.info("🔧 Checking service availability...")
                     if await self._check_service_health():
                         try:
                             result = await asyncio.wait_for(
                                 self._download_from_service(url),
                                 timeout=_SERVICE_DOWNLOAD_BUDGET,
                             )
-                        except asyncio.TimeoutError:
+                        except TimeoutError:
                             error_logger.warning(
                                 f"⏱️ Service download exceeded {_SERVICE_DOWNLOAD_BUDGET:.0f}s for: {url}"
                             )
                             result = None
                         if result and result[0]:
-                            error_logger.info(
-                                f"✅ Service download successful for: {url}"
-                            )
+                            error_logger.info(f"✅ Service download successful for: {url}")
                             return result
                         else:
                             error_logger.warning(
                                 f"⚠️ Service download failed for: {url}, falling back to direct strategies"
                             )
                     else:
-                        error_logger.warning(
-                            f"⚠️ Service unavailable for: {url}, using direct strategies"
-                        )
+                        error_logger.warning(f"⚠️ Service unavailable for: {url}, using direct strategies")
 
                 # For TikTok, use direct download
                 if platform == Platform.TIKTOK:
@@ -770,9 +718,7 @@ class VideoDownloader:
 
                 # For YouTube, try multiple strategies
                 if is_youtube:
-                    return await self._download_youtube_with_strategies(
-                        url, is_youtube_shorts, is_youtube_clips
-                    )
+                    return await self._download_youtube_with_strategies(url, is_youtube_shorts, is_youtube_clips)
 
                 # For Instagram, try multiple strategies
                 if is_instagram:
@@ -780,9 +726,7 @@ class VideoDownloader:
 
                 # For other platforms, use direct download
                 config = self.platform_configs.get(platform)
-                return await self._download_generic(
-                    url, platform, config, current_download_path
-                )
+                return await self._download_generic(url, platform, config, current_download_path)
 
             except Exception as e:
                 error_logger.error(f"Download error for {url}: {e}")
@@ -790,14 +734,10 @@ class VideoDownloader:
 
     async def _download_youtube_with_strategies(
         self, url: str, is_shorts: bool = False, is_clips: bool = False
-    ) -> Tuple[Optional[str], Optional[str]]:
+    ) -> tuple[str | None, str | None]:
         """Download YouTube video using multiple fallback strategies."""
-        error_logger.info(
-            f"🎯 Starting YouTube download with multiple strategies for: {url}"
-        )
-        error_logger.info(
-            f"   Type: {'Shorts' if is_shorts else 'Clips' if is_clips else 'Regular'}"
-        )
+        error_logger.info(f"🎯 Starting YouTube download with multiple strategies for: {url}")
+        error_logger.info(f"   Type: {'Shorts' if is_shorts else 'Clips' if is_clips else 'Regular'}")
 
         # Define strategies in order of preference. yt-dlp's own client selection
         # (with a JS runtime available to solve challenges) is the most reliable;
@@ -877,7 +817,7 @@ class VideoDownloader:
 
             try:
                 result = await self._try_youtube_strategy(url, strategy)
-                if result and result[0]:
+                if result[0]:
                     error_logger.info(f"✅ Strategy '{strategy['name']}' succeeded!")
                     return result
                 else:
@@ -888,25 +828,17 @@ class VideoDownloader:
         error_logger.error(f"❌ All YouTube strategies failed for {url}")
         return None, None
 
-    async def _download_instagram_with_strategies(
-        self, url: str
-    ) -> Tuple[Optional[str], Optional[str]]:
+    async def _download_instagram_with_strategies(self, url: str) -> tuple[str | None, str | None]:
         """Download Instagram video using multiple fallback strategies."""
-        error_logger.info(
-            f"📸 Starting Instagram download with multiple strategies for: {url}"
-        )
+        error_logger.info(f"📸 Starting Instagram download with multiple strategies for: {url}")
 
         # Check for cookies file
-        cookies_path = os.path.join(
-            os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "cookies.txt"
-        )
-        has_cookies = os.path.exists(cookies_path)
+        cookies_path = os.path.join(_PROJECT_ROOT, "cookies.txt")
+        has_cookies = await _path_exists(cookies_path)
         if has_cookies:
             error_logger.info(f"🍪 Using Instagram cookies from {cookies_path}")
         else:
-            error_logger.warning(
-                "⚠️ No cookies.txt found for Instagram. Some videos may require login."
-            )
+            error_logger.warning("⚠️ No cookies.txt found for Instagram. Some videos may require login.")
 
         # Define Instagram-specific strategies
         strategies = [
@@ -918,7 +850,7 @@ class VideoDownloader:
                     "--user-agent",
                     InstagramConfig.USER_AGENTS[2],
                     "--add-header",
-                    f"X-IG-App-ID:936619743392459",
+                    "X-IG-App-ID:936619743392459",
                     "--add-header",
                     "X-IG-WWW-Claim:0",
                     "--add-header",
@@ -977,7 +909,7 @@ class VideoDownloader:
                     "--user-agent",
                     InstagramConfig.USER_AGENTS[2],
                     "--add-header",
-                    f"X-IG-App-ID:936619743392459",
+                    "X-IG-App-ID:936619743392459",
                     "--add-header",
                     "X-IG-WWW-Claim:0",
                     "--add-header",
@@ -1003,37 +935,25 @@ class VideoDownloader:
 
         # Try each strategy
         for i, strategy in enumerate(strategies, 1):
-            error_logger.info(
-                f"📋 Trying Instagram strategy {i}/{len(strategies)}: {strategy['name']}"
-            )
+            error_logger.info(f"📋 Trying Instagram strategy {i}/{len(strategies)}: {strategy['name']}")
 
             try:
                 result = await self._try_instagram_strategy(url, strategy)
-                if result and result[0] == "__no_video__":
-                    error_logger.info(
-                        "📷 No video in post — falling back to image extraction"
-                    )
+                if result[0] == "__no_video__":
+                    error_logger.info("📷 No video in post — falling back to image extraction")
                     return await self._fetch_instagram_image(url)
-                elif result and result[0]:
-                    error_logger.info(
-                        f"✅ Instagram strategy '{strategy['name']}' succeeded!"
-                    )
+                elif result[0]:
+                    error_logger.info(f"✅ Instagram strategy '{strategy['name']}' succeeded!")
                     return result
                 else:
-                    error_logger.warning(
-                        f"❌ Instagram strategy '{strategy['name']}' failed"
-                    )
+                    error_logger.warning(f"❌ Instagram strategy '{strategy['name']}' failed")
             except Exception as e:
-                error_logger.error(
-                    f"❌ Instagram strategy '{strategy['name']}' error: {e}"
-                )
+                error_logger.error(f"❌ Instagram strategy '{strategy['name']}' error: {e}")
 
         error_logger.error(f"❌ All Instagram strategies failed for {url}")
         return await self._fetch_instagram_image(url)
 
-    async def _try_instagram_strategy(
-        self, url: str, strategy: Dict[str, Any]
-    ) -> Tuple[Optional[str], Optional[str]]:
+    async def _try_instagram_strategy(self, url: str, strategy: dict[str, Any]) -> tuple[str | None, str | None]:
         """Try a single Instagram download strategy."""
         unique_filename = f"instagram_{uuid.uuid4().hex[:8]}.mp4"
         output_path = os.path.join(self.download_path, unique_filename)
@@ -1070,8 +990,8 @@ class VideoDownloader:
 
             stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=60.0)
 
-            if process.returncode == 0 and os.path.exists(output_path):
-                file_size = os.path.getsize(output_path)
+            if process.returncode == 0 and await _path_exists(output_path):
+                file_size = await _path_getsize(output_path)
                 error_logger.info(f"   ✅ Downloaded {file_size} bytes")
 
                 # Get title
@@ -1079,45 +999,37 @@ class VideoDownloader:
                 return output_path, title
             else:
                 stderr_text = stderr.decode(errors="replace")
-                error_logger.warning(
-                    f"   ❌ Process failed (code {process.returncode})"
-                )
+                error_logger.warning(f"   ❌ Process failed (code {process.returncode})")
                 # The actionable "ERROR:" lines come last; the head is warnings.
-                error_lines = [
-                    line for line in stderr_text.splitlines() if "ERROR" in line
-                ]
-                error_logger.warning(
-                    f"   Error: {' | '.join(error_lines[-3:]) or stderr_text[-500:]}"
-                )
+                error_lines = [line for line in stderr_text.splitlines() if "ERROR" in line]
+                error_logger.warning(f"   Error: {' | '.join(error_lines[-3:]) or stderr_text[-500:]}")
                 if "there is no video in this post" in stderr_text.lower():
                     return "__no_video__", None
                 return None, None
 
-        except asyncio.TimeoutError:
-            error_logger.warning(f"   ⏰ Strategy timed out after 60 seconds")
+        except TimeoutError:
+            error_logger.warning("   ⏰ Strategy timed out after 60 seconds")
             return None, None
         except Exception as e:
             error_logger.error(f"   ❌ Strategy execution error: {e}")
             return None, None
         finally:
             # Clean up any partial files
-            if os.path.exists(output_path):
+            if await _path_exists(output_path):
                 try:
                     # Only remove if download failed
                     success = (
                         process is not None
                         and hasattr(process, "returncode")
                         and process.returncode == 0
-                        and os.path.getsize(output_path) > 0
+                        and await _path_getsize(output_path) > 0
                     )
                     if not success:
-                        os.remove(output_path)
+                        await asyncio.to_thread(os.remove, output_path)
                 except Exception:
                     pass  # cleanup
 
-    async def _fetch_instagram_image(
-        self, url: str
-    ) -> Tuple[Optional[str], Optional[str]]:
+    async def _fetch_instagram_image(self, url: str) -> tuple[str | None, str | None]:
         """Extract and download the full-quality image from an Instagram photo-only post.
 
         Uses the /embed/ page which returns CDN URLs up to 1080px without JS execution.
@@ -1145,7 +1057,7 @@ class VideoDownloader:
             "Accept-Language": "en-US,en;q=0.9",
         }
 
-        image_url: Optional[str] = None
+        image_url: str | None = None
 
         try:
             async with aiohttp.ClientSession() as session:
@@ -1159,9 +1071,7 @@ class VideoDownloader:
 
             if html_text:
                 # Prefer the highest-res CDN URL — look for p1080x1080, then p750x750, p640x640
-                all_cdn = re.findall(
-                    r"https://scontent[^\s\"'<>\\]+\.jpg[^\s\"'<>\\]*", html_text
-                )
+                all_cdn = re.findall(r"https://scontent[^\s\"'<>\\]+\.jpg[^\s\"'<>\\]*", html_text)
                 decoded = [html_lib.unescape(u) for u in all_cdn]
 
                 def _quality_score(u: str) -> int:
@@ -1171,20 +1081,14 @@ class VideoDownloader:
                         return 3
                     if "p640x640" in u:
                         return 2
-                    if (
-                        "s640x640" not in u
-                        and "s150x150" not in u
-                        and "s320x320" not in u
-                    ):
+                    if "s640x640" not in u and "s150x150" not in u and "s320x320" not in u:
                         return 1
                     return 0
 
                 if decoded:
                     best = max(decoded, key=_quality_score)
                     image_url = best
-                    error_logger.info(
-                        f"📷 Embed page CDN URL (score {_quality_score(best)}): {best[:100]}..."
-                    )
+                    error_logger.info(f"📷 Embed page CDN URL (score {_quality_score(best)}): {best[:100]}...")
 
             # Fallback: og:image from the main page
             if not image_url:
@@ -1196,14 +1100,10 @@ class VideoDownloader:
                         allow_redirects=True,
                         timeout=aiohttp.ClientTimeout(total=15),
                     ) as response:
-                        fallback_html = (
-                            await response.text() if response.status == 200 else ""
-                        )
+                        fallback_html = await response.text() if response.status == 200 else ""
                 image_url = self._extract_meta_tag_content(
                     fallback_html, "property", "og:image"
-                ) or self._extract_meta_tag_content(
-                    fallback_html, "name", "twitter:image"
-                )
+                ) or self._extract_meta_tag_content(fallback_html, "name", "twitter:image")
 
             if not image_url:
                 error_logger.warning("No image URL found for Instagram post")
@@ -1213,19 +1113,15 @@ class VideoDownloader:
             output_path = os.path.join(self.download_path, unique_filename)
 
             async with aiohttp.ClientSession() as session:
-                async with session.get(
-                    image_url, timeout=aiohttp.ClientTimeout(total=30)
-                ) as img_response:
+                async with session.get(image_url, timeout=aiohttp.ClientTimeout(total=30)) as img_response:
                     if img_response.status != 200:
-                        error_logger.warning(
-                            f"Image download returned {img_response.status}"
-                        )
+                        error_logger.warning(f"Image download returned {img_response.status}")
                         return None, None
-                    with open(output_path, "wb") as f:
+                    async with aiofiles.open(output_path, "wb") as f:
                         async for chunk in img_response.content.iter_chunked(8192):
-                            f.write(chunk)
+                            await f.write(chunk)
 
-            if os.path.exists(output_path) and os.path.getsize(output_path) > 0:
+            if await _path_exists(output_path) and await _path_getsize(output_path) > 0:
                 error_logger.info(f"✅ Instagram image saved: {output_path}")
                 return output_path, "Instagram Photo"
 
@@ -1235,9 +1131,7 @@ class VideoDownloader:
         return None, None
 
     @staticmethod
-    async def _run_yt_dlp_subprocess(
-        cmd: list, env: dict, timeout: float
-    ) -> Tuple[Optional[int], bytes, bytes]:
+    async def _run_yt_dlp_subprocess(cmd: list, env: dict, timeout: float) -> tuple[int | None, bytes, bytes]:
         """Run a yt-dlp subprocess with a hard wall-clock timeout.
 
         Unlike wrapping only `process.communicate()` in `asyncio.wait_for`,
@@ -1255,11 +1149,9 @@ class VideoDownloader:
             timeout=15.0,
         )
         try:
-            stdout, stderr = await asyncio.wait_for(
-                process.communicate(), timeout=timeout
-            )
+            stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=timeout)
             return process.returncode, stdout, stderr
-        except asyncio.TimeoutError:
+        except TimeoutError:
             try:
                 process.kill()
                 await process.wait()
@@ -1290,9 +1182,7 @@ class VideoDownloader:
                 ) as response:
                     if response.status == 200:
                         data = await response.json(content_type=None)
-                        supported = bool(
-                            (data.get("capabilities") or {}).get("audio_only")
-                        )
+                        supported = bool((data.get("capabilities") or {}).get("audio_only"))
         except Exception as e:
             general_logger.warning(f"Service audio capability check failed: {e}")
 
@@ -1302,9 +1192,7 @@ class VideoDownloader:
 
     async def _download_audio_from_service(
         self, url_or_query: str
-    ) -> Tuple[
-        Optional[str], Optional[str], Optional[str], Optional[str], Optional[str]
-    ]:
+    ) -> tuple[str | None, str | None, str | None, str | None, str | None]:
         """Download a track as MP3 through the download service.
 
         YouTube blocks datacenter IPs ("Sign in to confirm you're not a bot"),
@@ -1315,7 +1203,7 @@ class VideoDownloader:
             (filename, display_title, performer, webpage_url, video_id) or 5-tuple of None
         """
         failed = (None, None, None, None, None)
-        if not await self._service_supports_audio():
+        if not self.api_key or not await self._service_supports_audio():
             return failed
 
         headers = {"X-API-Key": self.api_key}
@@ -1343,26 +1231,19 @@ class VideoDownloader:
                         and _FORMAT_UNAVAILABLE in (data.get("error") or "")
                         and attempt < _SERVICE_AUDIO_ATTEMPTS
                     ):
-                        general_logger.info(
-                            f"Service reported no formats for {url_or_query}, retrying"
-                        )
+                        general_logger.info(f"Service reported no formats for {url_or_query}, retrying")
                         await asyncio.sleep(self.retry_delay)
                         continue
                     break
 
                 service_file = os.path.basename(data.get("file_path") or "")
-                if (
-                    not data.get("success")
-                    or not data.get("audio_only")
-                    or not service_file
-                ):
+                if not data.get("success") or not data.get("audio_only") or not service_file:
                     general_logger.warning(
-                        f"Service audio download failed for {url_or_query}: "
-                        f"{data.get('error', 'unexpected response')}"
+                        f"Service audio download failed for {url_or_query}: {data.get('error', 'unexpected response')}"
                     )
                     return failed
 
-                os.makedirs(MUSIC_DIR, exist_ok=True)
+                await asyncio.to_thread(os.makedirs, MUSIC_DIR, exist_ok=True)
                 local_file = os.path.join(MUSIC_DIR, service_file)
                 async with session.get(
                     urljoin(self.service_url, f"files/{service_file}"),
@@ -1370,13 +1251,11 @@ class VideoDownloader:
                     timeout=aiohttp.ClientTimeout(total=120),
                 ) as file_response:
                     if file_response.status != 200:
-                        general_logger.warning(
-                            f"Service audio file fetch returned {file_response.status}"
-                        )
+                        general_logger.warning(f"Service audio file fetch returned {file_response.status}")
                         return failed
-                    with open(local_file, "wb") as f:
+                    async with aiofiles.open(local_file, "wb") as f:
                         async for chunk in file_response.content.iter_chunked(65536):
-                            f.write(chunk)
+                            await f.write(chunk)
 
             meta = {
                 "id": data.get("video_id"),
@@ -1391,12 +1270,10 @@ class VideoDownloader:
             general_logger.info(f"Track downloaded via service: {display_title}")
             return local_file, display_title, performer, webpage_url, meta["id"] or ""
         except Exception as e:
-            general_logger.warning(
-                f"Service audio download error for {url_or_query}: {e!r}"
-            )
-            if local_file and os.path.exists(local_file):
+            general_logger.warning(f"Service audio download error for {url_or_query}: {e!r}")
+            if local_file and await _path_exists(local_file):
                 try:
-                    os.remove(local_file)
+                    await asyncio.to_thread(os.remove, local_file)
                 except OSError:
                     pass
             return failed
@@ -1404,7 +1281,7 @@ class VideoDownloader:
     @staticmethod
     def _last_yt_dlp_error(stderr_text: str) -> str:
         """Return yt-dlp's final ERROR line (warnings come before it), or ''."""
-        lines = [l.strip() for l in stderr_text.splitlines() if l.strip()]
+        lines = [line.strip() for line in stderr_text.splitlines() if line.strip()]
         for line in reversed(lines):
             if line.startswith("ERROR:"):
                 return line[:300]
@@ -1412,9 +1289,7 @@ class VideoDownloader:
 
     async def download_youtube_music(
         self, url: str
-    ) -> Tuple[
-        Optional[str], Optional[str], Optional[str], Optional[str], Optional[str]
-    ]:
+    ) -> tuple[str | None, str | None, str | None, str | None, str | None]:
         """Download audio from YouTube Music as MP3.
 
         Returns:
@@ -1425,34 +1300,25 @@ class VideoDownloader:
 
     async def _download_youtube_music_impl(
         self, url: str
-    ) -> Tuple[
-        Optional[str], Optional[str], Optional[str], Optional[str], Optional[str]
-    ]:
+    ) -> tuple[str | None, str | None, str | None, str | None, str | None]:
         error_logger.info(f"🎵 Starting YouTube Music download for: {url}")
 
-        filename, display_title, performer, webpage_url, video_id = (
-            await self._download_audio_from_service(url)
-        )
+        filename, display_title, performer, webpage_url, video_id = await self._download_audio_from_service(url)
         if filename:
             return filename, display_title, performer, webpage_url or url, video_id
 
-        os.makedirs(MUSIC_DIR, exist_ok=True)
+        await asyncio.to_thread(os.makedirs, MUSIC_DIR, exist_ok=True)
 
         output_template = os.path.join(MUSIC_DIR, "%(title)s.%(ext)s")
 
         # Environment with deno in PATH for JS challenge solving
-        env = os.environ.copy()
-        deno_path = os.path.expanduser("~/.deno/bin")
-        if os.path.exists(deno_path):
-            env["PATH"] = f"{deno_path}:{env.get('PATH', '')}"
+        env = await _yt_dlp_env()
 
         yt_cookies_path = self._youtube_cookies_path()
         if yt_cookies_path:
             error_logger.info(f"🍪 Using YouTube cookies from {yt_cookies_path}")
         else:
-            error_logger.info(
-                "⚠️ No YouTube cookies file found. Age-restricted videos will fail."
-            )
+            error_logger.info("⚠️ No YouTube cookies file found. Age-restricted videos will fail.")
 
         cookies_args = ["--cookies", yt_cookies_path] if yt_cookies_path else []
 
@@ -1522,15 +1388,9 @@ class VideoDownloader:
                 cmd.extend(strategy["args"])
 
             try:
-                returncode, stdout, stderr = await self._run_yt_dlp_subprocess(
-                    cmd, env, timeout=180.0
-                )
+                returncode, stdout, stderr = await self._run_yt_dlp_subprocess(cmd, env, timeout=180.0)
 
-                lines = (
-                    [l for l in stdout.decode().strip().split("\n") if l.strip()]
-                    if stdout
-                    else []
-                )
+                lines = [line for line in stdout.decode().strip().split("\n") if line.strip()] if stdout else []
                 output_path = lines[-1] if lines else None
                 meta = {}
                 for line in lines[:-1]:
@@ -1540,30 +1400,22 @@ class VideoDownloader:
                     except Exception:
                         pass
 
-                if returncode == 0 and output_path and os.path.exists(output_path):
-                    file_size = os.path.getsize(output_path)
-                    error_logger.info(
-                        f"   ✅ Strategy '{strategy['name']}' succeeded! Downloaded {file_size} bytes"
-                    )
+                if returncode == 0 and output_path and await _path_exists(output_path):
+                    file_size = await _path_getsize(output_path)
+                    error_logger.info(f"   ✅ Strategy '{strategy['name']}' succeeded! Downloaded {file_size} bytes")
 
-                    display_title, performer, webpage_url = self._compose_display_title(
-                        meta
-                    )
+                    display_title, performer, webpage_url = self._compose_display_title(meta)
                     video_id = meta.get("id") or ""
                     webpage_url = webpage_url or url
                     return output_path, display_title, performer, webpage_url, video_id
                 else:
                     stderr_text = stderr.decode()
-                    error_logger.warning(
-                        f"   ❌ Strategy '{strategy['name']}' failed (code {returncode})"
-                    )
+                    error_logger.warning(f"   ❌ Strategy '{strategy['name']}' failed (code {returncode})")
                     if stderr_text:
                         error_logger.warning(f"   Error: {stderr_text[:200]}...")
-                    last_error = self._last_yt_dlp_error(stderr_text) or (
-                        f"exit code {returncode}"
-                    )
+                    last_error = self._last_yt_dlp_error(stderr_text) or (f"exit code {returncode}")
 
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 error_logger.warning(f"   ⏰ Strategy '{strategy['name']}' timed out")
                 last_error = "timed out"
             except Exception as e:
@@ -1574,14 +1426,11 @@ class VideoDownloader:
         if last_error and "confirm your age" in last_error and not yt_cookies_path:
             hint = " [age-restricted: add data/youtube_cookies.txt or YOUTUBE_COOKIES_FILE]"
         error_logger.error(
-            f"❌ All YouTube Music strategies failed for {url}"
-            f" (last error: {last_error or 'unknown'}){hint}"
+            f"❌ All YouTube Music strategies failed for {url} (last error: {last_error or 'unknown'}){hint}"
         )
         return None, None, None, None, None
 
-    async def resolve_streaming_url(
-        self, url: str
-    ) -> Tuple[Optional[str], Optional[str], Optional[int]]:
+    async def resolve_streaming_url(self, url: str) -> tuple[str | None, str | None, int | None]:
         """Extract track title, artist, and duration from a streaming platform URL.
 
         Uses platform-specific HTTP APIs (not yt-dlp, which refuses DRM-protected sites).
@@ -1593,9 +1442,7 @@ class VideoDownloader:
 
         try:
             async with aiohttp.ClientSession() as session:
-                resolved_url = await self.normalize_music_platform_url(
-                    url, session=session
-                )
+                resolved_url = await self.normalize_music_platform_url(url, session=session)
                 url_lower = resolved_url.lower()
                 if "deezer.com" in url_lower:
                     return await self._resolve_deezer(session, resolved_url)
@@ -1618,10 +1465,7 @@ class VideoDownloader:
         if not hostname:
             return False
 
-        return any(
-            hostname == domain or hostname.endswith(f".{domain}")
-            for domain in MusicPlatforms.PLATFORM_DOMAINS
-        )
+        return any(hostname == domain or hostname.endswith(f".{domain}") for domain in MusicPlatforms.PLATFORM_DOMAINS)
 
     @staticmethod
     def _file_is_image(path: str) -> bool:
@@ -1639,9 +1483,7 @@ class VideoDownloader:
             return path.lower().endswith((".jpg", ".jpeg", ".png", ".webp", ".gif"))
 
     @staticmethod
-    def _extract_meta_tag_content(
-        html_text: str, attr: str, value: str
-    ) -> Optional[str]:
+    def _extract_meta_tag_content(html_text: str, attr: str, value: str) -> str | None:
         """Extract meta tag content by attribute/value pair."""
         patterns = [
             rf'<meta[^>]+{attr}=["\']{re.escape(value)}["\'][^>]+content=["\']([^"\']+)["\']',
@@ -1654,17 +1496,15 @@ class VideoDownloader:
         return None
 
     @staticmethod
-    def _extract_spotify_artist_from_description(description: str) -> Optional[str]:
+    def _extract_spotify_artist_from_description(description: str) -> str | None:
         """Extract artist from Spotify description style metadata."""
-        _, artist = VideoDownloader._extract_spotify_title_artist_from_description(
-            description
-        )
+        _, artist = VideoDownloader._extract_spotify_title_artist_from_description(description)
         return artist
 
     @staticmethod
     def _extract_spotify_title_artist_from_description(
         description: str,
-    ) -> Tuple[Optional[str], Optional[str]]:
+    ) -> tuple[str | None, str | None]:
         """Extract track title and artist from Spotify description style metadata."""
         normalized = html_lib.unescape(description).strip()
         if not normalized:
@@ -1679,15 +1519,11 @@ class VideoDownloader:
         if listen_match:
             return listen_match.group(1).strip(), listen_match.group(2).strip()
 
-        track_song_match = re.search(
-            r"^(.+?)\s*[·•]\s*Song\s*[·•]\s*([^·•]+)", normalized, flags=re.IGNORECASE
-        )
+        track_song_match = re.search(r"^(.+?)\s*[·•]\s*Song\s*[·•]\s*([^·•]+)", normalized, flags=re.IGNORECASE)
         if track_song_match:
             return track_song_match.group(1).strip(), track_song_match.group(2).strip()
 
-        song_match = re.search(
-            r"\bSong\s*[·•]\s*([^·•]+)", normalized, flags=re.IGNORECASE
-        )
+        song_match = re.search(r"\bSong\s*[·•]\s*([^·•]+)", normalized, flags=re.IGNORECASE)
         if song_match:
             return None, song_match.group(1).strip()
 
@@ -1701,7 +1537,7 @@ class VideoDownloader:
         return None, None
 
     @staticmethod
-    def _normalize_spotify_title(title: Optional[str]) -> Optional[str]:
+    def _normalize_spotify_title(title: str | None) -> str | None:
         """Normalize Spotify title text from HTML/oEmbed sources."""
         if not title:
             return None
@@ -1711,18 +1547,14 @@ class VideoDownloader:
             return None
 
         normalized = re.sub(r"\s*\|\s*Spotify\s*$", "", normalized, flags=re.IGNORECASE)
-        normalized = re.sub(
-            r"\s*-\s*song and lyrics by .*$", "", normalized, flags=re.IGNORECASE
-        )
-        listen_match = re.match(
-            r"Listen to\s+(.+?)\s+on Spotify\.?$", normalized, flags=re.IGNORECASE
-        )
+        normalized = re.sub(r"\s*-\s*song and lyrics by .*$", "", normalized, flags=re.IGNORECASE)
+        listen_match = re.match(r"Listen to\s+(.+?)\s+on Spotify\.?$", normalized, flags=re.IGNORECASE)
         if listen_match:
             normalized = listen_match.group(1).strip()
         return normalized
 
     @staticmethod
-    def _is_generic_spotify_title(title: Optional[str]) -> bool:
+    def _is_generic_spotify_title(title: str | None) -> bool:
         """Detect non-track generic Spotify page titles."""
         if not title:
             return False
@@ -1742,14 +1574,14 @@ class VideoDownloader:
         return False
 
     @staticmethod
-    def _extract_spotify_track_id(url: str) -> Optional[str]:
+    def _extract_spotify_track_id(url: str) -> str | None:
         """Extract Spotify track ID from URL."""
         match = re.search(r"spotify\.com/track/([A-Za-z0-9]+)", url)
         if not match:
             return None
         return match.group(1)
 
-    def _extract_artist_from_json_node(self, node: Any) -> Optional[str]:
+    def _extract_artist_from_json_node(self, node: Any) -> str | None:
         """Recursively extract artist name from JSON-LD node."""
         if isinstance(node, dict):
             for key in ("byArtist", "artist", "creator", "author"):
@@ -1776,20 +1608,16 @@ class VideoDownloader:
                     return candidate
         return None
 
-    def _extract_spotify_artist_from_json_ld(self, html_text: str) -> Optional[str]:
+    def _extract_spotify_artist_from_json_ld(self, html_text: str) -> str | None:
         """Extract artist name from Spotify JSON-LD blocks."""
         _, artist = self._extract_spotify_title_artist_from_json_ld(html_text)
         return artist
 
-    def _extract_spotify_title_artist_from_json_node(
-        self, node: Any
-    ) -> Tuple[Optional[str], Optional[str]]:
+    def _extract_spotify_title_artist_from_json_node(self, node: Any) -> tuple[str | None, str | None]:
         """Recursively extract title/artist pair from JSON-LD node."""
         if isinstance(node, dict):
             name = node.get("name")
-            has_artist_fields = any(
-                key in node for key in ("byArtist", "artist", "creator", "author")
-            )
+            has_artist_fields = any(key in node for key in ("byArtist", "artist", "creator", "author"))
             if isinstance(name, str) and name.strip() and has_artist_fields:
                 candidate_title = self._normalize_spotify_title(name)
                 candidate_artist = self._extract_artist_from_json_node(node)
@@ -1807,9 +1635,7 @@ class VideoDownloader:
                     return title, artist
         return None, None
 
-    def _extract_spotify_title_artist_from_json_ld(
-        self, html_text: str
-    ) -> Tuple[Optional[str], Optional[str]]:
+    def _extract_spotify_title_artist_from_json_ld(self, html_text: str) -> tuple[str | None, str | None]:
         """Extract title and artist from Spotify JSON-LD blocks."""
         script_blocks = re.findall(
             r'<script[^>]+type=["\']application/ld\+json["\'][^>]*>(.*?)</script>',
@@ -1829,7 +1655,7 @@ class VideoDownloader:
                 return title, artist
         return None, None
 
-    def _extract_music_url_from_text(self, value: str) -> Optional[str]:
+    def _extract_music_url_from_text(self, value: str) -> str | None:
         """Extract a supported music URL from plain or encoded text."""
         candidate = value.strip().strip('"').strip("'")
         if not candidate:
@@ -1837,11 +1663,7 @@ class VideoDownloader:
 
         for _ in range(3):
             parsed = urlparse(candidate)
-            if (
-                parsed.scheme in {"http", "https"}
-                and parsed.netloc
-                and self._is_music_platform_url(candidate)
-            ):
+            if parsed.scheme in {"http", "https"} and parsed.netloc and self._is_music_platform_url(candidate):
                 return candidate
 
             decoded = unquote(candidate)
@@ -1856,7 +1678,7 @@ class VideoDownloader:
                 return embedded_url
         return None
 
-    def _extract_music_url_from_json_payload(self, payload: Any) -> Optional[str]:
+    def _extract_music_url_from_json_payload(self, payload: Any) -> str | None:
         """Recursively extract a supported music URL from decoded JSON payload."""
         if isinstance(payload, str):
             return self._extract_music_url_from_text(payload)
@@ -1872,13 +1694,11 @@ class VideoDownloader:
                     return candidate
         return None
 
-    def _extract_music_url_from_cd_param(self, cd_value: str) -> Optional[str]:
+    def _extract_music_url_from_cd_param(self, cd_value: str) -> str | None:
         """Decode ffm.to style `cd` payload and extract destination music URL."""
         try:
             padded = cd_value + ("=" * (-len(cd_value) % 4))
-            decoded = base64.urlsafe_b64decode(padded.encode("utf-8")).decode(
-                "utf-8", errors="ignore"
-            )
+            decoded = base64.urlsafe_b64decode(padded.encode("utf-8")).decode("utf-8", errors="ignore")
         except Exception:
             return None
 
@@ -1892,9 +1712,7 @@ class VideoDownloader:
             return None
         return self._extract_music_url_from_json_payload(payload)
 
-    async def normalize_music_platform_url(
-        self, url: str, session: Optional[aiohttp.ClientSession] = None
-    ) -> str:
+    async def normalize_music_platform_url(self, url: str, session: aiohttp.ClientSession | None = None) -> str:
         """Resolve wrapped links to direct platform URLs (Spotify/Deezer/Apple/SoundCloud)."""
         candidate = url.strip()
         if self._is_music_platform_url(candidate):
@@ -1922,26 +1740,20 @@ class VideoDownloader:
             for value in query_params.get(key, []):
                 extracted = self._extract_music_url_from_text(value)
                 if extracted:
-                    general_logger.info(
-                        f"Resolved wrapped music URL: {candidate} -> {extracted}"
-                    )
+                    general_logger.info(f"Resolved wrapped music URL: {candidate} -> {extracted}")
                     return extracted
 
         for cd_value in query_params.get("cd", []):
             extracted = self._extract_music_url_from_cd_param(cd_value)
             if extracted:
-                general_logger.info(
-                    f"Resolved ffm wrapped music URL: {candidate} -> {extracted}"
-                )
+                general_logger.info(f"Resolved ffm wrapped music URL: {candidate} -> {extracted}")
                 return extracted
 
         for values in query_params.values():
             for value in values:
                 extracted = self._extract_music_url_from_text(value)
                 if extracted:
-                    general_logger.info(
-                        f"Resolved wrapped music URL: {candidate} -> {extracted}"
-                    )
+                    general_logger.info(f"Resolved wrapped music URL: {candidate} -> {extracted}")
                     return extracted
 
         hostname = (parsed.hostname or "").lower()
@@ -1971,14 +1783,10 @@ class VideoDownloader:
             ) as response:
                 final_url = str(response.url)
                 if self._is_music_platform_url(final_url):
-                    general_logger.info(
-                        f"Resolved redirected music URL: {candidate} -> {final_url}"
-                    )
+                    general_logger.info(f"Resolved redirected music URL: {candidate} -> {final_url}")
                     return final_url
         except Exception as e:
-            general_logger.warning(
-                f"Failed to resolve wrapped music URL {candidate}: {e}"
-            )
+            general_logger.warning(f"Failed to resolve wrapped music URL {candidate}: {e}")
         finally:
             if owns_session and http_session:
                 await http_session.close()
@@ -1987,7 +1795,7 @@ class VideoDownloader:
 
     async def _resolve_deezer(
         self, session: aiohttp.ClientSession, url: str
-    ) -> Tuple[Optional[str], Optional[str], Optional[int]]:
+    ) -> tuple[str | None, str | None, int | None]:
         """Resolve Deezer track metadata via Deezer public API."""
         try:
             async with session.get(
@@ -2000,19 +1808,13 @@ class VideoDownloader:
             general_logger.warning(f"Failed to follow Deezer redirect for {url}: {e}")
             final_url = url
 
-        collection_match = re.search(
-            r"deezer\.com/(?:\w{2}/)?(album|playlist)/(\d+)", final_url
-        )
+        collection_match = re.search(r"deezer\.com/(?:\w{2}/)?(album|playlist)/(\d+)", final_url)
         if collection_match:
-            return await self._resolve_deezer_collection(
-                session, collection_match.group(1), collection_match.group(2)
-            )
+            return await self._resolve_deezer_collection(session, collection_match.group(1), collection_match.group(2))
 
         match = re.search(r"deezer\.com/(?:\w{2}/)?track/(\d+)", final_url)
         if not match:
-            general_logger.warning(
-                f"Could not extract Deezer track ID from {final_url}"
-            )
+            general_logger.warning(f"Could not extract Deezer track ID from {final_url}")
             return None, None, None
 
         track_id = match.group(1)
@@ -2026,18 +1828,14 @@ class VideoDownloader:
                     title = data.get("title")
                     artist = data.get("artist", {}).get("name")
                     duration_s = data.get("duration")
-                    general_logger.info(
-                        f"Deezer resolved: '{artist} - {title}' ({duration_s}s)"
-                    )
+                    general_logger.info(f"Deezer resolved: '{artist} - {title}' ({duration_s}s)")
                     return (
                         title,
                         artist,
                         duration_s if isinstance(duration_s, int) else None,
                     )
                 else:
-                    general_logger.warning(
-                        f"Deezer API returned {response.status} for track {track_id}"
-                    )
+                    general_logger.warning(f"Deezer API returned {response.status} for track {track_id}")
         except Exception as e:
             general_logger.warning(f"Deezer API call failed for track {track_id}: {e}")
 
@@ -2045,7 +1843,7 @@ class VideoDownloader:
 
     async def _resolve_deezer_collection(
         self, session: aiohttp.ClientSession, kind: str, collection_id: str
-    ) -> Tuple[Optional[str], Optional[str], Optional[int]]:
+    ) -> tuple[str | None, str | None, int | None]:
         """Resolve a Deezer album/playlist to its most popular track (by Deezer rank)."""
         try:
             async with session.get(
@@ -2054,29 +1852,21 @@ class VideoDownloader:
                 timeout=aiohttp.ClientTimeout(total=10),
             ) as response:
                 if response.status != 200:
-                    general_logger.warning(
-                        f"Deezer API returned {response.status} for {kind} {collection_id}"
-                    )
+                    general_logger.warning(f"Deezer API returned {response.status} for {kind} {collection_id}")
                     return None, None, None
                 data = await response.json()
         except Exception as e:
-            general_logger.warning(
-                f"Deezer API call failed for {kind} {collection_id}: {e}"
-            )
+            general_logger.warning(f"Deezer API call failed for {kind} {collection_id}: {e}")
             return None, None, None
 
         tracks = [
-            t
-            for t in (data.get("data") or [])
-            if isinstance(t, dict) and t.get("title") and t.get("readable", True)
+            t for t in (data.get("data") or []) if isinstance(t, dict) and t.get("title") and t.get("readable", True)
         ]
         if not tracks:
             general_logger.warning(f"Deezer {kind} {collection_id} has no tracks")
             return None, None, None
 
-        top = max(
-            tracks, key=lambda t: t.get("rank") if isinstance(t.get("rank"), int) else 0
-        )
+        top = max(tracks, key=lambda t: t.get("rank") if isinstance(t.get("rank"), int) else 0)
         title = top.get("title")
         artist = (top.get("artist") or {}).get("name")
         duration_s = top.get("duration")
@@ -2088,7 +1878,7 @@ class VideoDownloader:
 
     async def _fetch_spotify_embed_entity(
         self, session: aiohttp.ClientSession, kind: str, entity_id: str
-    ) -> Optional[Dict[str, Any]]:
+    ) -> dict[str, Any] | None:
         """Fetch the entity JSON from a Spotify embed page (__NEXT_DATA__ blob)."""
         embed_url = f"https://open.spotify.com/embed/{kind}/{entity_id}"
         headers = {
@@ -2113,13 +1903,7 @@ class VideoDownloader:
             return None
 
         data = json.loads(match.group(1))
-        entity = (
-            data.get("props", {})
-            .get("pageProps", {})
-            .get("state", {})
-            .get("data", {})
-            .get("entity", {})
-        )
+        entity = data.get("props", {}).get("pageProps", {}).get("state", {}).get("data", {}).get("entity", {})
         return entity or None
 
     @staticmethod
@@ -2130,8 +1914,8 @@ class VideoDownloader:
         return re.sub(r"[^\w]+", "", title)
 
     async def _deezer_track_ranks_for_album(
-        self, session: aiohttp.ClientSession, album_title: str, artist: Optional[str]
-    ) -> Dict[str, int]:
+        self, session: aiohttp.ClientSession, album_title: str, artist: str | None
+    ) -> dict[str, int]:
         """Look up the matching Deezer album and return {normalized title: rank}."""
         query = f"{artist} {album_title}" if artist else album_title
         try:
@@ -2148,14 +1932,9 @@ class VideoDownloader:
             wanted_artist = (artist or "").split(",")[0].strip().casefold()
             album_id = None
             for album in albums:
-                if (
-                    self._normalize_track_title_for_match(album.get("title") or "")
-                    != wanted_title
-                ):
+                if self._normalize_track_title_for_match(album.get("title") or "") != wanted_title:
                     continue
-                album_artist = (
-                    (album.get("artist") or {}).get("name") or ""
-                ).casefold()
+                album_artist = ((album.get("artist") or {}).get("name") or "").casefold()
                 if wanted_artist and wanted_artist not in album_artist:
                     continue
                 album_id = album.get("id")
@@ -2175,33 +1954,25 @@ class VideoDownloader:
             general_logger.warning(f"Deezer rank lookup failed for '{query}': {e}")
             return {}
 
-        ranks: Dict[str, int] = {}
+        ranks: dict[str, int] = {}
         for t in tracks:
-            if (
-                isinstance(t, dict)
-                and t.get("title")
-                and isinstance(t.get("rank"), int)
-            ):
+            if isinstance(t, dict) and t.get("title") and isinstance(t.get("rank"), int):
                 key = self._normalize_track_title_for_match(t["title"])
                 ranks[key] = max(ranks.get(key, 0), t["rank"])
         return ranks
 
     async def _resolve_spotify_collection(
         self, session: aiohttp.ClientSession, kind: str, collection_id: str
-    ) -> Tuple[Optional[str], Optional[str], Optional[int]]:
+    ) -> tuple[str | None, str | None, int | None]:
         """Resolve a Spotify album/playlist to one track.
 
         Albums: most popular track (popularity borrowed from Deezer rank), else random.
         Playlists: random track (the embed page exposes no popularity).
         """
         try:
-            entity = await self._fetch_spotify_embed_entity(
-                session, kind, collection_id
-            )
+            entity = await self._fetch_spotify_embed_entity(session, kind, collection_id)
         except Exception as e:
-            general_logger.warning(
-                f"Spotify embed fetch failed for {kind} {collection_id}: {e}"
-            )
+            general_logger.warning(f"Spotify embed fetch failed for {kind} {collection_id}: {e}")
             return None, None, None
         if not entity:
             return None, None, None
@@ -2218,13 +1989,9 @@ class VideoDownloader:
         chosen = None
         how = "random"
         if kind == "album" and entity.get("name"):
-            ranks = await self._deezer_track_ranks_for_album(
-                session, entity["name"], entity.get("subtitle")
-            )
+            ranks = await self._deezer_track_ranks_for_album(session, entity["name"], entity.get("subtitle"))
             ranked = [
-                (ranks[key], t)
-                for t in tracks
-                if (key := self._normalize_track_title_for_match(t["title"])) in ranks
+                (ranks[key], t) for t in tracks if (key := self._normalize_track_title_for_match(t["title"])) in ranks
             ]
             if ranked:
                 chosen = max(ranked, key=lambda pair: pair[0])[1]
@@ -2236,15 +2003,12 @@ class VideoDownloader:
         artist = chosen.get("subtitle") or entity.get("subtitle")
         duration_ms = chosen.get("duration")
         duration_s = duration_ms // 1000 if isinstance(duration_ms, int) else None
-        general_logger.info(
-            f"Spotify {kind} {collection_id}: picked {how} track "
-            f"'{artist} - {title}' of {len(tracks)}"
-        )
+        general_logger.info(f"Spotify {kind} {collection_id}: picked {how} track '{artist} - {title}' of {len(tracks)}")
         return title, artist, duration_s
 
     async def _resolve_spotify_via_embed(
         self, session: aiohttp.ClientSession, track_id: str
-    ) -> Tuple[Optional[str], Optional[str], Optional[int]]:
+    ) -> tuple[str | None, str | None, int | None]:
         """Resolve Spotify track metadata from the embed page __NEXT_DATA__ JSON blob."""
         try:
             entity = await self._fetch_spotify_embed_entity(session, "track", track_id)
@@ -2272,57 +2036,39 @@ class VideoDownloader:
             if isinstance(duration_raw, int):
                 duration_s = duration_raw // 1000
             elif isinstance(duration_raw, dict):
-                duration_ms = duration_raw.get("totalMilliseconds") or duration_raw.get(
-                    "milliseconds"
-                )
-                duration_s = (
-                    duration_ms // 1000 if isinstance(duration_ms, int) else None
-                )
+                duration_ms = duration_raw.get("totalMilliseconds") or duration_raw.get("milliseconds")
+                duration_s = duration_ms // 1000 if isinstance(duration_ms, int) else None
             else:
                 duration_s = None
 
-            general_logger.info(
-                f"Spotify resolved via embed: '{artist} - {title}' ({duration_s}s)"
-            )
+            general_logger.info(f"Spotify resolved via embed: '{artist} - {title}' ({duration_s}s)")
             return title, artist, duration_s
         except Exception as e:
-            general_logger.warning(
-                f"Spotify embed fallback failed for track {track_id}: {e}"
-            )
+            general_logger.warning(f"Spotify embed fallback failed for track {track_id}: {e}")
             return None, None, None
 
     async def _resolve_spotify(
         self, session: aiohttp.ClientSession, url: str
-    ) -> Tuple[Optional[str], Optional[str], Optional[int]]:
+    ) -> tuple[str | None, str | None, int | None]:
         """Resolve Spotify track metadata via oEmbed with robust HTML/JSON-LD fallback."""
-        collection_match = re.search(
-            r"spotify\.com/(?:intl-[\w-]+/)?(album|playlist)/([A-Za-z0-9]+)", url
-        )
+        collection_match = re.search(r"spotify\.com/(?:intl-[\w-]+/)?(album|playlist)/([A-Za-z0-9]+)", url)
         if collection_match:
-            return await self._resolve_spotify_collection(
-                session, collection_match.group(1), collection_match.group(2)
-            )
+            return await self._resolve_spotify_collection(session, collection_match.group(1), collection_match.group(2))
 
-        api_title, api_artist, api_duration = (
-            await self._resolve_spotify_track_via_open_api(session, url)
-        )
+        api_title, api_artist, api_duration = await self._resolve_spotify_track_via_open_api(session, url)
         if api_title:
-            general_logger.info(
-                f"Spotify resolved via Web API: '{api_artist} - {api_title}' ({api_duration}s)"
-            )
+            general_logger.info(f"Spotify resolved via Web API: '{api_artist} - {api_title}' ({api_duration}s)")
             return api_title, api_artist, api_duration
 
         # Try embed page __NEXT_DATA__ before falling back to brittle HTML scraping
         track_id = self._extract_spotify_track_id(url)
         if track_id:
-            embed_title, embed_artist, embed_duration = (
-                await self._resolve_spotify_via_embed(session, track_id)
-            )
+            embed_title, embed_artist, embed_duration = await self._resolve_spotify_via_embed(session, track_id)
             if embed_title:
                 return embed_title, embed_artist, embed_duration
 
-        oembed_title: Optional[str] = None
-        oembed_artist: Optional[str] = None
+        oembed_title: str | None = None
+        oembed_artist: str | None = None
         try:
             async with session.get(
                 f"https://open.spotify.com/oembed?url={url}",
@@ -2333,19 +2079,13 @@ class VideoDownloader:
                     oembed_title = self._normalize_spotify_title(data.get("title"))
                     oembed_artist = data.get("author_name")
                     if oembed_title:
-                        general_logger.info(
-                            f"Spotify oEmbed candidate: '{oembed_artist} - {oembed_title}'"
-                        )
+                        general_logger.info(f"Spotify oEmbed candidate: '{oembed_artist} - {oembed_title}'")
                 else:
-                    general_logger.warning(
-                        f"Spotify oEmbed returned {response.status} for {url}"
-                    )
+                    general_logger.warning(f"Spotify oEmbed returned {response.status} for {url}")
         except Exception as e:
             general_logger.warning(f"Spotify oEmbed failed for {url}: {e}")
 
-        scraped_title, scraped_artist = await self._scrape_spotify_metadata(
-            session, url
-        )
+        scraped_title, scraped_artist = await self._scrape_spotify_metadata(session, url)
         if scraped_title:
             if oembed_title and oembed_title.casefold() != scraped_title.casefold():
                 general_logger.warning(
@@ -2354,27 +2094,23 @@ class VideoDownloader:
                     f"scrape='{scraped_artist} - {scraped_title}'. Preferring scrape."
                 )
             artist = scraped_artist or oembed_artist
-            general_logger.info(
-                f"Spotify resolved via HTML fallback: '{artist} - {scraped_title}'"
-            )
+            general_logger.info(f"Spotify resolved via HTML fallback: '{artist} - {scraped_title}'")
             return scraped_title, artist, None
 
         if oembed_title:
-            general_logger.info(
-                f"Spotify resolved via oEmbed fallback: '{oembed_artist} - {oembed_title}'"
-            )
+            general_logger.info(f"Spotify resolved via oEmbed fallback: '{oembed_artist} - {oembed_title}'")
             return oembed_title, oembed_artist, None
         return None, None, None
 
     async def _resolve_spotify_track_via_open_api(
         self, session: aiohttp.ClientSession, url: str
-    ) -> Tuple[Optional[str], Optional[str], Optional[int]]:
+    ) -> tuple[str | None, str | None, int | None]:
         """Resolve Spotify track metadata via Spotify Web API using public web player token."""
         track_id = self._extract_spotify_track_id(url)
         if not track_id:
             return None, None, None
 
-        token_url = "https://open.spotify.com/get_access_token?reason=transport&productType=web_player"
+        token_url = "https://open.spotify.com/get_access_token?reason=transport&productType=web_player"  # noqa: S105
         headers = {
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
             "Accept": "application/json",
@@ -2387,16 +2123,12 @@ class VideoDownloader:
                 timeout=aiohttp.ClientTimeout(total=10),
             ) as response:
                 if response.status != 200:
-                    general_logger.warning(
-                        f"Spotify token endpoint returned {response.status} for track {track_id}"
-                    )
+                    general_logger.warning(f"Spotify token endpoint returned {response.status} for track {track_id}")
                     return None, None, None
                 token_data = await response.json(content_type=None)
                 access_token = token_data.get("accessToken")
         except Exception as e:
-            general_logger.warning(
-                f"Spotify token request failed for track {track_id}: {e}"
-            )
+            general_logger.warning(f"Spotify token request failed for track {track_id}: {e}")
             return None, None, None
 
         if not access_token:
@@ -2415,9 +2147,7 @@ class VideoDownloader:
                 timeout=aiohttp.ClientTimeout(total=10),
             ) as response:
                 if response.status != 200:
-                    general_logger.warning(
-                        f"Spotify track API returned {response.status} for track {track_id}"
-                    )
+                    general_logger.warning(f"Spotify track API returned {response.status} for track {track_id}")
                     return None, None, None
                 data = await response.json(content_type=None)
                 title = self._normalize_spotify_title(data.get("name"))
@@ -2429,25 +2159,17 @@ class VideoDownloader:
                 ]
                 performer = ", ".join(artist_names) if artist_names else None
                 duration_ms = data.get("duration_ms")
-                duration_s = (
-                    duration_ms // 1000 if isinstance(duration_ms, int) else None
-                )
+                duration_s = duration_ms // 1000 if isinstance(duration_ms, int) else None
                 if title:
                     return title, performer, duration_s
         except Exception as e:
-            general_logger.warning(
-                f"Spotify track API request failed for track {track_id}: {e}"
-            )
+            general_logger.warning(f"Spotify track API request failed for track {track_id}: {e}")
         return None, None, None
 
-    async def _scrape_spotify_metadata(
-        self, session: aiohttp.ClientSession, url: str
-    ) -> Tuple[Optional[str], Optional[str]]:
+    async def _scrape_spotify_metadata(self, session: aiohttp.ClientSession, url: str) -> tuple[str | None, str | None]:
         """Scrape Spotify title/artist from page metadata and JSON-LD."""
         try:
-            headers = {
-                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
-            }
+            headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
             async with session.get(
                 url,
                 headers=headers,
@@ -2455,42 +2177,26 @@ class VideoDownloader:
                 timeout=aiohttp.ClientTimeout(total=10),
             ) as response:
                 if response.status != 200:
-                    general_logger.warning(
-                        f"Spotify page fetch returned {response.status} for {url}"
-                    )
+                    general_logger.warning(f"Spotify page fetch returned {response.status} for {url}")
                     return None, None
 
                 html_text = await response.text()
-                title = self._extract_meta_tag_content(
-                    html_text, "property", "og:title"
-                )
+                title = self._extract_meta_tag_content(html_text, "property", "og:title")
                 if not title:
-                    title = self._extract_meta_tag_content(
-                        html_text, "name", "twitter:title"
-                    )
+                    title = self._extract_meta_tag_content(html_text, "name", "twitter:title")
                 title = self._normalize_spotify_title(title)
                 if self._is_generic_spotify_title(title):
                     title = None
 
-                description = self._extract_meta_tag_content(
-                    html_text, "property", "og:description"
-                )
+                description = self._extract_meta_tag_content(html_text, "property", "og:description")
                 if not description:
-                    description = self._extract_meta_tag_content(
-                        html_text, "name", "description"
-                    )
+                    description = self._extract_meta_tag_content(html_text, "name", "description")
 
-                desc_title, desc_artist = (
-                    self._extract_spotify_title_artist_from_description(
-                        description or ""
-                    )
-                )
+                desc_title, desc_artist = self._extract_spotify_title_artist_from_description(description or "")
                 if not title and desc_title:
                     title = self._normalize_spotify_title(desc_title)
                 artist = desc_artist
-                jsonld_title, jsonld_artist = (
-                    self._extract_spotify_title_artist_from_json_ld(html_text)
-                )
+                jsonld_title, jsonld_artist = self._extract_spotify_title_artist_from_json_ld(html_text)
                 if not artist and jsonld_artist:
                     artist = jsonld_artist
                 if not title and jsonld_title:
@@ -2511,7 +2217,7 @@ class VideoDownloader:
 
     async def _resolve_apple_music(
         self, session: aiohttp.ClientSession, url: str
-    ) -> Tuple[Optional[str], Optional[str], Optional[int]]:
+    ) -> tuple[str | None, str | None, int | None]:
         """Resolve Apple Music track metadata via oEmbed or og:title scraping."""
         try:
             async with session.get(
@@ -2528,12 +2234,8 @@ class VideoDownloader:
             pass
 
         try:
-            headers = {
-                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
-            }
-            async with session.get(
-                url, headers=headers, timeout=aiohttp.ClientTimeout(total=10)
-            ) as response:
+            headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
+            async with session.get(url, headers=headers, timeout=aiohttp.ClientTimeout(total=10)) as response:
                 if response.status == 200:
                     html = await response.text()
                     m = re.search(r'<meta property="og:title" content="([^"]+)"', html)
@@ -2542,13 +2244,9 @@ class VideoDownloader:
                         # Apple Music og:title is often "Song - Artist"
                         parts = og_title.rsplit(" - ", 1)
                         if len(parts) == 2:
-                            general_logger.info(
-                                f"Apple Music resolved (scraped): '{parts[1]} - {parts[0]}'"
-                            )
+                            general_logger.info(f"Apple Music resolved (scraped): '{parts[1]} - {parts[0]}'")
                             return parts[0], parts[1], None
-                        general_logger.info(
-                            f"Apple Music resolved (scraped title only): '{og_title}'"
-                        )
+                        general_logger.info(f"Apple Music resolved (scraped title only): '{og_title}'")
                         return og_title, None, None
         except Exception as e:
             general_logger.warning(f"Apple Music scraping failed for {url}: {e}")
@@ -2560,9 +2258,7 @@ class VideoDownloader:
         from modules.const import MusicPlatforms
 
         hostname = (urlparse(url).hostname or "").lower()
-        return hostname == MusicPlatforms.SHAZAM_DOMAIN or hostname.endswith(
-            f".{MusicPlatforms.SHAZAM_DOMAIN}"
-        )
+        return hostname == MusicPlatforms.SHAZAM_DOMAIN or hostname.endswith(f".{MusicPlatforms.SHAZAM_DOMAIN}")
 
     @staticmethod
     def _is_shazam_track_url(url: str) -> bool:
@@ -2570,7 +2266,7 @@ class VideoDownloader:
 
     async def _lookup_itunes_track(
         self, session: aiohttp.ClientSession, adam_id: str
-    ) -> Tuple[Optional[str], Optional[str], Optional[int]]:
+    ) -> tuple[str | None, str | None, int | None]:
         """Look up a track by Apple Music (adam) id via the public iTunes API."""
         try:
             async with session.get(
@@ -2595,7 +2291,7 @@ class VideoDownloader:
 
     async def _resolve_shazam(
         self, session: aiohttp.ClientSession, url: str
-    ) -> Tuple[Optional[str], Optional[str], Optional[int]]:
+    ) -> tuple[str | None, str | None, int | None]:
         """Resolve Shazam track metadata.
 
         The shazam.com HTML is not usable: it serves the same cached page for
@@ -2610,9 +2306,7 @@ class VideoDownloader:
         kind, item_id = match.groups()
 
         if kind == "song":
-            title, artist, duration_s = await self._lookup_itunes_track(
-                session, item_id
-            )
+            title, artist, duration_s = await self._lookup_itunes_track(session, item_id)
             if title:
                 general_logger.info(f"Shazam resolved (iTunes): '{artist} - {title}'")
             return title, artist, duration_s
@@ -2624,9 +2318,7 @@ class VideoDownloader:
             ) as response:
                 # Unknown track ids come back as 204 with an empty body.
                 if response.status != 200:
-                    general_logger.warning(
-                        f"Shazam API returned {response.status} for {url}"
-                    )
+                    general_logger.warning(f"Shazam API returned {response.status} for {url}")
                     return None, None, None
                 data = await response.json(content_type=None)
         except Exception as e:
@@ -2659,9 +2351,9 @@ class VideoDownloader:
     def _pick_best_youtube_candidate(
         candidates: list,
         expected_title: str,
-        expected_artist: Optional[str],
-        expected_duration_s: Optional[int],
-    ) -> Optional[dict]:
+        expected_artist: str | None,
+        expected_duration_s: int | None,
+    ) -> dict | None:
         """Score YouTube search candidates and return the best match.
 
         Returns None when the best candidate fails both the duration AND artist checks —
@@ -2687,9 +2379,7 @@ class VideoDownloader:
             ).strip()
 
         def _artist_tokens(artist_str: str) -> set:
-            parts = re.split(
-                r"[,&]|\bfeat\.?\b|\bft\.?\b|\bx\b|×", artist_str, flags=re.IGNORECASE
-            )
+            parts = re.split(r"[,&]|\bfeat\.?\b|\bft\.?\b|\bx\b|×", artist_str, flags=re.IGNORECASE)
             result: set = set()
             for part in parts:
                 result.update(_tokens(part.strip()))
@@ -2699,15 +2389,15 @@ class VideoDownloader:
         artist_tokens = _artist_tokens(expected_artist) if expected_artist else set()
 
         best_score = -999
-        best_candidate: Optional[dict] = None
-        best_duration_miss: Optional[int] = None
+        best_candidate: dict | None = None
+        best_duration_miss: int | None = None
         best_artist_overlap = False
 
         for cand in candidates:
             score = 0
 
             cand_duration = cand.get("duration")
-            duration_miss: Optional[int] = None
+            duration_miss: int | None = None
             if expected_duration_s and isinstance(cand_duration, (int, float)):
                 duration_miss = abs(int(cand_duration) - expected_duration_s)
                 if duration_miss <= 3:
@@ -2730,9 +2420,7 @@ class VideoDownloader:
                 )
             )
             cand_artist_tokens = _tokens(cand_artist_str)
-            artist_overlap = (
-                bool(artist_tokens & cand_artist_tokens) if artist_tokens else False
-            )
+            artist_overlap = bool(artist_tokens & cand_artist_tokens) if artist_tokens else False
             if artist_overlap:
                 score += 30
 
@@ -2776,9 +2464,7 @@ class VideoDownloader:
 
     async def _download_youtube_by_url(
         self, url_or_query: str
-    ) -> Tuple[
-        Optional[str], Optional[str], Optional[str], Optional[str], Optional[str]
-    ]:
+    ) -> tuple[str | None, str | None, str | None, str | None, str | None]:
         """Download a track from a direct YouTube URL or ytsearchN: query.
 
         Returns:
@@ -2788,13 +2474,10 @@ class VideoDownloader:
         if service_result[0]:
             return service_result
 
-        os.makedirs(MUSIC_DIR, exist_ok=True)
+        await asyncio.to_thread(os.makedirs, MUSIC_DIR, exist_ok=True)
         output_template = os.path.join(MUSIC_DIR, "%(title)s.%(ext)s")
 
-        env = os.environ.copy()
-        deno_path = os.path.expanduser("~/.deno/bin")
-        if os.path.exists(deno_path):
-            env["PATH"] = f"{deno_path}:{env.get('PATH', '')}"
+        env = await _yt_dlp_env()
 
         yt_cookies_path = self._youtube_cookies_path()
         cookies_args = ["--cookies", yt_cookies_path] if yt_cookies_path else []
@@ -2830,15 +2513,9 @@ class VideoDownloader:
             cmd.extend(cookies_args)
 
         try:
-            returncode, stdout, stderr = await self._run_yt_dlp_subprocess(
-                cmd, env, timeout=180.0
-            )
+            returncode, stdout, stderr = await self._run_yt_dlp_subprocess(cmd, env, timeout=180.0)
 
-            lines = (
-                [l for l in stdout.decode().strip().split("\n") if l.strip()]
-                if stdout
-                else []
-            )
+            lines = [line for line in stdout.decode().strip().split("\n") if line.strip()] if stdout else []
             output_path = lines[-1] if lines else None
             meta: dict = {}
             for line in lines[:-1]:
@@ -2848,18 +2525,14 @@ class VideoDownloader:
                 except Exception:
                     pass
 
-            if returncode == 0 and output_path and os.path.exists(output_path):
-                display_title, performer, webpage_url = self._compose_display_title(
-                    meta
-                )
+            if returncode == 0 and output_path and await _path_exists(output_path):
+                display_title, performer, webpage_url = self._compose_display_title(meta)
                 video_id = meta.get("id") or ""
                 general_logger.info(f"Track downloaded: {display_title}")
                 return output_path, display_title, performer, webpage_url, video_id
             else:
-                general_logger.warning(
-                    f"Track download failed (code {returncode}): {stderr.decode()[:200]}"
-                )
-        except asyncio.TimeoutError:
+                general_logger.warning(f"Track download failed (code {returncode}): {stderr.decode()[:200]}")
+        except TimeoutError:
             general_logger.warning(f"Track download timed out for: {url_or_query}")
         except Exception as e:
             error_logger.error(f"_download_youtube_by_url error: {e}")
@@ -2868,12 +2541,10 @@ class VideoDownloader:
     async def search_and_download_track(
         self,
         query: str,
-        expected_title: Optional[str] = None,
-        expected_artist: Optional[str] = None,
-        expected_duration_s: Optional[int] = None,
-    ) -> Tuple[
-        Optional[str], Optional[str], Optional[str], Optional[str], Optional[str]
-    ]:
+        expected_title: str | None = None,
+        expected_artist: str | None = None,
+        expected_duration_s: int | None = None,
+    ) -> tuple[str | None, str | None, str | None, str | None, str | None]:
         """Search YouTube for a track and download it as MP3.
 
         When expected_title/artist/duration_s are provided, candidates are ranked and
@@ -2895,30 +2566,26 @@ class VideoDownloader:
         candidates = await self.fast_youtube_search(query, limit=5)
 
         if candidates:
-            best = self._pick_best_youtube_candidate(
-                candidates, rank_title, expected_artist, expected_duration_s
-            )
+            best = self._pick_best_youtube_candidate(candidates, rank_title, expected_artist, expected_duration_s)
             if best is None:
-                raise LowConfidenceMatchError(
-                    f"No reliable YouTube match for '{expected_artist} - {expected_title}'"
-                )
+                raise LowConfidenceMatchError(f"No reliable YouTube match for '{expected_artist} - {expected_title}'")
             webpage_url = best.get("webpage_url") or ""
             if webpage_url:
                 return await self._download_youtube_by_url(webpage_url)
 
         # Fallback: no candidates from fast search — use ytsearch1 directly
-        general_logger.warning(
-            f"fast_youtube_search returned no results for {query!r}, using ytsearch1 fallback"
-        )
+        general_logger.warning(f"fast_youtube_search returned no results for {query!r}, using ytsearch1 fallback")
         return await self._download_youtube_by_url(f"ytsearch1:{query}")
 
-    async def download_music_platform_url(self, url: str) -> Tuple[
-        Optional[str],
-        Optional[str],
-        Optional[str],
-        Optional[str],
-        Optional[str],
-        Optional[str],
+    async def download_music_platform_url(
+        self, url: str
+    ) -> tuple[
+        str | None,
+        str | None,
+        str | None,
+        str | None,
+        str | None,
+        str | None,
     ]:
         """Download audio from a streaming platform URL.
 
@@ -2939,9 +2606,7 @@ class VideoDownloader:
         if MusicPlatforms.SOUNDCLOUD_DOMAIN in url.lower():
             general_logger.info(f"Direct SoundCloud download: {url}")
             os.makedirs(MUSIC_DIR, exist_ok=True)
-            output_template = os.path.join(
-                MUSIC_DIR, "%(uploader)s - %(title)s.%(ext)s"
-            )
+            output_template = os.path.join(MUSIC_DIR, "%(uploader)s - %(title)s.%(ext)s")
 
             cmd = [
                 self.yt_dlp_path,
@@ -2969,22 +2634,16 @@ class VideoDownloader:
             ]
             try:
                 env = os.environ.copy()
-                returncode, stdout, stderr = await self._run_yt_dlp_subprocess(
-                    cmd, env, timeout=180.0
-                )
-                output_path = (
-                    stdout.decode().strip().split("\n")[-1] if stdout else None
-                )
-                if returncode == 0 and output_path and os.path.exists(output_path):
+                returncode, stdout, stderr = await self._run_yt_dlp_subprocess(cmd, env, timeout=180.0)
+                output_path = stdout.decode().strip().split("\n")[-1] if stdout else None
+                if returncode == 0 and output_path and await _path_exists(output_path):
                     title = os.path.splitext(os.path.basename(output_path))[0]
                     general_logger.info(f"SoundCloud downloaded: {title}")
                     # SoundCloud: uploader is the artist; no YouTube video_id
                     return output_path, title, None, url, "", None
                 else:
-                    general_logger.warning(
-                        f"SoundCloud download failed: {stderr.decode()[:200]}"
-                    )
-            except asyncio.TimeoutError:
+                    general_logger.warning(f"SoundCloud download failed: {stderr.decode()[:200]}")
+            except TimeoutError:
                 general_logger.warning(f"SoundCloud download timed out: {url}")
             except Exception as e:
                 error_logger.error(f"SoundCloud download error: {e}")
@@ -2998,19 +2657,15 @@ class VideoDownloader:
 
         query = f"{artist} - {title}" if artist else title
         try:
-            filename, display_title, performer, webpage_url, video_id = (
-                await self.search_and_download_track(
-                    query,
-                    expected_title=title,
-                    expected_artist=artist,
-                    expected_duration_s=duration_s,
-                )
+            filename, display_title, performer, webpage_url, video_id = await self.search_and_download_track(
+                query,
+                expected_title=title,
+                expected_artist=artist,
+                expected_duration_s=duration_s,
             )
             return filename, display_title, performer, webpage_url, video_id, None
         except LowConfidenceMatchError:
-            error_logger.warning(
-                f"Low-confidence match rejected for '{artist} - {title}' ({url})"
-            )
+            error_logger.warning(f"Low-confidence match rejected for '{artist} - {title}' ({url})")
             return (
                 None,
                 None,
@@ -3021,11 +2676,8 @@ class VideoDownloader:
                 "The title may be too generic or the track too obscure.",
             )
 
-    async def handle_music_platform_link(
-        self, update: Update, context: ContextTypes.DEFAULT_TYPE
-    ) -> None:
+    async def handle_music_platform_link(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         """Auto-handler: detect music platform URLs in messages and send audio."""
-        from modules.const import MusicPlatforms
 
         if not update.message or not update.message.text:
             return
@@ -3047,9 +2699,7 @@ class VideoDownloader:
             if not self._is_music_platform_url(normalized_url):
                 continue
             # Only Shazam track/song pages resolve to a track; skip charts etc.
-            if self._is_shazam_url(normalized_url) and not self._is_shazam_track_url(
-                normalized_url
-            ):
+            if self._is_shazam_url(normalized_url) and not self._is_shazam_track_url(normalized_url):
                 continue
             music_url = normalized_url
             break
@@ -3064,25 +2714,17 @@ class VideoDownloader:
         title = performer = youtube_url = video_id = None
         try:
             async with _chat_action(update, context, ChatAction.UPLOAD_VOICE):
-                filename, title, performer, youtube_url, video_id, error_reason = (
-                    await asyncio.wait_for(
-                        self.download_music_platform_url(music_url), timeout=60
-                    )
+                filename, title, performer, youtube_url, video_id, error_reason = await asyncio.wait_for(
+                    self.download_music_platform_url(music_url), timeout=60
                 )
 
-                if not filename or not os.path.exists(filename):
-                    msg = (
-                        f"❌ {error_reason}"
-                        if error_reason
-                        else "❌ Failed to download track."
-                    )
+                if not filename or not await _path_exists(filename):
+                    msg = f"❌ {error_reason}" if error_reason else "❌ Failed to download track."
                     await processing_msg.edit_text(msg)
                     return
 
-                if os.path.getsize(filename) > max_upload_bytes():
-                    await processing_msg.edit_text(
-                        f"❌ Audio file is too large to send (>{max_upload_label()})."
-                    )
+                if await _path_getsize(filename) > max_upload_bytes():
+                    await processing_msg.edit_text(f"❌ Audio file is too large to send (>{max_upload_label()}).")
                     return
 
                 try:
@@ -3114,9 +2756,9 @@ class VideoDownloader:
             except Exception:
                 pass
         finally:
-            if filename and os.path.exists(filename):
+            if filename and await _path_exists(filename):
                 try:
-                    os.remove(filename)
+                    await asyncio.to_thread(os.remove, filename)
                 except Exception:
                     pass
 
@@ -3125,14 +2767,14 @@ class VideoDownloader:
         update: Update,
         context: ContextTypes.DEFAULT_TYPE,
         filename: str,
-        title: Optional[str],
-        performer: Optional[str] = None,
-        youtube_url: Optional[str] = None,
-        platform_url: Optional[str] = None,
+        title: str | None,
+        performer: str | None = None,
+        youtube_url: str | None = None,
+        platform_url: str | None = None,
     ) -> None:
         """Send downloaded audio file to chat."""
         try:
-            file_size = os.path.getsize(filename)
+            file_size = await _path_getsize(filename)
             max_size = max_upload_bytes()
 
             if file_size > max_size:
@@ -3187,9 +2829,7 @@ class VideoDownloader:
                 update.effective_chat.id if update.effective_chat else None,
             )
 
-            tg_title, tg_performer = self._normalize_telegram_audio_metadata(
-                title, performer
-            )
+            tg_title, tg_performer = self._normalize_telegram_audio_metadata(title, performer)
             caption_title = f"{tg_performer} - {tg_title}" if tg_performer else tg_title
             caption = f"🎵 {esc(caption_title)}"
             if username:
@@ -3207,26 +2847,29 @@ class VideoDownloader:
                 buttons.append(InlineKeyboardButton("🔗 YouTube", url=youtube_url))
             if platform_url and platform_url != youtube_url:
                 source_label = platform_label_from_url(platform_url)
-                buttons.append(
-                    InlineKeyboardButton(f"🎵 {source_label}", url=platform_url)
-                )
+                buttons.append(InlineKeyboardButton(f"🎵 {source_label}", url=platform_url))
             if buttons:
                 reply_markup = InlineKeyboardMarkup([buttons])
 
             audio_file = Path(filename)
-            send_kwargs = dict(
-                audio=audio_file,
-                title=tg_title,
-                performer=tg_performer,
-                caption=caption,
-                parse_mode="MarkdownV2",
-                reply_markup=reply_markup,
-            )
             if update.message and update.message.reply_to_message:
-                await update.message.reply_to_message.reply_audio(**send_kwargs)
+                await update.message.reply_to_message.reply_audio(
+                    audio=audio_file,
+                    title=tg_title,
+                    performer=tg_performer,
+                    caption=caption,
+                    parse_mode="MarkdownV2",
+                    reply_markup=reply_markup,
+                )
             elif update.effective_chat:
                 await context.bot.send_audio(
-                    chat_id=update.effective_chat.id, **send_kwargs
+                    chat_id=update.effective_chat.id,
+                    audio=audio_file,
+                    title=tg_title,
+                    performer=tg_performer,
+                    caption=caption,
+                    parse_mode="MarkdownV2",
+                    reply_markup=reply_markup,
                 )
 
             try:
@@ -3239,18 +2882,14 @@ class VideoDownloader:
             error_logger.error(f"Audio sending error: {str(e)}")
             await self.send_error_sticker(update)
 
-    async def handle_inline_query(
-        self, update: Update, context: ContextTypes.DEFAULT_TYPE
-    ) -> None:
+    async def handle_inline_query(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         """Handle inline queries for YouTube Shorts, TikTok, and cat photos."""
         query = update.inline_query
         if not query:
             return
 
         query_text = query.query.strip()
-        error_logger.info(
-            f"🔍 Inline query received: '{query_text}' from user {query.from_user.id}"
-        )
+        error_logger.info(f"🔍 Inline query received: '{query_text}' from user {query.from_user.id}")
 
         # Check for supported URLs first
         urls = extract_urls(query_text)
@@ -3266,22 +2905,21 @@ class VideoDownloader:
                 # Unsupported URL - still show cat button
                 await self._show_cat_with_hint(
                     query,
-                    f"Unsupported link. Try youtube.com/shorts or tiktok.com",
+                    "Unsupported link. Try youtube.com/shorts or tiktok.com",
                 )
             return
 
         # Empty or text query - show cat photo button
         await self._handle_inline_cat(query, context)
 
-    async def _handle_inline_cat(
-        self, query: Any, context: ContextTypes.DEFAULT_TYPE
-    ) -> None:
+    async def _handle_inline_cat(self, query: Any, context: ContextTypes.DEFAULT_TYPE) -> None:
         """Handle inline cat photo request."""
         error_logger.info("🐱 Fetching cat photo for inline...")
         try:
             async with aiohttp.ClientSession() as session:
                 async with session.get(
-                    "https://api.thecatapi.com/v1/images/search", timeout=5
+                    "https://api.thecatapi.com/v1/images/search",
+                    timeout=aiohttp.ClientTimeout(total=5),
                 ) as response:
                     error_logger.info(f"🐱 Cat API response: {response.status}")
                     if response.status == 200:
@@ -3299,9 +2937,7 @@ class VideoDownloader:
                                 caption="🐱 Meow!",
                             )
                         ]
-                        await query.answer(
-                            results, cache_time=0
-                        )  # No cache for random cats
+                        await query.answer(results, cache_time=0)  # No cache for random cats
                         error_logger.info("✅ Inline cat photo answered")
                     else:
                         error_logger.warning(f"🐱 Cat API returned {response.status}")
@@ -3310,18 +2946,13 @@ class VideoDownloader:
             error_logger.error(f"🐱 Inline cat error: {e}")
             await query.answer([], cache_time=5)
 
-    async def fast_youtube_search(
-        self, query: str, limit: int = 5, timeout: float = 8.0
-    ) -> list:
+    async def fast_youtube_search(self, query: str, limit: int = 5, timeout: float = 8.0) -> list:
         """Fast metadata-only YouTube search (no download).
 
         Returns list of metadata dicts with id, title, artist, track, uploader, duration, webpage_url.
         """
         search_query = f"ytsearch{limit}:{query}"
-        env = os.environ.copy()
-        deno_path = os.path.expanduser("~/.deno/bin")
-        if os.path.exists(deno_path):
-            env["PATH"] = f"{deno_path}:{env.get('PATH', '')}"
+        env = await _yt_dlp_env()
 
         # Flat search: listing results needs no per-video extraction, which is
         # slower and is what YouTube blocks on datacenter IPs. Flat entries
@@ -3353,15 +2984,13 @@ class VideoDownloader:
                 except Exception:
                     pass
             return results
-        except asyncio.TimeoutError:
+        except TimeoutError:
             error_logger.warning(f"fast_youtube_search timed out for: {query}")
         except Exception as e:
             error_logger.error(f"fast_youtube_search error: {e}")
         return []
 
-    async def _handle_inline_tiktok(
-        self, query: Any, context: ContextTypes.DEFAULT_TYPE, url: str
-    ) -> None:
+    async def _handle_inline_tiktok(self, query: Any, context: ContextTypes.DEFAULT_TYPE, url: str) -> None:
         """Handle inline TikTok video download."""
         error_logger.info(f"🎬 Inline TikTok: {url}")
 
@@ -3369,8 +2998,8 @@ class VideoDownloader:
             # Download the video
             filename, title = await self._download_tiktok_ytdlp(url)
 
-            if filename and os.path.exists(filename):
-                file_size = os.path.getsize(filename)
+            if filename and await _path_exists(filename):
+                file_size = await _path_getsize(filename)
 
                 if file_size > max_upload_bytes():
                     error_logger.warning(f"Inline: Video file too large: {file_size}")
@@ -3378,11 +3007,14 @@ class VideoDownloader:
                     return
 
                 # Send video to user privately to get file_id (will be deleted immediately)
+                timeouts = upload_timeouts(file_size)
                 video_file = Path(filename)
                 message = await context.bot.send_video(
                     chat_id=query.from_user.id,
                     video=video_file,
-                    **upload_timeouts(file_size),
+                    write_timeout=timeouts["write_timeout"],
+                    read_timeout=timeouts["read_timeout"],
+                    connect_timeout=timeouts["connect_timeout"],
                     disable_notification=True,
                 )
 
@@ -3420,9 +3052,7 @@ class VideoDownloader:
             error_logger.error(f"Inline TikTok error: {e}")
             await self._send_inline_error(query, str(e))
 
-    async def _handle_inline_youtube_shorts(
-        self, query: Any, context: ContextTypes.DEFAULT_TYPE, url: str
-    ) -> None:
+    async def _handle_inline_youtube_shorts(self, query: Any, context: ContextTypes.DEFAULT_TYPE, url: str) -> None:
         """Handle inline YouTube Shorts video download."""
         error_logger.info(f"🎬 Inline YouTube Shorts: {url}")
 
@@ -3431,19 +3061,15 @@ class VideoDownloader:
             filename, title = None, None
             if await self._check_service_health():
                 result = await self._download_from_service(url)
-                if result and result[0]:
+                if result[0]:
                     filename, title = result
-                    error_logger.info(
-                        f"✅ Service download successful for Shorts: {url}"
-                    )
+                    error_logger.info(f"✅ Service download successful for Shorts: {url}")
 
             if not filename:
-                filename, title = await self._download_youtube_with_strategies(
-                    url, is_shorts=True
-                )
+                filename, title = await self._download_youtube_with_strategies(url, is_shorts=True)
 
-            if filename and os.path.exists(filename):
-                file_size = os.path.getsize(filename)
+            if filename and await _path_exists(filename):
+                file_size = await _path_getsize(filename)
 
                 if file_size > max_upload_bytes():
                     error_logger.warning(f"Inline: Video file too large: {file_size}")
@@ -3451,11 +3077,14 @@ class VideoDownloader:
                     return
 
                 # Send video to user privately to get file_id
+                timeouts = upload_timeouts(file_size)
                 video_file = Path(filename)
                 message = await context.bot.send_video(
                     chat_id=query.from_user.id,
                     video=video_file,
-                    **upload_timeouts(file_size),
+                    write_timeout=timeouts["write_timeout"],
+                    read_timeout=timeouts["read_timeout"],
+                    connect_timeout=timeouts["connect_timeout"],
                     caption=f"🎬 {title or 'YouTube Shorts'}\n\n🔗 {url}",
                     disable_notification=True,
                 )
@@ -3478,14 +3107,10 @@ class VideoDownloader:
                             await message.delete()
                         except Exception as e:
                             error_logger.warning(f"Could not delete temp message: {e}")
-                        error_logger.info(
-                            f"✅ Inline YouTube Shorts video ready: {title}"
-                        )
+                        error_logger.info(f"✅ Inline YouTube Shorts video ready: {title}")
                     except BadRequest as e:
                         # Inline query expired - keep the video in private chat as fallback
-                        error_logger.warning(
-                            f"Inline query expired for Shorts, video kept in private chat: {e}"
-                        )
+                        error_logger.warning(f"Inline query expired for Shorts, video kept in private chat: {e}")
                 else:
                     await self._send_inline_error(query, "Failed to upload video")
 
@@ -3508,9 +3133,7 @@ class VideoDownloader:
                 id="error",
                 title="❌ Error",
                 description=error_msg[:100],
-                input_message_content=InputTextMessageContent(
-                    message_text=f"❌ {error_msg}"
-                ),
+                input_message_content=InputTextMessageContent(message_text=f"❌ {error_msg}"),
             )
         ]
         try:
@@ -3522,9 +3145,7 @@ class VideoDownloader:
         """Show cat photo with a hint message."""
         try:
             async with aiohttp.ClientSession() as session:
-                async with session.get(
-                    "https://api.thecatapi.com/v1/images/search"
-                ) as response:
+                async with session.get("https://api.thecatapi.com/v1/images/search") as response:
                     if response.status == 200:
                         data = await response.json()
                         cat_image_url = data[0]["url"]
@@ -3542,9 +3163,7 @@ class VideoDownloader:
                                 id="hint",
                                 title="💡 Hint",
                                 description=hint,
-                                input_message_content=InputTextMessageContent(
-                                    message_text=hint
-                                ),
+                                input_message_content=InputTextMessageContent(message_text=hint),
                             ),
                         ]
                         await query.answer(results, cache_time=0)
@@ -3554,18 +3173,13 @@ class VideoDownloader:
             error_logger.error(f"Inline cat with hint error: {e}")
             await query.answer([], cache_time=5)
 
-    async def _try_youtube_strategy(
-        self, url: str, strategy: Dict[str, Any]
-    ) -> Tuple[Optional[str], Optional[str]]:
+    async def _try_youtube_strategy(self, url: str, strategy: dict[str, Any]) -> tuple[str | None, str | None]:
         """Try a single YouTube download strategy."""
         unique_filename = f"yt_{uuid.uuid4().hex[:8]}.mp4"
         output_path = os.path.join(self.download_path, unique_filename)
 
         # Environment with deno in PATH for JS challenge solving
-        env = os.environ.copy()
-        deno_path = os.path.expanduser("~/.deno/bin")
-        if os.path.exists(deno_path):
-            env["PATH"] = f"{deno_path}:{env.get('PATH', '')}"
+        env = await _yt_dlp_env()
 
         # Build command
         cmd = [
@@ -3601,8 +3215,8 @@ class VideoDownloader:
 
             stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=90.0)
 
-            if process.returncode == 0 and os.path.exists(output_path):
-                file_size = os.path.getsize(output_path)
+            if process.returncode == 0 and await _path_exists(output_path):
+                file_size = await _path_getsize(output_path)
                 error_logger.info(f"   ✅ Downloaded {file_size} bytes")
 
                 # Get title
@@ -3610,43 +3224,35 @@ class VideoDownloader:
                 return output_path, title
             else:
                 stderr_text = stderr.decode()
-                error_logger.warning(
-                    f"   ❌ Process failed (code {process.returncode})"
-                )
+                error_logger.warning(f"   ❌ Process failed (code {process.returncode})")
                 error_logger.warning(f"   Error: {stderr_text[:200]}...")
                 return None, None
 
-        except asyncio.TimeoutError:
-            error_logger.warning(f"   ⏰ Strategy timed out after 90 seconds")
+        except TimeoutError:
+            error_logger.warning("   ⏰ Strategy timed out after 90 seconds")
             return None, None
         except Exception as e:
             error_logger.error(f"   ❌ Strategy execution error: {e}")
             return None, None
         finally:
             # Clean up any partial files
-            if os.path.exists(output_path):
+            if await _path_exists(output_path):
                 try:
                     # Only remove if download failed
-                    if not (
-                        process.returncode == 0 and os.path.getsize(output_path) > 0
-                    ):
-                        os.remove(output_path)
+                    if not (process.returncode == 0 and await _path_getsize(output_path) > 0):
+                        await asyncio.to_thread(os.remove, output_path)
                 except Exception:
                     pass  # cleanup
 
     async def _get_video_title(self, url: str) -> str:
-        process: Optional[asyncio.subprocess.Process] = None
+        process: asyncio.subprocess.Process | None = None
         try:
             # For YouTube Shorts, get both title and hashtags with better error handling
             if "youtube.com/shorts" in url.lower():
                 error_logger.info(f"Getting title for YouTube Shorts: {url}")
 
                 # Extract video ID for fallback
-                video_id = (
-                    url.split("/shorts/")[1].split("?")[0]
-                    if "/shorts/" in url
-                    else "unknown"
-                )
+                video_id = url.split("/shorts/")[1].split("?")[0] if "/shorts/" in url else "unknown"
 
                 try:
                     # First try to get just the title (more likely to succeed)
@@ -3660,16 +3266,12 @@ class VideoDownloader:
                     )
 
                     # Get title with timeout
-                    title_stdout, title_stderr = await asyncio.wait_for(
-                        title_process.communicate(), timeout=15.0
-                    )
+                    title_stdout, title_stderr = await asyncio.wait_for(title_process.communicate(), timeout=15.0)
                     title = title_stdout.decode().strip()
 
                     if not title:
                         error_logger.warning(f"Empty title for YouTube Shorts: {url}")
-                        error_logger.warning(
-                            f"Title stderr: {title_stderr.decode().strip()}"
-                        )
+                        error_logger.warning(f"Title stderr: {title_stderr.decode().strip()}")
                         title = f"YouTube Short {video_id}"
 
                     # Try to get tags if we have a title
@@ -3685,27 +3287,21 @@ class VideoDownloader:
                         )
 
                         # Get tags with a shorter timeout
-                        tags_stdout, _ = await asyncio.wait_for(
-                            tags_process.communicate(), timeout=10.0
-                        )
+                        tags_stdout, _ = await asyncio.wait_for(tags_process.communicate(), timeout=10.0)
                         tags = tags_stdout.decode().strip()
 
                         # Add hashtags if available
                         if tags:
-                            hashtags = " ".join(
-                                [f"#{tag.strip()}" for tag in tags.split(",")]
-                            )
-                    except (asyncio.TimeoutError, Exception) as e:
-                        error_logger.warning(
-                            f"Failed to get tags for YouTube Shorts: {str(e)}"
-                        )
+                            hashtags = " ".join([f"#{tag.strip()}" for tag in tags.split(",")])
+                    except (TimeoutError, Exception) as e:
+                        error_logger.warning(f"Failed to get tags for YouTube Shorts: {str(e)}")
 
                     # Combine title and hashtags if we have both
                     if hashtags:
                         return f"{title} {hashtags}"
                     return title
 
-                except (asyncio.TimeoutError, Exception) as e:
+                except (TimeoutError, Exception) as e:
                     error_logger.error(f"Error getting YouTube Shorts title: {str(e)}")
                     return f"YouTube Short {video_id}"
             else:
@@ -3721,9 +3317,7 @@ class VideoDownloader:
                 )
 
                 # Add timeout
-                stdout, stderr = await asyncio.wait_for(
-                    process.communicate(), timeout=15.0
-                )
+                stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=15.0)
                 title = stdout.decode().strip()
 
                 if not title:
@@ -3735,7 +3329,7 @@ class VideoDownloader:
                         return f"Video {parts[-1]}"
                 return title or "Video"
 
-        except asyncio.TimeoutError:
+        except TimeoutError:
             # Not fatal: the video itself downloaded; fall back to a URL-based title.
             error_logger.warning(f"Title fetch timeout for URL: {url}")
             if process is not None and process.returncode is None:
@@ -3760,36 +3354,19 @@ class VideoDownloader:
                 await update.message.reply_sticker(sticker=chosen_sticker)
         except Exception as e:
             user_id = update.effective_user.id if update.effective_user else "Unknown"
-            username = (
-                update.effective_user.username if update.effective_user else "Unknown"
-            )
+            username = update.effective_user.username if update.effective_user else "Unknown"
             error_logger.error(
-                f"🚨 Sticker Error\n"
-                f"Error: {str(e)}\n"
-                f"User ID: {user_id}\n"
-                f"Username: @{username}",
+                f"🚨 Sticker Error\nError: {str(e)}\nUser ID: {user_id}\nUsername: @{username}",
                 extra={
-                    "chat_id": (
-                        update.effective_chat.id if update.effective_chat else "N/A"
-                    ),
-                    "username": (
-                        update.effective_user.username
-                        if update.effective_user
-                        else "N/A"
-                    ),
-                    "chat_title": (
-                        update.effective_chat.title if update.effective_chat else "N/A"
-                    ),
+                    "chat_id": (update.effective_chat.id if update.effective_chat else "N/A"),
+                    "username": (update.effective_user.username if update.effective_user else "N/A"),
+                    "chat_title": (update.effective_chat.title if update.effective_chat else "N/A"),
                 },
             )
             if update.message:
-                await update.message.reply_text(
-                    "❌ Error occurred. This has been reported to the developer."
-                )
+                await update.message.reply_text("❌ Error occurred. This has been reported to the developer.")
 
-    async def handle_video_link(
-        self, update: Update, context: ContextTypes.DEFAULT_TYPE
-    ) -> None:
+    async def handle_video_link(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         """Handle video link with improved error handling and resource cleanup."""
         processing_msg = None
         filename = None
@@ -3799,7 +3376,7 @@ class VideoDownloader:
                 return
 
             message_text = update.message.text.strip()
-            if not self.extract_urls:
+            if not callable(self.extract_urls):
                 error_logger.error("extract_urls function is not available")
                 return
 
@@ -3820,48 +3397,33 @@ class VideoDownloader:
             urls = [url for url in urls if not self._is_story_url(url)]
             if not urls:
                 if update.message:
-                    await update.message.reply_text(
-                        "❌ Stories are not supported for download."
-                    )
+                    await update.message.reply_text("❌ Stories are not supported for download.")
                 return
 
             # Get chat info for config BEFORE sending processing message
             chat_id = str(update.effective_chat.id) if update.effective_chat else None
-            chat_type = (
-                "private"
-                if update.effective_chat and update.effective_chat.type == "private"
-                else "group"
-            )
+            chat_type = "private" if update.effective_chat and update.effective_chat.type == "private" else "group"
 
             error_logger.info(f"DEBUG: chat_id={chat_id}, chat_type={chat_type}")
 
             # Now send processing message
             if update.message:
-                processing_msg = await update.message.reply_text(
-                    "⏳ Processing your request..."
-                )
+                processing_msg = await update.message.reply_text("⏳ Processing your request...")
 
             for url in urls:
                 is_youtube_music = "music.youtube.com" in url.lower()
                 if not is_youtube_music:
                     cached = self.video_cache.get(url)
-                    if cached and await self._send_cached_media(
-                        update, context, cached, source_url=url
-                    ):
+                    if cached and await self._send_cached_media(update, context, cached, source_url=url):
                         continue
-                if not is_youtube_music and (
-                    self._get_platform(url) == Platform.TIKTOK
-                    or social_images.is_x_url(url)
-                ):
+                if not is_youtube_music and (self._get_platform(url) == Platform.TIKTOK or social_images.is_x_url(url)):
                     if await self._try_send_image_post(update, context, url):
                         continue
                 async with _chat_action(update, context, ChatAction.UPLOAD_VIDEO):
                     if is_youtube_music:
                         # Handle YouTube Music - download as MP3
-                        filename, title, performer, youtube_url, video_id = (
-                            await asyncio.wait_for(
-                                self.download_youtube_music(url), timeout=60
-                            )
+                        filename, title, performer, youtube_url, video_id = await asyncio.wait_for(
+                            self.download_youtube_music(url), timeout=60
                         )
                     else:
                         # Handle regular video platforms
@@ -3871,7 +3433,7 @@ class VideoDownloader:
                         )
                 # chat_action exited — keepalive cancelled, indicator stops refreshing
                 if is_youtube_music:
-                    if filename and os.path.exists(filename):
+                    if filename and await _path_exists(filename):
                         await self._send_audio(
                             update,
                             context,
@@ -3883,15 +3445,11 @@ class VideoDownloader:
                     else:
                         await self._handle_download_error(update, url)
                 else:
-                    if filename and os.path.exists(filename):
+                    if filename and await _path_exists(filename):
                         if self._file_is_image(filename):
-                            await self._send_photo(
-                                update, context, filename, title, source_url=url
-                            )
+                            await self._send_photo(update, context, filename, title, source_url=url)
                         else:
-                            await self._send_video(
-                                update, context, filename, title, source_url=url
-                            )
+                            await self._send_video(update, context, filename, title, source_url=url)
                     else:
                         await self._handle_download_error(update, url)
 
@@ -3900,9 +3458,7 @@ class VideoDownloader:
         finally:
             await self._cleanup(processing_msg, filename, update)
 
-    async def _try_send_image_post(
-        self, update: Update, context: ContextTypes.DEFAULT_TYPE, url: str
-    ) -> bool:
+    async def _try_send_image_post(self, update: Update, context: ContextTypes.DEFAULT_TYPE, url: str) -> bool:
         """Send a TikTok/X photo post for a chat message. False if not a photo post."""
         if not update.effective_chat:
             return False
@@ -3945,9 +3501,7 @@ class VideoDownloader:
         from modules.event_tracker import record_bot_event
 
         user_id = update.effective_user.id if update.effective_user else None
-        asyncio.ensure_future(
-            record_bot_event("video_download", update.effective_chat.id, user_id)
-        )
+        asyncio.ensure_future(record_bot_event("video_download", update.effective_chat.id, user_id))
         if update.message:
             try:
                 await asyncio.wait_for(update.message.delete(), timeout=10)
@@ -3955,9 +3509,7 @@ class VideoDownloader:
                 error_logger.error(f"Failed to delete original message: {e}")
         return True
 
-    def _build_media_caption(
-        self, update: Update, title: Optional[str], source_url: Optional[str]
-    ) -> tuple[str, list]:
+    def _build_media_caption(self, update: Update, title: str | None, source_url: str | None) -> tuple[str, list]:
         """Build the shared caption and entities for uploaded or cached media."""
         from telegram import MessageEntity
 
@@ -4013,7 +3565,7 @@ class VideoDownloader:
         self,
         update: Update,
         context: ContextTypes.DEFAULT_TYPE,
-        entry: dict,
+        entry: Mapping[str, Any],
         source_url: str,
     ) -> bool:
         """Send cached Telegram media, evicting only stale bot-scoped file IDs."""
@@ -4022,31 +3574,34 @@ class VideoDownloader:
             if media_kind not in ("video", "photo") or not entry.get("file_id"):
                 return False
             title = entry.get("title") if media_kind == "video" else None
-            caption, caption_entities = self._build_media_caption(
-                update, title, source_url
-            )
-            send_kwargs = dict(caption=caption, caption_entities=caption_entities)
+            caption, caption_entities = self._build_media_caption(update, title, source_url)
             if update.message and update.message.reply_to_message:
                 if media_kind == "photo":
                     await update.message.reply_to_message.reply_photo(
-                        photo=entry["file_id"], **send_kwargs
+                        photo=entry["file_id"],
+                        caption=caption,
+                        caption_entities=caption_entities,
                     )
                 else:
                     await update.message.reply_to_message.reply_video(
-                        video=entry["file_id"], **send_kwargs
+                        video=entry["file_id"],
+                        caption=caption,
+                        caption_entities=caption_entities,
                     )
             elif update.effective_chat:
                 if media_kind == "photo":
                     await context.bot.send_photo(
                         chat_id=update.effective_chat.id,
                         photo=entry["file_id"],
-                        **send_kwargs,
+                        caption=caption,
+                        caption_entities=caption_entities,
                     )
                 else:
                     await context.bot.send_video(
                         chat_id=update.effective_chat.id,
                         video=entry["file_id"],
-                        **send_kwargs,
+                        caption=caption,
+                        caption_entities=caption_entities,
                     )
             else:
                 return False
@@ -4054,11 +3609,7 @@ class VideoDownloader:
                 from modules.event_tracker import record_bot_event
 
                 user_id = update.effective_user.id if update.effective_user else None
-                asyncio.ensure_future(
-                    record_bot_event(
-                        "video_download", update.effective_chat.id, user_id
-                    )
-                )
+                asyncio.ensure_future(record_bot_event("video_download", update.effective_chat.id, user_id))
             if update.message:
                 try:
                     await asyncio.wait_for(update.message.delete(), timeout=10)
@@ -4077,74 +3628,65 @@ class VideoDownloader:
         update: Update,
         context: ContextTypes.DEFAULT_TYPE,
         filename: str,
-        title: Optional[str],
-        source_url: Optional[str] = None,
+        title: str | None,
+        source_url: str | None = None,
     ) -> None:
         try:
             sent_message = None
-            # Get video config for this chat
-            chat_id = str(update.effective_chat.id) if update.effective_chat else None
-            chat_type = (
-                "private"
-                if update.effective_chat and update.effective_chat.type == "private"
-                else "group"
-            )
-
-            file_size = os.path.getsize(filename)
+            file_size = await _path_getsize(filename)
 
             if file_size > max_upload_bytes():
                 error_logger.warning(f"File too large: {file_size} bytes")
                 if update.message:
-                    await update.message.reply_text(
-                        f"❌ Video file too large to send (>{max_upload_label()})."
-                    )
+                    await update.message.reply_text(f"❌ Video file too large to send (>{max_upload_label()}).")
                 return
 
-            caption, caption_entities = self._build_media_caption(
-                update, title, source_url
-            )
+            caption, caption_entities = self._build_media_caption(update, title, source_url)
 
-            _upload_timeouts = dict(upload_timeouts(file_size), pool_timeout=10)
+            timeouts = upload_timeouts(file_size)
 
             # Pass a path, not a file handle: in local Bot API mode it becomes a
             # file:// URI instead of loading the whole file into memory.
             video_file = Path(filename)
-            send_kwargs = dict(caption=caption, caption_entities=caption_entities)
             # Check if the original message was a reply to another message
             if update.message and update.message.reply_to_message:
                 sent_message = await update.message.reply_to_message.reply_video(
-                    video=video_file, **send_kwargs, **_upload_timeouts
+                    video=video_file,
+                    caption=caption,
+                    caption_entities=caption_entities,
+                    write_timeout=timeouts["write_timeout"],
+                    read_timeout=timeouts["read_timeout"],
+                    connect_timeout=timeouts["connect_timeout"],
+                    pool_timeout=10,
                 )
             else:
                 if update.effective_chat:
                     sent_message = await context.bot.send_video(
                         chat_id=update.effective_chat.id,
                         video=video_file,
-                        **send_kwargs,
-                        **_upload_timeouts,
+                        caption=caption,
+                        caption_entities=caption_entities,
+                        write_timeout=timeouts["write_timeout"],
+                        read_timeout=timeouts["read_timeout"],
+                        connect_timeout=timeouts["connect_timeout"],
+                        pool_timeout=10,
                     )
 
             if source_url and sent_message and sent_message.video:
-                self.video_cache.set(
-                    source_url, sent_message.video.file_id, title, "video"
-                )
+                self.video_cache.set(source_url, sent_message.video.file_id, title, "video")
 
             # Track successful video download
             if update.effective_chat:
                 from modules.event_tracker import record_bot_event
 
                 _user_id = update.effective_user.id if update.effective_user else None
-                asyncio.ensure_future(
-                    record_bot_event(
-                        "video_download", update.effective_chat.id, _user_id
-                    )
-                )
+                asyncio.ensure_future(record_bot_event("video_download", update.effective_chat.id, _user_id))
 
             # Delete the original message after successful video send
             try:
                 if update.message:
                     await asyncio.wait_for(update.message.delete(), timeout=10)
-            except (asyncio.TimeoutError, Exception) as e:
+            except (TimeoutError, Exception) as e:
                 error_logger.error(f"Failed to delete original message: {str(e)}")
 
         except Exception as e:
@@ -4156,56 +3698,50 @@ class VideoDownloader:
         update: Update,
         context: ContextTypes.DEFAULT_TYPE,
         filename: str,
-        title: Optional[str],
-        source_url: Optional[str] = None,
+        title: str | None,
+        source_url: str | None = None,
     ) -> None:
         try:
             sent_message = None
-            caption, caption_entities = self._build_media_caption(
-                update, None, source_url
-            )
+            caption, caption_entities = self._build_media_caption(update, None, source_url)
 
-            _upload_timeouts = dict(
-                write_timeout=60,
-                read_timeout=30,
-                connect_timeout=30,
-                pool_timeout=10,
-            )
-
-            with open(filename, "rb") as photo_file:
-                send_kwargs = dict(caption=caption, caption_entities=caption_entities)
-                if update.message and update.message.reply_to_message:
-                    sent_message = await update.message.reply_to_message.reply_photo(
-                        photo=photo_file, **send_kwargs, **_upload_timeouts
+            photo_file = Path(filename)
+            if update.message and update.message.reply_to_message:
+                sent_message = await update.message.reply_to_message.reply_photo(
+                    photo=photo_file,
+                    caption=caption,
+                    caption_entities=caption_entities,
+                    write_timeout=60,
+                    read_timeout=30,
+                    connect_timeout=30,
+                    pool_timeout=10,
+                )
+            else:
+                if update.effective_chat:
+                    sent_message = await context.bot.send_photo(
+                        chat_id=update.effective_chat.id,
+                        photo=photo_file,
+                        caption=caption,
+                        caption_entities=caption_entities,
+                        write_timeout=60,
+                        read_timeout=30,
+                        connect_timeout=30,
+                        pool_timeout=10,
                     )
-                else:
-                    if update.effective_chat:
-                        sent_message = await context.bot.send_photo(
-                            chat_id=update.effective_chat.id,
-                            photo=photo_file,
-                            **send_kwargs,
-                            **_upload_timeouts,
-                        )
 
             if source_url and sent_message and sent_message.photo:
-                self.video_cache.set(
-                    source_url, sent_message.photo[-1].file_id, title, "photo"
-                )
+                self.video_cache.set(source_url, sent_message.photo[-1].file_id, title, "photo")
 
             if update.effective_chat:
                 from modules.event_tracker import record_bot_event
 
                 _user_id = update.effective_user.id if update.effective_user else None
-                asyncio.ensure_future(
-                    record_bot_event(
-                        "video_download", update.effective_chat.id, _user_id
-                    )
-                )
+                asyncio.ensure_future(record_bot_event("video_download", update.effective_chat.id, _user_id))
 
             try:
                 if update.message:
                     await asyncio.wait_for(update.message.delete(), timeout=10)
-            except (asyncio.TimeoutError, Exception) as e:
+            except (TimeoutError, Exception) as e:
                 error_logger.error(f"Failed to delete original message: {str(e)}")
 
         except Exception as e:
@@ -4215,8 +3751,8 @@ class VideoDownloader:
     async def _handle_download_error(self, update: Update, url: str) -> None:
         """Handle download errors with standardized handling."""
         from modules.error_handler import (
-            ErrorHandler,
             ErrorCategory,
+            ErrorHandler,
             ErrorSeverity,
             send_error_feedback,
         )
@@ -4237,22 +3773,14 @@ class VideoDownloader:
         elif "tiktok.com" in url:
             platform = "tiktok.com"
         else:
-            platform = next(
-                (p for p in self.supported_platforms if p in url), "unknown"
-            )
+            platform = next((p for p in self.supported_platforms if p in url), "unknown")
 
         # Create context information
         context = {
             "url": url,
             "platform": platform,
-            "user_id": (
-                update.effective_user.id if update and update.effective_user else None
-            ),
-            "username": (
-                update.effective_user.username
-                if update and update.effective_user
-                else None
-            ),
+            "user_id": (update.effective_user.id if update and update.effective_user else None),
+            "username": (update.effective_user.username if update and update.effective_user else None),
         }
 
         # Create a standard error
@@ -4281,20 +3809,16 @@ class VideoDownloader:
                     "is_user": False,
                     "user_id": None,
                     "message_id": None,
-                    "reply_to_message_id": (
-                        update.message.message_id if update.message else None
-                    ),
+                    "reply_to_message_id": (update.message.message_id if update.message else None),
                     "timestamp": update.message.date if update.message else None,
                 },
             )
 
-    async def _handle_processing_error(
-        self, update: Update, error: Exception, message_text: str
-    ) -> None:
+    async def _handle_processing_error(self, update: Update, error: Exception, message_text: str) -> None:
         """Handle processing errors with standardized handling."""
         from modules.error_handler import (
-            ErrorHandler,
             ErrorCategory,
+            ErrorHandler,
             ErrorSeverity,
             send_error_feedback,
         )
@@ -4306,16 +3830,8 @@ class VideoDownloader:
             category=ErrorCategory.GENERAL,
             context={
                 "message_text": message_text,
-                "user_id": (
-                    update.effective_user.id
-                    if update and update.effective_user
-                    else None
-                ),
-                "username": (
-                    update.effective_user.username
-                    if update and update.effective_user
-                    else None
-                ),
+                "user_id": (update.effective_user.id if update and update.effective_user else None),
+                "username": (update.effective_user.username if update and update.effective_user else None),
             },
             original_exception=error,
         )
@@ -4324,46 +3840,25 @@ class VideoDownloader:
         await ErrorHandler.handle_error(
             error=std_error,
             update=update,
-            user_feedback_fn=lambda u, _: send_error_feedback(
-                u, stickers=self.ERROR_STICKERS
-            ),
+            user_feedback_fn=lambda u, _: send_error_feedback(u, stickers=self.ERROR_STICKERS),
         )
 
-    async def _cleanup(
-        self, processing_msg: Any, filename: Optional[str], update: Update
-    ) -> None:
+    async def _cleanup(self, processing_msg: Any, filename: str | None, update: Update) -> None:
         """Clean up resources after processing."""
         if processing_msg:
             try:
                 await processing_msg.delete()
             except Exception as e:
-                user_id = (
-                    update.effective_user.id if update.effective_user else "Unknown"
-                )
-                username = (
-                    update.effective_user.username
-                    if update.effective_user
-                    else "Unknown"
-                )
-                error_logger.error(
-                    f"🗑️ Cleanup Error\n"
-                    f"Error: {str(e)}\n"
-                    f"User ID: {user_id}\n"
-                    f"Username: @{username}"
-                )
+                user_id = update.effective_user.id if update.effective_user else "Unknown"
+                username = update.effective_user.username if update.effective_user else "Unknown"
+                error_logger.error(f"🗑️ Cleanup Error\nError: {str(e)}\nUser ID: {user_id}\nUsername: @{username}")
 
-        if filename and os.path.exists(filename):
+        if filename and await _path_exists(filename):
             try:
-                os.remove(filename)
+                await asyncio.to_thread(os.remove, filename)
             except Exception as e:
-                user_id = (
-                    update.effective_user.id if update.effective_user else "Unknown"
-                )
-                username = (
-                    update.effective_user.username
-                    if update.effective_user
-                    else "Unknown"
-                )
+                user_id = update.effective_user.id if update.effective_user else "Unknown"
+                username = update.effective_user.username if update.effective_user else "Unknown"
                 error_logger.error(
                     f"🗑️ File Removal Error\n"
                     f"Error: {str(e)}\n"
@@ -4399,9 +3894,7 @@ class VideoDownloader:
                 text=True,
             )
         except (subprocess.CalledProcessError, FileNotFoundError) as e:
-            error_logger.warning(
-                f"yt-dlp verification failed: {e}. The application will rely on the service."
-            )
+            error_logger.warning(f"yt-dlp verification failed: {e}. The application will rely on the service.")
 
     async def _can_impersonate(self) -> bool:
         """Check (once) whether yt-dlp has a usable Chrome impersonate target."""
@@ -4415,8 +3908,7 @@ class VideoDownloader:
                 )
                 stdout, _ = await asyncio.wait_for(process.communicate(), timeout=30)
                 self._impersonation_available = any(
-                    line.lower().startswith("chrome")
-                    and "unavailable" not in line.lower()
+                    line.lower().startswith("chrome") and "unavailable" not in line.lower()
                     for line in stdout.decode(errors="replace").splitlines()
                 )
             except Exception as e:
@@ -4436,9 +3928,7 @@ class VideoDownloader:
             error_logger.info(f"Download directory initialized: {self.download_path}")
         except Exception as e:
             error_logger.error(f"Failed to create download directory: {str(e)}")
-            raise RuntimeError(
-                f"Could not create download directory: {self.download_path}"
-            )
+            raise RuntimeError(f"Could not create download directory: {self.download_path}") from e
 
     def _get_platform(self, url: str) -> Platform:
         url = url.lower()
@@ -4457,9 +3947,7 @@ class VideoDownloader:
         else:
             return Platform.OTHER
 
-    async def _fetch_tikwm_data(
-        self, url: str, force: bool = False
-    ) -> Optional[Dict[str, Any]]:
+    async def _fetch_tikwm_data(self, url: str, force: bool = False) -> dict[str, Any] | None:
         """Return the tikwm API payload for a TikTok URL (cached for 2 minutes)."""
         now = time.monotonic()
         cached = self._tikwm_cache.get(url)
@@ -4473,9 +3961,7 @@ class VideoDownloader:
                     timeout=aiohttp.ClientTimeout(total=15),
                 ) as response:
                     if response.status != 200:
-                        error_logger.warning(
-                            f"tikwm API returned status {response.status}"
-                        )
+                        error_logger.warning(f"tikwm API returned status {response.status}")
                         return None
                     data = await response.json(content_type=None)
         except Exception as e:
@@ -4486,35 +3972,29 @@ class VideoDownloader:
             error_logger.warning(f"tikwm API error: {msg}")
             return None
         if len(self._tikwm_cache) > 200:
-            self._tikwm_cache = {
-                k: v for k, v in self._tikwm_cache.items() if now - v[0] < 120
-            }
+            self._tikwm_cache = {k: v for k, v in self._tikwm_cache.items() if now - v[0] < 120}
         self._tikwm_cache[url] = (now, data)
         return data
 
-    async def _get_tiktok_title_from_tikwm(self, url: str) -> Optional[str]:
+    async def _get_tiktok_title_from_tikwm(self, url: str) -> str | None:
         """Fetch the full TikTok title from tikwm API (yt-dlp --get-title truncates it)."""
         data = await self._fetch_tikwm_data(url)
         if not data:
             return None
         return (data.get("data") or {}).get("title")
 
-    async def _download_tiktok_ytdlp(
-        self, url: str
-    ) -> Tuple[Optional[str], Optional[str]]:
+    async def _download_tiktok_ytdlp(self, url: str) -> tuple[str | None, str | None]:
         """Download TikTok video using yt-dlp with tikwm fallback."""
         config = self.platform_configs[Platform.TIKTOK]
 
         # Try yt-dlp first
-        result = await self._download_generic(
-            url, Platform.TIKTOK, config, self.download_path
-        )
+        result = await self._download_generic(url, Platform.TIKTOK, config, self.download_path)
 
         # If yt-dlp fails, try tikwm API as fallback
-        if not result or not result[0]:
+        if not result[0]:
             error_logger.info(f"yt-dlp failed for TikTok, trying tikwm fallback: {url}")
             result = await self._download_tiktok_tikwm(url)
-            if not result or not result[0]:
+            if not result[0]:
                 error_logger.error(f"TikTok download failed (yt-dlp and tikwm): {url}")
         elif result[0]:
             # yt-dlp's --get-title truncates TikTok titles; get the full title from tikwm
@@ -4523,7 +4003,7 @@ class VideoDownloader:
 
         return result
 
-    def _youtube_cookies_path(self) -> Optional[str]:
+    def _youtube_cookies_path(self) -> str | None:
         """Return a Netscape cookies file for YouTube if one is configured.
 
         YOUTUBE_COOKIES_FILE wins; then data/youtube_cookies.txt (data/ is a
@@ -4533,27 +4013,27 @@ class VideoDownloader:
         """
         project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         env_path = os.getenv("YOUTUBE_COOKIES_FILE")
-        candidates = [env_path] if env_path else [
-            os.path.join(project_root, "data", "youtube_cookies.txt"),
-            os.path.join(project_root, "youtube_cookies.txt"),
-        ]
+        candidates = (
+            [env_path]
+            if env_path
+            else [
+                os.path.join(project_root, "data", "youtube_cookies.txt"),
+                os.path.join(project_root, "youtube_cookies.txt"),
+            ]
+        )
         return next((c for c in candidates if os.path.isfile(c)), None)
 
-    def _tiktok_cookies_path(self) -> Optional[str]:
+    def _tiktok_cookies_path(self) -> str | None:
         """Return a Netscape cookies file for TikTok if one is configured.
 
         TIKTOK_COOKIES_FILE wins; otherwise data/tiktok_cookies.txt (data/ is a
         mounted volume in production, so the file survives redeploys).
         """
         project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        candidate = os.getenv("TIKTOK_COOKIES_FILE") or os.path.join(
-            project_root, "data", "tiktok_cookies.txt"
-        )
+        candidate = os.getenv("TIKTOK_COOKIES_FILE") or os.path.join(project_root, "data", "tiktok_cookies.txt")
         return candidate if os.path.isfile(candidate) else None
 
-    async def _download_tiktok_tikwm(
-        self, url: str
-    ) -> Tuple[Optional[str], Optional[str]]:
+    async def _download_tiktok_tikwm(self, url: str) -> tuple[str | None, str | None]:
         """Download TikTok video using tikwm.com API as fallback."""
         data = await self._fetch_tikwm_data(url)
         if not data:
@@ -4574,9 +4054,9 @@ class VideoDownloader:
             error_logger.info(f"✅ tikwm download successful: {title}")
             return output_path, title
         error_logger.warning("tikwm video download failed or produced an empty file")
-        if os.path.exists(output_path):
+        if await _path_exists(output_path):
             try:
-                os.remove(output_path)
+                await asyncio.to_thread(os.remove, output_path)
             except OSError:
                 pass
         return None, None
@@ -4585,14 +4065,14 @@ class VideoDownloader:
     # Photo posts (TikTok slideshows, X image tweets)
     # ------------------------------------------------------------------
 
-    async def fetch_image_post(self, url: str) -> Optional[ImagePost]:
+    async def fetch_image_post(self, url: str) -> ImagePost | None:
         """Resolve a TikTok/X link to a photo post and download its images.
 
         Returns None when the link is not a photo post (e.g. it is a video),
         so callers can fall through to the regular video pipeline.
         """
-        post: Optional[ImagePost] = None
-        referer: Optional[str] = None
+        post: ImagePost | None = None
+        referer: str | None = None
         try:
             if self._get_platform(url) == Platform.TIKTOK:
                 data = await self._fetch_tikwm_data(url)
@@ -4607,15 +4087,15 @@ class VideoDownloader:
             return None
 
         videos = sum(1 for m in post.media if m.kind == "video")
-        await social_images.download_media(
-            post.media, self.download_path, f"{post.platform}_media", referer
-        )
+        await social_images.download_media(post.media, self.download_path, f"{post.platform}_media", referer)
         if post.platform == "tiktok":
             await self._retry_missing_tiktok_media(url, post, referer)
         if not post.paths:
             error_logger.warning(f"No media could be downloaded for {url}")
             return None
-        total = sum(os.path.getsize(p) for p in post.paths)
+        total = 0
+        for p in post.paths:
+            total += await _path_getsize(p)
         general_logger.info(
             f"📷 {post.platform} post: {len(post.paths)}/{len(post.media)} item(s) "
             f"downloaded ({videos} video), {total / 1024 / 1024:.1f} MB total: {url}"
@@ -4623,7 +4103,7 @@ class VideoDownloader:
         return post
 
     async def _retry_missing_tiktok_media(
-        self, url: str, post: ImagePost, referer: Optional[str], attempts: int = 3
+        self, url: str, post: ImagePost, referer: str | None, attempts: int = 3
     ) -> None:
         """Re-download photos that failed, using freshly signed URLs.
 
@@ -4645,19 +4125,15 @@ class VideoDownloader:
             if not fresh or len(fresh.media) != len(post.media):
                 continue
             retry = [fresh.media[i] for i in missing]
-            await social_images.download_media(
-                retry, self.download_path, f"{post.platform}_media", referer
-            )
-            for i, item in zip(missing, retry):
+            await social_images.download_media(retry, self.download_path, f"{post.platform}_media", referer)
+            for i, item in zip(missing, retry, strict=True):
                 if item.path:
                     post.media[i].path = item.path
         missing = sum(1 for m in post.media if not m.path)
         if missing:
-            error_logger.warning(
-                f"TikTok post: {missing}/{len(post.media)} photo(s) still missing: {url}"
-            )
+            error_logger.warning(f"TikTok post: {missing}/{len(post.media)} photo(s) still missing: {url}")
 
-    def _register_post_audio(self, post: ImagePost, source_url: str) -> Optional[str]:
+    def _register_post_audio(self, post: ImagePost, source_url: str) -> str | None:
         """Remember a post's sound so a button can fetch it later. Returns the key."""
         if not post.audio:
             return None
@@ -4681,10 +4157,10 @@ class VideoDownloader:
         chat_id: int,
         post: ImagePost,
         caption: str,
-        caption_entities: Optional[list] = None,
-        reply_to_message_id: Optional[int] = None,
-        source_url: Optional[str] = None,
-    ) -> Optional[str]:
+        caption_entities: list | None = None,
+        reply_to_message_id: int | None = None,
+        source_url: str | None = None,
+    ) -> str | None:
         """Send a photo post as a photo or album(s); offer the sound via a button.
 
         Returns "sent", "timed_out" (Telegram did not answer in time — the media
@@ -4698,15 +4174,16 @@ class VideoDownloader:
         items = post.downloaded
         if not items:
             return None
-        total_size = sum(os.path.getsize(m.path) for m in items if m.path and os.path.exists(m.path))
+        total_size = 0
+        for m in items:
+            if m.path and await _path_exists(m.path):
+                total_size += await _path_getsize(m.path)
         timeouts = dict(upload_timeouts(total_size, write=180, read=120), pool_timeout=30)
         timed_out = False
         started = time.monotonic()
         audio_key = self._register_post_audio(post, source_url) if source_url else None
         audio_markup = (
-            InlineKeyboardMarkup(
-                [[InlineKeyboardButton("🎵 Завантажити звук", callback_data=f"ttaudio:{audio_key}")]]
-            )
+            InlineKeyboardMarkup([[InlineKeyboardButton("🎵 Завантажити звук", callback_data=f"ttaudio:{audio_key}")]])
             if audio_key
             else None
         )
@@ -4718,11 +4195,13 @@ class VideoDownloader:
 
         if len(items) == 1:
             item = items[0]
+            if item.path is None:
+                return None
             send = bot.send_video if item.kind == "video" else bot.send_photo
             try:
                 await send(
                     chat_id=chat_id,
-                    **{item.kind: Path(item.path)},  # type: ignore[arg-type]
+                    **{item.kind: Path(item.path)},
                     caption=caption,
                     caption_entities=caption_entities,
                     reply_markup=audio_markup,
@@ -4731,31 +4210,37 @@ class VideoDownloader:
                 )
             except TimedOut:
                 error_logger.warning(
-                    f"Telegram timed out sending {item.kind} after "
-                    f"{time.monotonic() - started:.0f}s; likely delivered"
+                    f"Telegram timed out sending {item.kind} after {time.monotonic() - started:.0f}s; likely delivered"
                 )
                 return "timed_out"
             general_logger.info(f"📤 {item.kind} sent in {time.monotonic() - started:.1f}s")
             return "sent"
 
-        first_message_id: Optional[int] = None
+        first_message_id: int | None = None
         limit = social_images.MEDIA_GROUP_LIMIT
         for start in range(0, len(items), limit):
             chunk = items[start : start + limit]
-            handles = [media_input(m.path, bot) for m in chunk]  # type: ignore[arg-type]
+            chunk_items = [(m, m.path) for m in chunk if m.path is not None]
+            handles = [media_input(path, bot) for _, path in chunk_items]
             try:
                 media = []
-                for i, (item, h) in enumerate(zip(chunk, handles)):
+                for i, ((item, _), h) in enumerate(zip(chunk_items, handles, strict=True)):
                     first = start == 0 and i == 0
-                    kwargs = dict(
-                        media=h,
-                        caption=caption if first else None,
-                        caption_entities=caption_entities if first else None,
-                    )
+                    item_caption = caption if first else None
+                    item_entities = caption_entities if first else None
                     media.append(
-                        InputMediaVideo(supports_streaming=True, **kwargs)
+                        InputMediaVideo(
+                            media=h,
+                            caption=item_caption,
+                            caption_entities=item_entities,
+                            supports_streaming=True,
+                        )
                         if item.kind == "video"
-                        else InputMediaPhoto(**kwargs)
+                        else InputMediaPhoto(
+                            media=h,
+                            caption=item_caption,
+                            caption_entities=item_entities,
+                        )
                     )
                 try:
                     sent = await bot.send_media_group(
@@ -4777,11 +4262,9 @@ class VideoDownloader:
                 for h in handles:
                     close_media_input(h)
 
-        if audio_markup:
+        if audio_markup and post.audio:
             # Albums cannot carry buttons, so the sound gets its own small message.
-            label = " — ".join(
-                x for x in (post.audio.performer, post.audio.title) if x  # type: ignore[union-attr]
-            )
+            label = " — ".join(x for x in (post.audio.performer, post.audio.title) if x)
             try:
                 await bot.send_message(
                     chat_id=chat_id,
@@ -4798,16 +4281,16 @@ class VideoDownloader:
         )
         return "timed_out" if timed_out else "sent"
 
-    async def handle_post_audio_callback(
-        self, update: Update, context: ContextTypes.DEFAULT_TYPE
-    ) -> None:
+    async def handle_post_audio_callback(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         """Send the sound of a TikTok photo post when its button is pressed."""
         query = update.callback_query
         if not query or not query.data or not query.message:
             return
         key = query.data.split(":", 1)[-1]
         message = query.message
-        chat_id = message.chat_id
+        chat_id: int | None = getattr(message, "chat_id", None)
+        if chat_id is None:
+            chat_id = message.chat.id
         info = self._post_audio_requests.get(key)
         if not info:
             await context.bot.send_message(
@@ -4822,8 +4305,9 @@ class VideoDownloader:
         # a single photo keeps its message and just loses the button.
         is_button_message = not getattr(message, "photo", None)
         reply_to = message.message_id
-        if is_button_message and getattr(message, "reply_to_message", None):
-            reply_to = message.reply_to_message.message_id
+        reply_to_msg = getattr(message, "reply_to_message", None)
+        if is_button_message and reply_to_msg:
+            reply_to = reply_to_msg.message_id
 
         path = os.path.join(self.download_path, f"tiktok_sound_{uuid.uuid4().hex[:8]}.mp3")
         try:
@@ -4856,15 +4340,19 @@ class VideoDownloader:
             )
             try:
                 if is_button_message:
-                    await message.delete()
+                    delete_fn = getattr(message, "delete", None)
+                    if callable(delete_fn):
+                        await delete_fn()
                 else:
-                    await message.edit_reply_markup(reply_markup=None)
+                    edit_markup_fn = getattr(message, "edit_reply_markup", None)
+                    if callable(edit_markup_fn):
+                        await edit_markup_fn(reply_markup=None)
             except Exception as e:
                 error_logger.warning(f"Could not tidy up sound button: {e}")
         finally:
-            if os.path.exists(path):
+            if await _path_exists(path):
                 try:
-                    os.remove(path)
+                    await asyncio.to_thread(os.remove, path)
                 except OSError:
                     pass
 
@@ -4872,9 +4360,9 @@ class VideoDownloader:
         self,
         url: str,
         platform: Platform,
-        special_config: Optional[DownloadConfig] = None,
-        download_path: Optional[str] = None,
-    ) -> Tuple[Optional[str], Optional[str]]:
+        special_config: DownloadConfig | None = None,
+        download_path: str | None = None,
+    ) -> tuple[str | None, str | None]:
         """Generic video download using yt-dlp with bot detection avoidance."""
         config = special_config or self.platform_configs.get(platform)
         if not config:
@@ -4929,7 +4417,7 @@ class VideoDownloader:
             # Try multiple strategies for YouTube API extraction issues
             # Note: This is a fallback when the service is unavailable
             # Based on successful strategies from the service
-            strategies: List[DownloadStrategy] = [
+            strategies: list[DownloadStrategy] = [
                 # Strategy 1: Simple formats with Android client (most reliable)
                 {
                     "name": "Android client with simple formats",
@@ -4992,9 +4480,7 @@ class VideoDownloader:
                 strategy_format = strategy["format"]
                 strategy_args = strategy["args"]
 
-                error_logger.info(
-                    f"Trying YouTube strategy {i+1}/{len(strategies)}: {strategy_name}"
-                )
+                error_logger.info(f"Trying YouTube strategy {i + 1}/{len(strategies)}: {strategy_name}")
 
                 # Create base args for this strategy
                 strategy_yt_dlp_args = [
@@ -5018,54 +4504,34 @@ class VideoDownloader:
                 strategy_yt_dlp_args.extend(strategy_args)
 
                 try:
-                    error_logger.info(
-                        f"Executing: {' '.join(strategy_yt_dlp_args[:8])}... (truncated)"
-                    )
+                    error_logger.info(f"Executing: {' '.join(strategy_yt_dlp_args[:8])}... (truncated)")
                     process = await asyncio.create_subprocess_exec(
                         *strategy_yt_dlp_args,
                         stdout=asyncio.subprocess.PIPE,
                         stderr=asyncio.subprocess.PIPE,
                     )
-                    stdout, stderr = await asyncio.wait_for(
-                        process.communicate(), timeout=120.0
-                    )
+                    stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=120.0)
 
-                    if process.returncode == 0 and os.path.exists(output_template):
-                        error_logger.info(
-                            f"✅ YouTube download successful with strategy: {strategy_name}"
-                        )
+                    if process.returncode == 0 and await _path_exists(output_template):
+                        error_logger.info(f"✅ YouTube download successful with strategy: {strategy_name}")
                         return output_template, await self._get_video_title(url)
                     else:
                         stderr_text = stderr.decode()
 
                         # Check for specific errors
-                        if (
-                            "could not find" in stderr_text
-                            and "cookies database" in stderr_text
-                        ):
-                            error_logger.warning(
-                                f"❌ Strategy '{strategy_name}' failed: missing browser cookies"
-                            )
+                        if "could not find" in stderr_text and "cookies database" in stderr_text:
+                            error_logger.warning(f"❌ Strategy '{strategy_name}' failed: missing browser cookies")
                         elif "Sign in to confirm you're not a bot" in stderr_text:
-                            error_logger.warning(
-                                f"❌ Strategy '{strategy_name}' failed: bot detection"
-                            )
-                        elif (
-                            "Failed to extract" in stderr_text
-                            and "player response" in stderr_text
-                        ):
-                            error_logger.warning(
-                                f"❌ Strategy '{strategy_name}' failed: YouTube API extraction error"
-                            )
+                            error_logger.warning(f"❌ Strategy '{strategy_name}' failed: bot detection")
+                        elif "Failed to extract" in stderr_text and "player response" in stderr_text:
+                            error_logger.warning(f"❌ Strategy '{strategy_name}' failed: YouTube API extraction error")
                         else:
-                            error_logger.warning(
-                                f"❌ Strategy '{strategy_name}' failed: {stderr_text[:150]}..."
-                            )
+                            error_logger.warning(f"❌ Strategy '{strategy_name}' failed: {stderr_text[:150]}...")
 
                         # Clean up any partial files
-                        if os.path.exists(output_template):
+                        if await _path_exists(output_template):
                             try:
-                                os.remove(output_template)
+                                await asyncio.to_thread(os.remove, output_template)
                             except Exception:
                                 pass  # cleanup
 
@@ -5073,12 +4539,10 @@ class VideoDownloader:
                         if i < len(strategies) - 1:
                             continue
                         else:
-                            error_logger.error(
-                                f"❌ All YouTube strategies failed for {url}"
-                            )
+                            error_logger.error(f"❌ All YouTube strategies failed for {url}")
                             return None, None
 
-                except (asyncio.TimeoutError, Exception) as e:
+                except (TimeoutError, Exception) as e:
                     error_logger.warning(f"❌ Strategy '{strategy_name}' error: {e}")
                     if "process" in locals() and process.returncode is None:
                         try:
@@ -5088,9 +4552,9 @@ class VideoDownloader:
                             pass  # cleanup
 
                     # Clean up any partial files
-                    if os.path.exists(output_template):
+                    if await _path_exists(output_template):
                         try:
-                            os.remove(output_template)
+                            await asyncio.to_thread(os.remove, output_template)
                         except Exception:
                             pass  # cleanup
 
@@ -5098,9 +4562,7 @@ class VideoDownloader:
                     if i < len(strategies) - 1:
                         continue
                     else:
-                        error_logger.error(
-                            f"❌ All YouTube strategies failed with errors for {url}"
-                        )
+                        error_logger.error(f"❌ All YouTube strategies failed with errors for {url}")
                         return None, None
 
             # This should not be reached, but just in case
@@ -5108,20 +4570,16 @@ class VideoDownloader:
 
         # For non-YouTube URLs, use the standard approach
         try:
-            error_logger.info(
-                f"Starting yt-dlp download with args: {' '.join(yt_dlp_args)}"
-            )  # Log full command
+            error_logger.info(f"Starting yt-dlp download with args: {' '.join(yt_dlp_args)}")  # Log full command
             process = await asyncio.create_subprocess_exec(
                 *yt_dlp_args,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
             )
-            stdout, stderr = await asyncio.wait_for(
-                process.communicate(), timeout=90.0
-            )  # Increased timeout
+            stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=90.0)  # Increased timeout
 
             if process.returncode == 0:
-                if os.path.exists(output_template):
+                if await _path_exists(output_template):
                     error_logger.info(f"Download successful: {output_template}")
                     if platform == Platform.TIKTOK:
                         # The caller fetches the full title from tikwm; yt-dlp's
@@ -5129,9 +4587,7 @@ class VideoDownloader:
                         return output_template, None
                     return output_template, await self._get_video_title(url)
                 else:
-                    error_logger.warning(
-                        f"Download completed but file not found: {output_template}"
-                    )
+                    error_logger.warning(f"Download completed but file not found: {output_template}")
             else:
                 reason = _summarize_ytdlp_error(stderr.decode(errors="replace"))
                 # TikTok has a tikwm fallback, so a yt-dlp failure is not final there;
@@ -5139,7 +4595,7 @@ class VideoDownloader:
                 log = error_logger.warning if platform == Platform.TIKTOK else error_logger.error
                 log(f"yt-dlp download failed for {url}: {reason}")
 
-        except (asyncio.TimeoutError, Exception) as e:
+        except (TimeoutError, Exception) as e:
             log = error_logger.warning if platform == Platform.TIKTOK else error_logger.error
             log(f"Generic download error for {url}: {e!r}")
             if "process" in locals() and process.returncode is None:
@@ -5169,9 +4625,7 @@ class VideoDownloader:
 
     # Non-video tiktok.com pages that show up in share text, e.g. the
     # "Download TikTok Lite: https://www.tiktok.com/tiktoklite" promo line.
-    _TIKTOK_NON_CONTENT_PATHS = frozenset(
-        {"", "tiktoklite", "lite", "download", "app", "about", "legal", "foryou"}
-    )
+    _TIKTOK_NON_CONTENT_PATHS = frozenset({"", "tiktoklite", "lite", "download", "app", "about", "legal", "foryou"})
 
     @classmethod
     def _is_non_content_url(cls, url: str) -> bool:
@@ -5199,15 +4653,13 @@ def _summarize_ytdlp_error(stderr_text: str) -> str:
 
 def setup_video_handlers(
     application: Any,
-    extract_urls_func: Optional[Callable[..., Any]] = None,
-    config_manager: Optional[Any] = None,
+    extract_urls_func: Callable[..., Any] | None = None,
+    config_manager: Any | None = None,
 ) -> None:
     """Set up video handlers with improved configuration."""
     # Check if handler is already registered to prevent duplicates
     if hasattr(application, "_video_handler_set"):
-        general_logger.warning(
-            "Video handler already registered, skipping duplicate registration"
-        )
+        general_logger.warning("Video handler already registered, skipping duplicate registration")
         return
 
     general_logger.info("Initializing video downloader...")
@@ -5250,15 +4702,11 @@ def setup_video_handlers(
         ),
         group=1,
     )
-    general_logger.info(
-        f"Music platform handler registered for: {', '.join(MusicPlatforms.AUTO_DOWNLOAD_DOMAINS)}"
-    )
+    general_logger.info(f"Music platform handler registered for: {', '.join(MusicPlatforms.AUTO_DOWNLOAD_DOMAINS)}")
 
     # Add inline query handler for YouTube Music, TikTok, cat photos, and song search
     application.add_handler(InlineQueryHandler(video_downloader.handle_inline_query))
-    general_logger.info(
-        "Inline query handler registered (music, youtube shorts, tiktok, cat, song search)"
-    )
+    general_logger.info("Inline query handler registered (music, youtube shorts, tiktok, cat, song search)")
 
     # Mark as registered to prevent duplicates
     application._video_handler_set = True

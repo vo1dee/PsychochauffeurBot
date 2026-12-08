@@ -1,15 +1,17 @@
+import asyncio
 import hashlib
 import os
 import re
 from pathlib import Path
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update, Message
-from telegram.ext import CallbackContext
-from telegram.error import BadRequest
-from typing import Any, Optional, List, Union, Dict
-from modules.logger import general_logger, error_logger
-from modules.telegram_files import upload_timeouts
+from typing import Any
 from urllib.parse import urlparse, urlunparse
 
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Message, Update
+from telegram.error import BadRequest
+from telegram.ext import CallbackContext
+
+from modules.logger import error_logger, general_logger
+from modules.telegram_files import upload_timeouts
 
 """
 This module handles inline keyboard modifications for the Telegram bot's link transformation functionality.
@@ -31,7 +33,7 @@ Example of link modifications:
     + /ua:     https://fixupx.com/user/status/123/ua
     + /sk:     https://fixupx.com/user/status/123/sk
     + /en:     https://fixupx.com/user/status/123/en
-    + d.:      https://d.fixupx.com/user/status/123 
+    + d.:      https://d.fixupx.com/user/status/123
 
 Button Configuration:
     Each button in BUTTONS_CONFIG/LANGUAGE_OPTIONS_CONFIG defines:
@@ -45,7 +47,7 @@ Menus:
     - is visible when user shares a Twitter/X post
     - lets user select from different actions from BUTTONS_CONFIG
     - is called by default of when user has selected an option from the language menu
-    
+
     Language menu:
     - is visible when user selects the "Translate" option from original menu
     - lets user select from different language options from LANGUAGE_OPTIONS_CONFIG
@@ -61,7 +63,7 @@ Usage:
     await bot.send_message(chat_id=chat_id, text=message, reply_markup=keyboard)
 
 How To Add More Languages:
-    To add another language option, simply add new element to field 
+    To add another language option, simply add new element to field
     "LANGUAGE_OPTIONS_CONFIG" with the correct two-letter language code
     in 'action', 'check' and 'modify' fields.
     For example 'fr' for French, 'ro' for Romanian or 'pl' for Polish.
@@ -90,36 +92,32 @@ def is_twitter_video(link: str) -> bool:
 
 
 # Then update your BUTTONS_CONFIG:
-BUTTONS_CONFIG: List[Dict[str, Any]] = [
+BUTTONS_CONFIG: list[dict[str, Any]] = [
     {
         "action": "translate",
         "text": "🌍 Translate",
-        "check": lambda link: link.lower().startswith(
-            ("https://fixupx.com/", "https://www.fixupx.com/")
-        )
-        and not any(
-            link.endswith(f"/{lang['action']}") for lang in LANGUAGE_OPTIONS_CONFIG
+        "check": lambda link: (
+            link.lower().startswith(("https://fixupx.com/", "https://www.fixupx.com/"))
+            and not any(link.endswith(f"/{lang['action']}") for lang in LANGUAGE_OPTIONS_CONFIG)
         ),
         "modify": lambda link: link,
     },
     {
         "action": "translate_remove",
         "text": "❌ Remove Translation",
-        "check": lambda link: link.lower().startswith(
-            ("https://fixupx.com/", "https://www.fixupx.com/")
-        )
-        and any(
-            link.endswith(f"/{lang['action']}") for lang in LANGUAGE_OPTIONS_CONFIG
+        "check": lambda link: (
+            link.lower().startswith(("https://fixupx.com/", "https://www.fixupx.com/"))
+            and any(link.endswith(f"/{lang['action']}") for lang in LANGUAGE_OPTIONS_CONFIG)
         ),
         "modify": lambda link: modify_language(link, "none"),
     },
     {
         "action": "desc_remove",
         "text": "❌ Hide Description",
-        "check": lambda link: link.lower().startswith(
-            ("https://fixupx.com/", "https://www.fixupx.com/")
-        )
-        and not link.startswith("https://d."),
+        "check": lambda link: (
+            link.lower().startswith(("https://fixupx.com/", "https://www.fixupx.com/"))
+            and not link.startswith("https://d.")
+        ),
         "modify": lambda link: link.replace("https://", "https://d."),
     },
     {
@@ -161,7 +159,7 @@ BUTTONS_CONFIG: List[Dict[str, Any]] = [
 ]
 
 
-LANGUAGE_OPTIONS_CONFIG: List[Dict[str, Any]] = [
+LANGUAGE_OPTIONS_CONFIG: list[dict[str, Any]] = [
     {
         "action": "ua",
         "text": "🇺🇦 Перекласти українською",
@@ -183,9 +181,14 @@ LANGUAGE_OPTIONS_CONFIG: List[Dict[str, Any]] = [
 ]
 
 
-async def button_callback(
-    update: Update, context: CallbackContext[Any, Any, Any, Any]
-) -> None:
+async def _edit_message_text(message: Any, text: str, **kwargs: Any) -> None:
+    """Edit message text if the message object supports edit_text."""
+    edit_text = getattr(message, "edit_text", None)
+    if callable(edit_text):
+        await edit_text(text, **kwargs)
+
+
+async def button_callback(update: Update, context: CallbackContext[Any, Any, Any, Any]) -> None:
     """Handle button callbacks for link modifications and video downloads."""
     query = update.callback_query
     if query is None:
@@ -196,55 +199,40 @@ async def button_callback(
         data = query.data or ""
         # Validate format: action:hash
         if ":" not in data:
-            if query.message and hasattr(query.message, "edit_text"):
-                await query.message.edit_text("Invalid callback data.")
+            await _edit_message_text(query.message, "Invalid callback data.")
             return
         action, link_hash = data.split(":", 1)
         # Validate action
-        valid_actions = {
-            btn["action"] for btn in BUTTONS_CONFIG + LANGUAGE_OPTIONS_CONFIG
-        }
+        valid_actions = {btn["action"] for btn in BUTTONS_CONFIG + LANGUAGE_OPTIONS_CONFIG}
         valid_actions.update({"download_video"})
         if action not in valid_actions:
-            if query.message and hasattr(query.message, "edit_text"):
-                await query.message.edit_text("Unknown action.")
+            await _edit_message_text(query.message, "Unknown action.")
             return
         # Validate hash: 8 hex chars
         if not re.fullmatch(r"[0-9a-f]{8}", link_hash):
-            if query.message and hasattr(query.message, "edit_text"):
-                await query.message.edit_text("Invalid callback identifier.")
+            await _edit_message_text(query.message, "Invalid callback identifier.")
             return
         general_logger.info(f"Received callback action: {action}, hash: {link_hash}")
         if not query.message or not hasattr(query.message, "chat_id"):
             return
         chat_id = query.message.chat_id
-        message_id = query.message.message_id
         original_link = context.bot_data.get(link_hash)
 
-        general_logger.info(
-            f"Action: {action}, Hash: {link_hash}, Original link: {original_link}"
-        )
+        general_logger.info(f"Action: {action}, Hash: {link_hash}, Original link: {original_link}")
 
         if not original_link:
-            if hasattr(query.message, "edit_text"):
-                await query.message.edit_text(
-                    "Sorry, this button has expired. Please generate a new link."
-                )
+            await _edit_message_text(query.message, "Sorry, this button has expired. Please generate a new link.")
             return
 
         # Handle video download action first
         if action == "download_video":
             video_downloader = context.bot_data.get("video_downloader")
             if not video_downloader:
-                if hasattr(query.message, "edit_text"):
-                    await query.message.edit_text(
-                        "❌ Video downloader not initialized."
-                    )
+                await _edit_message_text(query.message, "❌ Video downloader not initialized.")
                 return
 
             try:
-                if hasattr(query.message, "edit_text"):
-                    await query.message.edit_text("🔄 Downloading...")
+                await _edit_message_text(query.message, "🔄 Downloading...")
                 cached = video_downloader.video_cache.get(original_link)
                 if cached:
                     try:
@@ -260,8 +248,7 @@ async def button_callback(
                                 video=cached["file_id"],
                                 caption=f"📹 {cached.get('title') or 'Downloaded Video'}",
                             )
-                        if hasattr(query.message, "edit_text"):
-                            await query.message.edit_text("✅ Download complete!")
+                        await _edit_message_text(query.message, "✅ Download complete!")
                         return
                     except BadRequest:
                         video_downloader.video_cache.evict(original_link)
@@ -282,64 +269,51 @@ async def button_callback(
                     finally:
                         for path in post.paths:
                             try:
-                                os.remove(path)
+                                await asyncio.to_thread(os.remove, path)
                             except OSError:
                                 pass
-                    if hasattr(query.message, "edit_text"):
-                        status = {
-                            "sent": "✅ Download complete!",
-                            # Telegram usually delivers despite the timeout.
-                            "timed_out": "✅ Sent (Telegram was slow to confirm).",
-                        }.get(sent_ok or "", "❌ Could not send the media.")
-                        try:
-                            await query.message.edit_text(status)
-                        except Exception as e:
-                            error_logger.warning(f"Could not update button message: {e!r}")
+                    status = {
+                        "sent": "✅ Download complete!",
+                        # Telegram usually delivers despite the timeout.
+                        "timed_out": "✅ Sent (Telegram was slow to confirm).",
+                    }.get(sent_ok or "", "❌ Could not send the media.")
+                    try:
+                        await _edit_message_text(query.message, status)
+                    except Exception as e:
+                        error_logger.warning(f"Could not update button message: {e!r}")
                     return
 
                 filename, title = await video_downloader.download_video(original_link)
 
-                if filename and os.path.exists(filename):
+                if filename and await asyncio.to_thread(os.path.exists, filename):
                     video_file = Path(filename)
+                    file_size = await asyncio.to_thread(os.path.getsize, filename)
                     sent = await context.bot.send_video(
                         chat_id=chat_id,
                         video=video_file,
                         caption=f"📹 {title or 'Downloaded Video'}",
-                        **upload_timeouts(os.path.getsize(filename)),
+                        **upload_timeouts(file_size),
                     )
                     if sent.video:
-                        video_downloader.video_cache.set(
-                            original_link, sent.video.file_id, title, "video"
-                        )
-                    os.remove(filename)
-                    if hasattr(query.message, "edit_text"):
-                        await query.message.edit_text("✅ Download complete!")
+                        video_downloader.video_cache.set(original_link, sent.video.file_id, title, "video")
+                    await asyncio.to_thread(os.remove, filename)
+                    await _edit_message_text(query.message, "✅ Download complete!")
                 else:
-                    if hasattr(query.message, "edit_text"):
-                        await query.message.edit_text(
-                            "❌ Video download failed. Check the link and try again."
-                        )
+                    await _edit_message_text(query.message, "❌ Video download failed. Check the link and try again.")
                 return
             except Exception as e:
                 error_logger.error(f"Error in video download: {e!r}", exc_info=True)
-                if hasattr(query.message, "edit_text"):
-                    await query.message.edit_text(
-                        "❌ An error occurred while downloading the video."
-                    )
+                await _edit_message_text(query.message, "❌ An error occurred while downloading the video.")
                 return
 
         # Handle Instagram service download action
         if action == "download_instagram_service":
             video_downloader = context.bot_data.get("video_downloader")
             if not video_downloader:
-                if hasattr(query.message, "edit_text"):
-                    await query.message.edit_text(
-                        "❌ Video downloader not initialized."
-                    )
+                await _edit_message_text(query.message, "❌ Video downloader not initialized.")
                 return
             try:
-                if hasattr(query.message, "edit_text"):
-                    await query.message.edit_text("🔄 Downloading...")
+                await _edit_message_text(query.message, "🔄 Downloading...")
                 cached = video_downloader.video_cache.get(original_link)
                 if cached:
                     try:
@@ -355,13 +329,12 @@ async def button_callback(
                                 video=cached["file_id"],
                                 caption=f"📹 {cached.get('title') or 'Instagram Video'}",
                             )
-                        if hasattr(query.message, "edit_text"):
-                            await query.message.edit_text("✅ Download complete!")
+                        await _edit_message_text(query.message, "✅ Download complete!")
                         return
                     except BadRequest:
                         video_downloader.video_cache.evict(original_link)
                 filename, title = await video_downloader.download_video(original_link)
-                if filename and os.path.exists(filename):
+                if filename and await asyncio.to_thread(os.path.exists, filename):
                     media_file = Path(filename)
                     if video_downloader._file_is_image(filename):
                         sent = await context.bot.send_photo(
@@ -370,47 +343,29 @@ async def button_callback(
                             caption=f"📷 {title or 'Instagram Photo'}",
                         )
                     else:
+                        file_size = await asyncio.to_thread(os.path.getsize, filename)
                         sent = await context.bot.send_video(
                             chat_id=chat_id,
                             video=media_file,
                             caption=f"📹 {title or 'Instagram Video'}",
-                            **upload_timeouts(os.path.getsize(filename)),
+                            **upload_timeouts(file_size),
                         )
-                    media_kind = (
-                        "photo"
-                        if video_downloader._file_is_image(filename)
-                        else "video"
-                    )
-                    file_id = (
-                        sent.photo[-1].file_id
-                        if media_kind == "photo"
-                        else sent.video.file_id
-                    )
-                    video_downloader.video_cache.set(
-                        original_link, file_id, title, media_kind
-                    )
-                    os.remove(filename)
-                    if hasattr(query.message, "edit_text"):
-                        await query.message.edit_text("✅ Download complete!")
+                    media_kind = "photo" if video_downloader._file_is_image(filename) else "video"
+                    file_id = sent.photo[-1].file_id if media_kind == "photo" else sent.video.file_id
+                    video_downloader.video_cache.set(original_link, file_id, title, media_kind)
+                    await asyncio.to_thread(os.remove, filename)
+                    await _edit_message_text(query.message, "✅ Download complete!")
                 else:
-                    if hasattr(query.message, "edit_text"):
-                        await query.message.edit_text(
-                            f"❌ Instagram download failed.\n\n{original_link}"
-                        )
+                    await _edit_message_text(query.message, f"❌ Instagram download failed.\n\n{original_link}")
                 return
             except Exception as e:
                 error_logger.error(f"Error in Instagram service download: {str(e)}")
-                if hasattr(query.message, "edit_text"):
-                    await query.message.edit_text(
-                        "❌ An error occurred while downloading the Instagram video."
-                    )
+                await _edit_message_text(query.message, "❌ An error occurred while downloading the Instagram video.")
                 return
         # Handle translate action (language menu)
         if action == "translate":
             general_logger.info("Creating language menu")
-            keyboard = create_language_menu(
-                original_link, link_hash
-            )  # Pass both arguments
+            keyboard = create_language_menu(original_link, link_hash)  # Pass both arguments
             if (
                 isinstance(query.message, Message)
                 and hasattr(query.message, "text")
@@ -420,9 +375,7 @@ async def button_callback(
                 # Check if keyboard is different from current one
                 current_keyboard = query.message.reply_markup
                 if keyboard != current_keyboard:
-                    await query.message.edit_text(
-                        text=query.message.text, reply_markup=keyboard
-                    )
+                    await query.message.edit_text(text=query.message.text, reply_markup=keyboard)
                 else:
                     general_logger.info("Keyboard unchanged, skipping edit")
             return
@@ -449,9 +402,7 @@ async def button_callback(
 
         # Validate that the link actually changed
         if new_link and new_link == original_link:
-            general_logger.info(
-                f"Link modification resulted in same link, skipping edit: {new_link}"
-            )
+            general_logger.info(f"Link modification resulted in same link, skipping edit: {new_link}")
             new_link = None
 
         if new_link:
@@ -477,21 +428,15 @@ async def button_callback(
 
                 # Only edit if content or keyboard changed
                 if new_message != current_text or keyboard != current_keyboard:
-                    await query.message.edit_text(
-                        text=new_message, reply_markup=keyboard
-                    )
+                    await query.message.edit_text(text=new_message, reply_markup=keyboard)
                 else:
-                    general_logger.info(
-                        "Message content and keyboard unchanged, skipping edit"
-                    )
+                    general_logger.info("Message content and keyboard unchanged, skipping edit")
             else:
                 error_logger.error("Message text is None, cannot replace link")
-                if hasattr(query.message, "edit_text"):
-                    await query.message.edit_text("❌ Cannot process message")
+                await _edit_message_text(query.message, "❌ Cannot process message")
         else:
             error_logger.error(f"No modification performed for action: {action}")
-            if hasattr(query.message, "edit_text"):
-                await query.message.edit_text("❌ Invalid action")
+            await _edit_message_text(query.message, "❌ Invalid action")
 
     except Exception as e:
         error_logger.error(f"Error in button callback: {str(e)}", exc_info=True)
@@ -501,22 +446,20 @@ async def button_callback(
             general_logger.info("Message content unchanged, no edit needed")
             return
 
-        if query and query.message and hasattr(query.message, "edit_text"):
+        if query and query.message:
             try:
-                await query.message.edit_text(f"❌ Error: {str(e)}")
+                await _edit_message_text(query.message, f"❌ Error: {str(e)}")
             except Exception as edit_error:
                 if "Message is not modified" in str(edit_error):
                     general_logger.info("Error message also unchanged, skipping")
                 else:
-                    error_logger.error(
-                        f"Failed to edit error message: {str(edit_error)}"
-                    )
+                    error_logger.error(f"Failed to edit error message: {str(edit_error)}")
 
 
 def create_link_keyboard(
-    link: Union[str, List[str]],
-    context: Optional[CallbackContext[Any, Any, Any, Any]] = None,
-) -> Optional[InlineKeyboardMarkup]:
+    link: str | list[str],
+    context: CallbackContext[Any, Any, Any, Any] | None = None,
+) -> InlineKeyboardMarkup | None:
     """
     Create an inline keyboard for link modifications.
     Handles both single links and lists of links.
@@ -539,7 +482,7 @@ def create_link_keyboard(
 
     # Ensure link is using fixupx.com domain
     # Only replace if the domain is exactly x.com (not as a substring of another domain)
-    from urllib.parse import urlparse, urlunparse
+    from urllib.parse import urlparse
 
     parsed = urlparse(unescaped_link)
     if parsed.netloc == "x.com":
@@ -558,13 +501,7 @@ def create_link_keyboard(
     for button in BUTTONS_CONFIG:
         if callable(button.get("check")) and button["check"](unescaped_link):
             button_text = str(button.get("text", "Button"))
-            buttons.append(
-                [
-                    InlineKeyboardButton(
-                        button_text, callback_data=f"{button['action']}:{link_hash}"
-                    )
-                ]
-            )
+            buttons.append([InlineKeyboardButton(button_text, callback_data=f"{button['action']}:{link_hash}")])
 
     # If no buttons are available, return None
     if not buttons:
@@ -573,7 +510,7 @@ def create_link_keyboard(
     return InlineKeyboardMarkup(buttons)
 
 
-def create_language_menu(link: str, link_hash: str) -> Optional[InlineKeyboardMarkup]:
+def create_language_menu(link: str, link_hash: str) -> InlineKeyboardMarkup | None:
     """Create language selection menu"""
     buttons = []
 
@@ -583,12 +520,8 @@ def create_language_menu(link: str, link_hash: str) -> Optional[InlineKeyboardMa
         if callable(config.get("check")) and config["check"](link):
             callback_data = f"{config['action']}:{link_hash}"
             button_text = str(config.get("text", "Language"))
-            general_logger.info(
-                f"Adding language button: {button_text} with callback_data: {callback_data}"
-            )
-            buttons.append(
-                InlineKeyboardButton(button_text, callback_data=callback_data)
-            )
+            general_logger.info(f"Adding language button: {button_text} with callback_data: {callback_data}")
+            buttons.append(InlineKeyboardButton(button_text, callback_data=callback_data))
 
     return InlineKeyboardMarkup([buttons]) if buttons else None
 
@@ -624,13 +557,9 @@ def get_language_keyboard(file_hash: str) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         [
             [
-                InlineKeyboardButton(
-                    "🇬🇧 English", callback_data=f"lang_en|{file_hash}"
-                ),
+                InlineKeyboardButton("🇬🇧 English", callback_data=f"lang_en|{file_hash}"),
                 InlineKeyboardButton("🇮🇱 Hebrew", callback_data=f"lang_he|{file_hash}"),
-                InlineKeyboardButton(
-                    "🇺🇦 Ukrainian", callback_data=f"lang_uk|{file_hash}"
-                ),
+                InlineKeyboardButton("🇺🇦 Ukrainian", callback_data=f"lang_uk|{file_hash}"),
             ]
         ]
     )

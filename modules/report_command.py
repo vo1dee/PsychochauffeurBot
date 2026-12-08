@@ -7,10 +7,9 @@ for scheduled delivery every Saturday at 23:00 Kyiv time.
 
 import logging
 import os
-from datetime import datetime, timedelta
-from typing import Any, Dict, List, Optional
+from datetime import UTC, datetime, timedelta
+from typing import Any
 
-import pytz
 from telegram import Update
 from telegram.ext import ContextTypes
 
@@ -37,20 +36,21 @@ def _pct_change(current: int, previous: int) -> str:
     return f"{change}%"
 
 
-async def fetch_report_data(days: int) -> Dict[str, Any]:
+async def fetch_report_data(days: int) -> dict[str, Any]:
     """Fetch all analytics data for the given period and its comparison period."""
     now = datetime.now(KYIV_TZ)
     period_start = now - timedelta(days=days)
     prev_start = period_start - timedelta(days=days)
 
-    now_utc = now.astimezone(pytz.UTC)
-    period_start_utc = period_start.astimezone(pytz.UTC)
-    prev_start_utc = prev_start.astimezone(pytz.UTC)
+    now_utc = now.astimezone(UTC)
+    period_start_utc = period_start.astimezone(UTC)
+    prev_start_utc = prev_start.astimezone(UTC)
 
     pool = await Database.get_pool()
     async with pool.acquire() as conn:
         # 1. Message/command counts for both periods
-        counts = await conn.fetchrow("""
+        counts = await conn.fetchrow(
+            """
             SELECT
                 COUNT(*) FILTER (WHERE timestamp >= $1 AND timestamp < $2) AS current_total,
                 COUNT(*) FILTER (WHERE timestamp >= $1 AND timestamp < $2 AND is_command = true) AS current_commands,
@@ -58,64 +58,93 @@ async def fetch_report_data(days: int) -> Dict[str, Any]:
                 COUNT(*) FILTER (WHERE timestamp >= $3 AND timestamp < $1 AND is_command = true) AS prev_commands
             FROM messages
             WHERE timestamp >= $3 AND timestamp < $2
-        """, period_start_utc, now_utc, prev_start_utc)
+        """,
+            period_start_utc,
+            now_utc,
+            prev_start_utc,
+        )
 
         # 2. Active chats with titles and message counts (current period)
-        active_chats = await conn.fetch("""
+        active_chats = await conn.fetch(
+            """
             SELECT m.chat_id, c.title, COUNT(*) AS cnt
             FROM messages m
             LEFT JOIN chats c ON m.chat_id = c.chat_id
             WHERE m.timestamp >= $1 AND m.timestamp < $2
             GROUP BY m.chat_id, c.title
             ORDER BY cnt DESC
-        """, period_start_utc, now_utc)
+        """,
+            period_start_utc,
+            now_utc,
+        )
 
         # 3. Previous period active chat count
-        prev_active = await conn.fetchval("""
+        prev_active = await conn.fetchval(
+            """
             SELECT COUNT(DISTINCT chat_id) FROM messages
             WHERE timestamp >= $1 AND timestamp < $2
-        """, prev_start_utc, period_start_utc)
+        """,
+            prev_start_utc,
+            period_start_utc,
+        )
 
         # 4. New chats (first-ever message falls in current period)
-        new_chats = await conn.fetchval("""
+        new_chats = await conn.fetchval(
+            """
             SELECT COUNT(*) FROM (
                 SELECT chat_id FROM messages
                 GROUP BY chat_id
                 HAVING MIN(timestamp) >= $1 AND MIN(timestamp) < $2
             ) sub
-        """, period_start_utc, now_utc)
+        """,
+            period_start_utc,
+            now_utc,
+        )
 
         # 5. Top commands
-        top_commands = await conn.fetch("""
+        top_commands = await conn.fetch(
+            """
             SELECT command_name, COUNT(*) AS cnt
             FROM messages
             WHERE timestamp >= $1 AND timestamp < $2
               AND is_command = true AND command_name IS NOT NULL
             GROUP BY command_name
             ORDER BY cnt DESC LIMIT 10
-        """, period_start_utc, now_utc)
+        """,
+            period_start_utc,
+            now_utc,
+        )
 
         # 6. Top users (excluding bots)
-        top_users = await conn.fetch("""
+        top_users = await conn.fetch(
+            """
             SELECT u.user_id, u.username, u.first_name, COUNT(*) AS cnt
             FROM messages m
             JOIN users u ON m.user_id = u.user_id
             WHERE m.timestamp >= $1 AND m.timestamp < $2 AND u.is_bot = false
             GROUP BY u.user_id, u.username, u.first_name
             ORDER BY cnt DESC LIMIT 5
-        """, period_start_utc, now_utc)
+        """,
+            period_start_utc,
+            now_utc,
+        )
 
         # 7. Hourly distribution (Kyiv time)
-        hourly = await conn.fetch("""
+        hourly = await conn.fetch(
+            """
             SELECT EXTRACT(HOUR FROM timestamp AT TIME ZONE 'Europe/Kyiv')::int AS hour,
                    COUNT(*) AS cnt
             FROM messages
             WHERE timestamp >= $1 AND timestamp < $2
             GROUP BY hour ORDER BY hour
-        """, period_start_utc, now_utc)
+        """,
+            period_start_utc,
+            now_utc,
+        )
 
         # 8. Daily breakdown
-        daily = await conn.fetch("""
+        daily = await conn.fetch(
+            """
             SELECT
                 (timestamp AT TIME ZONE 'Europe/Kyiv')::date AS day,
                 COUNT(*) AS total,
@@ -123,41 +152,58 @@ async def fetch_report_data(days: int) -> Dict[str, Any]:
             FROM messages
             WHERE timestamp >= $1 AND timestamp < $2
             GROUP BY day ORDER BY day
-        """, period_start_utc, now_utc)
+        """,
+            period_start_utc,
+            now_utc,
+        )
 
         # 9. Inactive chats (no activity in >14 days)
-        inactive_count = await conn.fetchval("""
+        inactive_count = await conn.fetchval(
+            """
             SELECT COUNT(*) FROM (
                 SELECT chat_id FROM messages
                 GROUP BY chat_id
                 HAVING MAX(timestamp) < $1
             ) sub
-        """, (now - timedelta(days=14)).astimezone(pytz.UTC))
+        """,
+            (now - timedelta(days=14)).astimezone(UTC),
+        )
 
         # 10. Total chats ever
         total_chats = await conn.fetchval("SELECT COUNT(DISTINCT chat_id) FROM messages")
 
         # 11. URL modification and video download counts
-        url_mods = await conn.fetchrow("""
+        url_mods = await conn.fetchrow(
+            """
             SELECT
                 COUNT(*) FILTER (WHERE timestamp >= $1 AND timestamp < $2) AS current_count,
                 COUNT(*) FILTER (WHERE timestamp >= $3 AND timestamp < $1) AS prev_count
             FROM bot_events
             WHERE event_type = 'url_modification'
               AND timestamp >= $3 AND timestamp < $2
-        """, period_start_utc, now_utc, prev_start_utc)
+        """,
+            period_start_utc,
+            now_utc,
+            prev_start_utc,
+        )
 
-        vid_downloads = await conn.fetchrow("""
+        vid_downloads = await conn.fetchrow(
+            """
             SELECT
                 COUNT(*) FILTER (WHERE timestamp >= $1 AND timestamp < $2) AS current_count,
                 COUNT(*) FILTER (WHERE timestamp >= $3 AND timestamp < $1) AS prev_count
             FROM bot_events
             WHERE event_type = 'video_download'
               AND timestamp >= $3 AND timestamp < $2
-        """, period_start_utc, now_utc, prev_start_utc)
+        """,
+            period_start_utc,
+            now_utc,
+            prev_start_utc,
+        )
 
         # 12. Media sent (photos + videos)
-        media = await conn.fetchrow("""
+        media = await conn.fetchrow(
+            """
             SELECT
                 COUNT(*) FILTER (WHERE timestamp >= $1 AND timestamp < $2) AS current_count,
                 COUNT(*) FILTER (WHERE timestamp >= $3 AND timestamp < $1) AS prev_count
@@ -165,50 +211,75 @@ async def fetch_report_data(days: int) -> Dict[str, Any]:
             WHERE timestamp >= $3 AND timestamp < $2
               AND (raw_telegram_message ? 'photo' OR raw_telegram_message ? 'video'
                    OR raw_telegram_message ? 'video_note')
-        """, period_start_utc, now_utc, prev_start_utc)
+        """,
+            period_start_utc,
+            now_utc,
+            prev_start_utc,
+        )
 
         # 13. User reactions added
-        reactions = await conn.fetchrow("""
+        reactions = await conn.fetchrow(
+            """
             SELECT
                 COUNT(*) FILTER (WHERE timestamp >= $1 AND timestamp < $2) AS current_count,
                 COUNT(*) FILTER (WHERE timestamp >= $3 AND timestamp < $1) AS prev_count
             FROM bot_events
             WHERE event_type = 'reaction'
               AND timestamp >= $3 AND timestamp < $2
-        """, period_start_utc, now_utc, prev_start_utc)
+        """,
+            period_start_utc,
+            now_utc,
+            prev_start_utc,
+        )
 
         # 14. Stickers sent
-        stickers = await conn.fetchrow("""
+        stickers = await conn.fetchrow(
+            """
             SELECT
                 COUNT(*) FILTER (WHERE timestamp >= $1 AND timestamp < $2) AS current_count,
                 COUNT(*) FILTER (WHERE timestamp >= $3 AND timestamp < $1) AS prev_count
             FROM messages
             WHERE timestamp >= $3 AND timestamp < $2
               AND raw_telegram_message ? 'sticker'
-        """, period_start_utc, now_utc, prev_start_utc)
+        """,
+            period_start_utc,
+            now_utc,
+            prev_start_utc,
+        )
 
         # 15. GIFs sent
-        gifs = await conn.fetchrow("""
+        gifs = await conn.fetchrow(
+            """
             SELECT
                 COUNT(*) FILTER (WHERE timestamp >= $1 AND timestamp < $2) AS current_count,
                 COUNT(*) FILTER (WHERE timestamp >= $3 AND timestamp < $1) AS prev_count
             FROM messages
             WHERE timestamp >= $3 AND timestamp < $2
               AND raw_telegram_message ? 'animation'
-        """, period_start_utc, now_utc, prev_start_utc)
+        """,
+            period_start_utc,
+            now_utc,
+            prev_start_utc,
+        )
 
         # 16. Songs sent
-        songs = await conn.fetchrow("""
+        songs = await conn.fetchrow(
+            """
             SELECT
                 COUNT(*) FILTER (WHERE timestamp >= $1 AND timestamp < $2) AS current_count,
                 COUNT(*) FILTER (WHERE timestamp >= $3 AND timestamp < $1) AS prev_count
             FROM bot_events
             WHERE event_type = 'song_sent'
               AND timestamp >= $3 AND timestamp < $2
-        """, period_start_utc, now_utc, prev_start_utc)
+        """,
+            period_start_utc,
+            now_utc,
+            prev_start_utc,
+        )
 
         # 17. Text messages (no media, no commands, no GPT replies)
-        text_msgs = await conn.fetchrow("""
+        text_msgs = await conn.fetchrow(
+            """
             SELECT
                 COUNT(*) FILTER (WHERE timestamp >= $1 AND timestamp < $2) AS current_count,
                 COUNT(*) FILTER (WHERE timestamp >= $3 AND timestamp < $1) AS prev_count
@@ -219,7 +290,11 @@ async def fetch_report_data(days: int) -> Dict[str, Any]:
               AND NOT (raw_telegram_message ? 'photo' OR raw_telegram_message ? 'video'
                        OR raw_telegram_message ? 'video_note' OR raw_telegram_message ? 'sticker'
                        OR raw_telegram_message ? 'animation')
-        """, period_start_utc, now_utc, prev_start_utc)
+        """,
+            period_start_utc,
+            now_utc,
+            prev_start_utc,
+        )
 
     return {
         "now": now,
@@ -261,7 +336,7 @@ def _html(text: str) -> str:
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
-def _peak_start_hour(hourly: List) -> Optional[int]:
+def _peak_start_hour(hourly: list) -> int | None:
     """Return the start hour (0-23) of the busiest 2-hour window, or None if no data."""
     if not hourly:
         return None
@@ -274,7 +349,7 @@ def _peak_start_hour(hourly: List) -> Optional[int]:
     return best_start
 
 
-def _peak_time_range(hourly: List) -> str:
+def _peak_time_range(hourly: list) -> str:
     """Find the best 2-hour window from hourly data."""
     start = _peak_start_hour(hourly)
     if start is None:
@@ -290,9 +365,9 @@ def _user_label(user: Any) -> str:
     return f"@{user['username']}" if user["username"] else _html(user["first_name"])
 
 
-def _build_insights(data: Dict[str, Any], days: int) -> str:
+def _build_insights(data: dict[str, Any], days: int) -> str:
     """Build the single-line insights paragraph."""
-    parts: List[str] = []
+    parts: list[str] = []
 
     active_count = len(data["active_chats"])
     total_chats = data["total_chats"]
@@ -301,9 +376,7 @@ def _build_insights(data: Dict[str, Any], days: int) -> str:
 
     # Power users
     if data["top_users"]:
-        names = []
-        for u in data["top_users"][:3]:
-            names.append(_user_label(u))
+        names = [_user_label(u) for u in data["top_users"][:3]]
         parts.append(f"power users: {', '.join(names)}")
 
     # Anomaly detection: find biggest daily spike/drop
@@ -341,7 +414,7 @@ def _build_insights(data: Dict[str, Any], days: int) -> str:
     return ". ".join(parts) + "."
 
 
-def format_report(data: Dict[str, Any], days: int) -> str:
+def format_report(data: dict[str, Any], days: int) -> str:
     """Format analytics data into a concise, insight-driven HTML report."""
     start_str = data["period_start"].strftime("%b %d")
     end_str = data["now"].strftime("%b %d")
@@ -376,7 +449,7 @@ def format_report(data: Dict[str, Any], days: int) -> str:
         lines.append(f"🔥 <b>Most used feature:</b> /{_html(cmd_name)}")
 
     lines.append(f"😴 <b>Dead chats:</b> {inactive} (no activity in 14 days)")
-    _peak_h = _peak_start_hour(data['hourly'])
+    _peak_h = _peak_start_hour(data["hourly"])
     _peak_icon = clock_emoji(_peak_h) if _peak_h is not None else "⏱"
     lines.append(f"{_peak_icon} <b>Peak time:</b> {_peak_time_range(data['hourly'])}")
 
@@ -418,7 +491,7 @@ def format_report(data: Dict[str, Any], days: int) -> str:
     report = "\n".join(lines)
 
     if len(report) > MAX_MESSAGE_LENGTH:
-        report = report[:MAX_MESSAGE_LENGTH - 20] + "\n...(truncated)"
+        report = report[: MAX_MESSAGE_LENGTH - 20] + "\n...(truncated)"
 
     return report
 

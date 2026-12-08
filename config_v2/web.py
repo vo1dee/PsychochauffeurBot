@@ -15,18 +15,19 @@ import logging
 import os
 import secrets
 from datetime import datetime
-from typing import Any
+from pathlib import Path
+from typing import Annotated, Any
 
 import uvicorn
-from fastapi import FastAPI, Request, Form, UploadFile, File
+from fastapi import FastAPI, File, Request, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from pathlib import Path
+from pydantic import BaseModel
 
-from config_v2.schema import MODULE_REGISTRY, get_module_label, Widget
-from config_v2.manager import WEB_ACTOR, config_manager
 from config_v2 import stats
+from config_v2.manager import WEB_ACTOR, config_manager
+from config_v2.schema import MODULE_REGISTRY, get_module_label
 
 logger = logging.getLogger(__name__)
 
@@ -92,17 +93,17 @@ async def require_auth(request: Request, call_next):
 # ---------------------------------------------------------------------------
 # Template helpers
 # ---------------------------------------------------------------------------
-def _get_field_meta(model_class: type, field_name: str) -> dict[str, Any]:
+def _get_field_meta(model_class: type[BaseModel], field_name: str) -> dict[str, Any]:
     """Extract scope/widget/label metadata from a Pydantic field."""
     field_info = model_class.model_fields.get(field_name)
     if not field_info:
         return {}
-    extra = field_info.json_schema_extra or {}
+    extra = field_info.json_schema_extra if isinstance(field_info.json_schema_extra, dict) else {}
 
     # Extract ge/le from pydantic metadata constraints
     ge_val = None
     le_val = None
-    for m in (field_info.metadata or []):
+    for m in field_info.metadata or []:
         if hasattr(m, "ge") and m.ge is not None:
             ge_val = m.ge
         if hasattr(m, "le") and m.le is not None:
@@ -131,7 +132,7 @@ def _build_form_fields(
         return []
 
     fields = []
-    for field_name, field_info in model_class.model_fields.items():
+    for field_name in model_class.model_fields:
         meta = _get_field_meta(model_class, field_name)
         value = resolved.get(field_name)
         has_override = field_name in overrides
@@ -147,31 +148,37 @@ def _build_form_fields(
         # Sub-models (like GPTContextConfig) get special handling
         if isinstance(value, dict) and _is_sub_model(model_class, field_name):
             sub_fields = _build_sub_model_fields(
-                module_key, field_name, value,
+                module_key,
+                field_name,
+                value,
                 overrides.get(field_name, {}),
-                chat_id, model_class,
+                chat_id,
+                model_class,
             )
-            fields.append({
-                "name": field_name,
-                "type": "sub_model",
-                "label": meta["label"] or field_name.replace("_", " ").title(),
-                "fields": sub_fields,
-                "has_override": has_override,
-            })
+            fields.append(
+                {
+                    "name": field_name,
+                    "type": "sub_model",
+                    "label": meta["label"] or field_name.replace("_", " ").title(),
+                    "fields": sub_fields,
+                    "has_override": has_override,
+                }
+            )
         else:
-            fields.append({
-                "name": field_name,
-                "value": value,
-                "has_override": has_override,
-                **meta,
-            })
+            fields.append(
+                {
+                    "name": field_name,
+                    "value": value,
+                    "has_override": has_override,
+                    **meta,
+                }
+            )
 
     return fields
 
 
-def _is_sub_model(model_class: type, field_name: str) -> bool:
+def _is_sub_model(model_class: type[BaseModel], field_name: str) -> bool:
     """Check if a field is a Pydantic sub-model."""
-    from pydantic import BaseModel
     annotation = model_class.model_fields[field_name].annotation
     try:
         return isinstance(annotation, type) and issubclass(annotation, BaseModel)
@@ -185,11 +192,11 @@ def _build_sub_model_fields(
     values: dict[str, Any],
     overrides: dict[str, Any],
     chat_id: str,
-    parent_model: type,
+    parent_model: type[BaseModel],
 ) -> list[dict[str, Any]]:
     """Build fields for a sub-model (e.g. GPTContextConfig)."""
     sub_model = parent_model.model_fields[parent_name].annotation
-    if not sub_model:
+    if not (isinstance(sub_model, type) and issubclass(sub_model, BaseModel)):
         return []
 
     fields = []
@@ -198,13 +205,15 @@ def _build_sub_model_fields(
         value = values.get(field_name)
         has_override = field_name in overrides if isinstance(overrides, dict) else False
 
-        fields.append({
-            "name": field_name,
-            "value": value,
-            "has_override": has_override,
-            "parent": parent_name,
-            **meta,
-        })
+        fields.append(
+            {
+                "name": field_name,
+                "value": value,
+                "has_override": has_override,
+                "parent": parent_name,
+                **meta,
+            }
+        )
 
     return fields
 
@@ -217,12 +226,16 @@ async def dashboard(request: Request):
     """Main dashboard — list of chats + global config link."""
     mgr = config_manager()
     chats = await mgr.db.get_chats()
-    return templates.TemplateResponse(request, "dashboard.html", {
-        "request": request,
-        "chats": chats,
-        "modules": list(MODULE_REGISTRY.keys()),
-        "module_labels": {k: get_module_label(k) for k in MODULE_REGISTRY},
-    })
+    return templates.TemplateResponse(
+        request,
+        "dashboard.html",
+        {
+            "request": request,
+            "chats": chats,
+            "modules": list(MODULE_REGISTRY.keys()),
+            "module_labels": {k: get_module_label(k) for k in MODULE_REGISTRY},
+        },
+    )
 
 
 @app.get("/config/{chat_id}", response_class=HTMLResponse)
@@ -236,7 +249,7 @@ async def edit_config(request: Request, chat_id: str):
         chat = await mgr.db.get_chat(chat_id)
 
     modules_data = []
-    for module_key, model_class in MODULE_REGISTRY.items():
+    for module_key in MODULE_REGISTRY:
         resolved = await mgr.get_resolved_raw(chat_id, module_key)
         overrides = await mgr.get_raw_config(chat_id, module_key) if not is_global else {}
         fields = _build_form_fields(module_key, resolved, overrides, chat_id)
@@ -250,21 +263,27 @@ async def edit_config(request: Request, chat_id: str):
         else:
             mode = "global"
 
-        modules_data.append({
-            "key": module_key,
-            "label": get_module_label(module_key),
-            "fields": fields,
-            "enabled": resolved.get("enabled", True),
-            "mode": mode,
-        })
+        modules_data.append(
+            {
+                "key": module_key,
+                "label": get_module_label(module_key),
+                "fields": fields,
+                "enabled": resolved.get("enabled", True),
+                "mode": mode,
+            }
+        )
 
-    return templates.TemplateResponse(request, "edit_config.html", {
-        "request": request,
-        "chat_id": chat_id,
-        "chat": chat,
-        "modules": modules_data,
-        "is_global": is_global,
-    })
+    return templates.TemplateResponse(
+        request,
+        "edit_config.html",
+        {
+            "request": request,
+            "chat_id": chat_id,
+            "chat": chat,
+            "modules": modules_data,
+            "is_global": is_global,
+        },
+    )
 
 
 @app.post("/config/{chat_id}/module/{module_key}", response_class=HTMLResponse)
@@ -300,8 +319,7 @@ async def save_module(request: Request, chat_id: str, module_key: str):
     await mgr.set_module_config(chat_id, module_key, data, actor=WEB_ACTOR)
 
     return HTMLResponse(
-        f'<div class="alert success" id="save-status-{module_key}">'
-        f'Saved {get_module_label(module_key)}</div>'
+        f'<div class="alert success" id="save-status-{module_key}">Saved {get_module_label(module_key)}</div>'
     )
 
 
@@ -457,11 +475,15 @@ async def backups_page(request: Request):
     mgr = config_manager()
     backups = await mgr.list_backups()
     chats = await mgr.db.get_chats()
-    return templates.TemplateResponse(request, "backups.html", {
-        "request": request,
-        "backups": backups,
-        "chats": chats,
-    })
+    return templates.TemplateResponse(
+        request,
+        "backups.html",
+        {
+            "request": request,
+            "backups": backups,
+            "chats": chats,
+        },
+    )
 
 
 @app.post("/backups/create")
@@ -470,7 +492,7 @@ async def create_backup(request: Request):
     name = form.get("name", f"backup_{datetime.now().strftime('%Y%m%d_%H%M%S')}")
     chat_id = form.get("chat_id", "__full__")
     mgr = config_manager()
-    backup_id = await mgr.create_backup(str(name), str(chat_id))
+    await mgr.create_backup(str(name), str(chat_id))
     return RedirectResponse("/backups", status_code=303)
 
 
@@ -502,7 +524,7 @@ async def export_chat(chat_id: str):
 
 
 @app.post("/import/{chat_id}")
-async def import_chat(chat_id: str, file: UploadFile = File(...)):
+async def import_chat(chat_id: str, file: Annotated[UploadFile, File()]):
     """Import a chat's config from JSON file."""
     content = await file.read()
     data = json.loads(content)
@@ -514,7 +536,7 @@ async def import_chat(chat_id: str, file: UploadFile = File(...)):
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
-def _parse_form_value(value: Any, model_class: type, parts: list[str]) -> Any:
+def _parse_form_value(value: Any, model_class: type[BaseModel], parts: list[str]) -> Any:
     """Parse a form string value into the correct Python type."""
     if isinstance(value, str):
         # Boolean
@@ -547,7 +569,7 @@ def _parse_form_value(value: Any, model_class: type, parts: list[str]) -> Any:
     return value
 
 
-def _field_is_bool(model_class: type, parts: list[str]) -> bool:
+def _field_is_bool(model_class: type[BaseModel], parts: list[str]) -> bool:
     """Check if a field path points to a bool."""
     try:
         if len(parts) == 1:
@@ -555,7 +577,7 @@ def _field_is_bool(model_class: type, parts: list[str]) -> bool:
             return ann is bool
         elif len(parts) == 2:
             sub = model_class.model_fields[parts[0]].annotation
-            if sub and hasattr(sub, "model_fields"):
+            if isinstance(sub, type) and issubclass(sub, BaseModel):
                 ann = sub.model_fields[parts[1]].annotation
                 return ann is bool
     except (KeyError, AttributeError):
@@ -563,7 +585,7 @@ def _field_is_bool(model_class: type, parts: list[str]) -> bool:
     return False
 
 
-def _field_is_list(model_class: type, parts: list[str]) -> bool:
+def _field_is_list(model_class: type[BaseModel], parts: list[str]) -> bool:
     """Check if a field path points to a list."""
     try:
         if len(parts) == 1:
@@ -575,10 +597,10 @@ def _field_is_list(model_class: type, parts: list[str]) -> bool:
     return False
 
 
-def _fill_missing_toggles(data: dict, model_class: type, form: Any, chat_id: str = "global") -> None:
+def _fill_missing_toggles(data: dict, model_class: type[BaseModel], form: Any, chat_id: str = "global") -> None:
     """Fill in False for toggle fields not present in form data (unchecked checkboxes)."""
     for field_name, field_info in model_class.model_fields.items():
-        extra = field_info.json_schema_extra or {}
+        extra = field_info.json_schema_extra if isinstance(field_info.json_schema_extra, dict) else {}
         # Mirror _build_form_fields: skip 'enabled' and global-only fields in per-chat mode
         if chat_id != "global" and field_name == "enabled":
             continue
@@ -590,11 +612,15 @@ def _fill_missing_toggles(data: dict, model_class: type, form: Any, chat_id: str
         # Check sub-models too
         if _is_sub_model(model_class, field_name):
             sub_model = field_info.annotation
-            if sub_model and hasattr(sub_model, "model_fields"):
+            if isinstance(sub_model, type) and issubclass(sub_model, BaseModel):
                 for sub_field, sub_info in sub_model.model_fields.items():
-                    sub_extra = sub_info.json_schema_extra or {}
+                    sub_extra = sub_info.json_schema_extra if isinstance(sub_info.json_schema_extra, dict) else {}
                     full_key = f"{field_name}.{sub_field}"
-                    if sub_extra.get("widget") == "toggle" and sub_field not in data.get(field_name, {}) and full_key not in form:
+                    if (
+                        sub_extra.get("widget") == "toggle"
+                        and sub_field not in data.get(field_name, {})
+                        and full_key not in form
+                    ):
                         if field_name not in data:
                             data[field_name] = {}
                         data[field_name][sub_field] = False
@@ -613,7 +639,5 @@ async def start_background(
     task = asyncio.create_task(server.serve())
     logger.info("Config web UI v2 started on http://%s:%s", host, port)
     if not _auth_credentials()[1]:
-        logger.warning(
-            "CONFIG_WEB_PASSWORD is not set: the config web UI only accepts requests from localhost."
-        )
+        logger.warning("CONFIG_WEB_PASSWORD is not set: the config web UI only accepts requests from localhost.")
     return task

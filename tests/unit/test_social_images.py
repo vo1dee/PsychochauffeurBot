@@ -10,7 +10,6 @@ from modules import social_images
 from modules.social_images import ImagePost, MediaItem, PostAudio
 from modules.video_downloader import VideoDownloader
 
-
 TIKWM_PHOTO = {
     "code": 0,
     "msg": "success",
@@ -103,9 +102,7 @@ class TestParsers:
     def test_vxtwitter(self):
         data = {
             "text": "pics",
-            "media_extended": [
-                {"type": "image", "url": "https://pbs.twimg.com/media/CCC.jpg"}
-            ],
+            "media_extended": [{"type": "image", "url": "https://pbs.twimg.com/media/CCC.jpg"}],
         }
         post = social_images.parse_vxtwitter(data)
         assert post and post.image_urls == ["https://pbs.twimg.com/media/CCC.jpg?name=large"]
@@ -134,6 +131,7 @@ class TestParsers:
 
     def test_normalize_image_converts_webp(self):
         from io import BytesIO
+
         from PIL import Image
 
         buf = BytesIO()
@@ -143,6 +141,7 @@ class TestParsers:
 
     def test_normalize_image_shrinks_large_photos(self):
         from io import BytesIO
+
         from PIL import Image
 
         buf = BytesIO()
@@ -154,6 +153,7 @@ class TestParsers:
 
     def test_normalize_image_keeps_small_jpeg(self):
         from io import BytesIO
+
         from PIL import Image
 
         buf = BytesIO()
@@ -187,16 +187,15 @@ class TestVideoDownloaderPhotoPosts:
                 path.write_bytes(b"\xff\xd8\xff")
                 item.path = str(path)
 
-        with patch.object(
-            downloader, "_fetch_tikwm_data", AsyncMock(return_value=TIKWM_PHOTO)
-        ), patch.object(social_images, "download_media", side_effect=fake_download):
+        with (
+            patch.object(downloader, "_fetch_tikwm_data", AsyncMock(return_value=TIKWM_PHOTO)),
+            patch.object(social_images, "download_media", side_effect=fake_download),
+        ):
             post = await downloader.fetch_image_post("https://vt.tiktok.com/ZSpErXFbh/")
         assert post is not None and len(post.paths) == 2 and post.audio
 
     @pytest.mark.asyncio
-    async def test_fetch_image_post_tiktok_refetches_bad_signed_urls(
-        self, downloader, tmp_path
-    ):
+    async def test_fetch_image_post_tiktok_refetches_bad_signed_urls(self, downloader, tmp_path):
         """A photo whose signed CDN URL 403s is re-downloaded from a fresh tikwm URL."""
         fresh = {
             **TIKWM_PHOTO,
@@ -217,9 +216,11 @@ class TestVideoDownloaderPhotoPosts:
                 item.path = str(path)
 
         tikwm = AsyncMock(side_effect=[TIKWM_PHOTO, fresh])
-        with patch.object(downloader, "_fetch_tikwm_data", tikwm), patch.object(
-            social_images, "download_media", side_effect=fake_download
-        ), patch("modules.video_downloader.asyncio.sleep", AsyncMock()):
+        with (
+            patch.object(downloader, "_fetch_tikwm_data", tikwm),
+            patch.object(social_images, "download_media", side_effect=fake_download),
+            patch("modules.video_downloader.asyncio.sleep", AsyncMock()),
+        ):
             post = await downloader.fetch_image_post("https://vt.tiktok.com/ZSpErXFbh/")
 
         assert post is not None
@@ -229,16 +230,15 @@ class TestVideoDownloaderPhotoPosts:
 
     @pytest.mark.asyncio
     async def test_fetch_image_post_tiktok_video_returns_none(self, downloader):
-        with patch.object(
-            downloader, "_fetch_tikwm_data", AsyncMock(return_value=TIKWM_VIDEO)
-        ):
+        with patch.object(downloader, "_fetch_tikwm_data", AsyncMock(return_value=TIKWM_VIDEO)):
             assert await downloader.fetch_image_post("https://vt.tiktok.com/abc/") is None
 
     @pytest.mark.asyncio
     async def test_tikwm_fallback_skips_photo_posts(self, downloader):
-        with patch.object(
-            downloader, "_fetch_tikwm_data", AsyncMock(return_value=TIKWM_PHOTO)
-        ), patch.object(social_images, "download_file", AsyncMock()) as dl:
+        with (
+            patch.object(downloader, "_fetch_tikwm_data", AsyncMock(return_value=TIKWM_PHOTO)),
+            patch.object(social_images, "download_file", AsyncMock()) as dl,
+        ):
             assert await downloader._download_tiktok_tikwm("https://vt.tiktok.com/a/") == (None, None)
         dl.assert_not_called()
 
@@ -252,9 +252,7 @@ class TestVideoDownloaderPhotoPosts:
         bot = MagicMock()
         bot.send_media_group = AsyncMock(return_value=[SimpleNamespace(message_id=77)])
         bot.send_message = AsyncMock()
-        ok = await downloader.send_image_post(
-            bot, 1, post, "cap", source_url="https://vt.tiktok.com/x/"
-        )
+        ok = await downloader.send_image_post(bot, 1, post, "cap", source_url="https://vt.tiktok.com/x/")
         assert ok == "sent"
         assert bot.send_media_group.await_count == 2  # 10 + 2
         first_media = bot.send_media_group.await_args_list[0].kwargs["media"]
@@ -286,9 +284,7 @@ class TestVideoDownloaderPhotoPosts:
 
         post = ImagePost(platform="x", media=_make_items(tmp_path, ["photo"] * 12))
         bot = MagicMock()
-        bot.send_media_group = AsyncMock(
-            side_effect=[TimedOut(), [SimpleNamespace(message_id=2)]]
-        )
+        bot.send_media_group = AsyncMock(side_effect=[TimedOut(), [SimpleNamespace(message_id=2)]])
         assert await downloader.send_image_post(bot, 1, post, "cap") == "timed_out"
         assert bot.send_media_group.await_count == 2  # later parts still sent
 
@@ -304,10 +300,9 @@ class TestVideoDownloaderPhotoPosts:
         )
         context = SimpleNamespace(bot=MagicMock())
         context.bot.send_chat_action = AsyncMock()
-        with patch.object(
-            downloader, "fetch_image_post", AsyncMock(return_value=post)
-        ), patch.object(
-            downloader, "send_image_post", AsyncMock(return_value="timed_out")
+        with (
+            patch.object(downloader, "fetch_image_post", AsyncMock(return_value=post)),
+            patch.object(downloader, "send_image_post", AsyncMock(return_value="timed_out")),
         ):
             handled = await downloader._try_send_image_post(update, context, "https://vt.tiktok.com/x/")
         assert handled is True
@@ -340,9 +335,7 @@ class TestVideoDownloaderPhotoPosts:
         assert "video" in bot.send_video.await_args.kwargs
 
     @pytest.mark.asyncio
-    async def test_audio_callback_sends_audio_and_removes_button_message(
-        self, downloader
-    ):
+    async def test_audio_callback_sends_audio_and_removes_button_message(self, downloader):
         downloader._post_audio_requests["abcd1234"] = {
             "url": "https://cdn/s.mp3",
             "title": "t",
@@ -356,9 +349,7 @@ class TestVideoDownloaderPhotoPosts:
             reply_to_message=SimpleNamespace(message_id=9),
         )
         message.delete = AsyncMock()
-        update = SimpleNamespace(
-            callback_query=SimpleNamespace(data="ttaudio:abcd1234", message=message)
-        )
+        update = SimpleNamespace(callback_query=SimpleNamespace(data="ttaudio:abcd1234", message=message))
         context = SimpleNamespace(bot=MagicMock())
         context.bot.send_audio = AsyncMock()
 

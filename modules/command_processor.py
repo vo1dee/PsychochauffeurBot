@@ -7,23 +7,25 @@ for the PsychoChauffeur bot.
 
 import logging
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any
 
 from telegram import Update
 from telegram.constants import ChatAction
 from telegram.ext import CallbackContext, CommandHandler, MessageHandler
 
-from modules.service_registry import ServiceInterface
-from modules.error_handler import handle_errors
 from modules.chat_action import chat_action as _send_chat_action
+from modules.error_handler import handle_errors
+from modules.service_registry import ServiceInterface
 
 logger = logging.getLogger(__name__)
 
 
 class CommandType(Enum):
     """Types of commands supported by the processor."""
+
     TEXT_COMMAND = "text_command"
     CALLBACK_QUERY = "callback_query"
     MESSAGE_HANDLER = "message_handler"
@@ -36,15 +38,16 @@ class CommandType(Enum):
 @dataclass
 class CommandMetadata:
     """Metadata for command handlers."""
+
     name: str
     description: str
     command_type: CommandType
-    permissions: Optional[List[str]] = None
-    rate_limit: Optional[int] = None
+    permissions: list[str] | None = None
+    rate_limit: int | None = None
     admin_only: bool = False
     group_only: bool = False
     private_only: bool = False
-    chat_action: Optional[ChatAction] = ChatAction.TYPING
+    chat_action: ChatAction | None = ChatAction.TYPING
 
     def __post_init__(self) -> None:
         if self.permissions is None:
@@ -53,34 +56,34 @@ class CommandMetadata:
 
 class BaseCommandHandler(ABC):
     """Base class for all command handlers."""
-    
+
     def __init__(self, metadata: CommandMetadata):
         self.metadata = metadata
-    
+
     @abstractmethod
     async def handle(self, update: Update, context: CallbackContext[Any, Any, Any, Any]) -> None:
         """Handle the command."""
         pass
-    
+
     async def can_execute(self, update: Update, context: CallbackContext[Any, Any, Any, Any]) -> bool:
         """Check if the command can be executed in the current context."""
         # Check chat type restrictions
-        if self.metadata.private_only and update.effective_chat and update.effective_chat.type != 'private':
+        if self.metadata.private_only and update.effective_chat and update.effective_chat.type != "private":
             return False
-        
-        if self.metadata.group_only and update.effective_chat and update.effective_chat.type == 'private':
+
+        if self.metadata.group_only and update.effective_chat and update.effective_chat.type == "private":
             return False
-        
+
         # Check admin permissions
         if self.metadata.admin_only:
             return await self._is_admin(update, context)
-        
+
         return True
-    
+
     def denial_message(self, update: Update) -> str:
         """Explain why can_execute rejected the command (user-facing, Ukrainian)."""
         chat = update.effective_chat
-        in_private = bool(chat and chat.type == 'private')
+        in_private = bool(chat and chat.type == "private")
         if self.metadata.private_only and not in_private:
             return "❌ Ця команда доступна лише в приватному чаті з ботом."
         if self.metadata.group_only and in_private:
@@ -93,10 +96,10 @@ class BaseCommandHandler(ABC):
         """Check if user is admin."""
         chat = update.effective_chat
         user = update.effective_user
-        
-        if chat and chat.type == 'private':
+
+        if chat and chat.type == "private":
             return True
-            
+
         try:
             if chat and user:
                 member = await context.bot.get_chat_member(chat.id, user.id)
@@ -108,11 +111,11 @@ class BaseCommandHandler(ABC):
 
 class TextCommandHandler(BaseCommandHandler):
     """Handler for text-based commands."""
-    
+
     def __init__(self, metadata: CommandMetadata, handler_func: Callable[..., Any]):
         super().__init__(metadata)
         self.handler_func = handler_func
-    
+
     @handle_errors(feedback_message="An error occurred while processing the command.")
     async def handle(self, update: Update, context: CallbackContext[Any, Any, Any, Any]) -> None:
         """Handle the text command."""
@@ -130,12 +133,12 @@ class TextCommandHandler(BaseCommandHandler):
 
 class CallbackQueryHandler(BaseCommandHandler):
     """Handler for callback queries."""
-    
-    def __init__(self, metadata: CommandMetadata, handler_func: Callable[..., Any], pattern: Optional[str] = None):
+
+    def __init__(self, metadata: CommandMetadata, handler_func: Callable[..., Any], pattern: str | None = None):
         super().__init__(metadata)
         self.handler_func = handler_func
         self.pattern = pattern
-    
+
     @handle_errors(feedback_message="An error occurred while processing the callback.")
     async def handle(self, update: Update, context: CallbackContext[Any, Any, Any, Any]) -> None:
         """Handle the callback query."""
@@ -153,12 +156,12 @@ class CallbackQueryHandler(BaseCommandHandler):
 
 class MessageFilterHandler(BaseCommandHandler):
     """Handler for filtered messages."""
-    
+
     def __init__(self, metadata: CommandMetadata, handler_func: Callable[..., Any], message_filter: Any):
         super().__init__(metadata)
         self.handler_func = handler_func
         self.message_filter = message_filter
-    
+
     @handle_errors(feedback_message="An error occurred while processing the message.")
     async def handle(self, update: Update, context: CallbackContext[Any, Any, Any, Any]) -> None:
         """Handle the filtered message."""
@@ -175,21 +178,21 @@ class MessageFilterHandler(BaseCommandHandler):
 class CommandProcessor(ServiceInterface):
     """
     Centralized command processor for standardized command handling.
-    
+
     Manages command registration, routing, and execution with
     consistent error handling and permission checking.
     """
-    
+
     def __init__(self) -> None:
-        self._handlers: Dict[str, BaseCommandHandler] = {}
-        self._telegram_handlers: List[Any] = []
-        self._handler_to_telegram: Dict[str, Any] = {}
-        self._rate_limiter: Dict[str, Dict[int, float]] = {}
-    
+        self._handlers: dict[str, BaseCommandHandler] = {}
+        self._telegram_handlers: list[Any] = []
+        self._handler_to_telegram: dict[str, Any] = {}
+        self._rate_limiter: dict[str, dict[int, float]] = {}
+
     async def initialize(self) -> None:
         """Initialize the command processor."""
         logger.info("Command Processor initialized")
-    
+
     async def shutdown(self) -> None:
         """Shutdown the command processor."""
         self._handlers.clear()
@@ -197,7 +200,7 @@ class CommandProcessor(ServiceInterface):
         self._handler_to_telegram.clear()
         self._rate_limiter.clear()
         logger.info("Command Processor shutdown")
-    
+
     def _store_telegram_handler(self, key: str, telegram_handler: Any) -> None:
         """Store or replace a Telegram handler keyed by command/handler name."""
         old_handler = self._handler_to_telegram.get(key)
@@ -215,9 +218,9 @@ class CommandProcessor(ServiceInterface):
         admin_only: bool = False,
         group_only: bool = False,
         private_only: bool = False,
-        rate_limit: Optional[int] = None,
-        chat_action: Optional[ChatAction] = ChatAction.TYPING,
-    ) -> 'CommandProcessor':
+        rate_limit: int | None = None,
+        chat_action: ChatAction | None = ChatAction.TYPING,
+    ) -> "CommandProcessor":
         """Register a text command handler (replaces any existing handler for the same command)."""
         metadata = CommandMetadata(
             name=command,
@@ -229,26 +232,26 @@ class CommandProcessor(ServiceInterface):
             rate_limit=rate_limit,
             chat_action=chat_action,
         )
-        
+
         handler = TextCommandHandler(metadata, handler_func)
         self._handlers[command] = handler
-        
+
         # Create Telegram handler (deduplicated by command name)
         telegram_handler = CommandHandler(command, handler.handle)
         self._store_telegram_handler(f"cmd:{command}", telegram_handler)
-        
+
         logger.info(f"Registered text command: /{command}")
         return self
-    
+
     def register_callback_handler(
         self,
         name: str,
         handler_func: Callable[..., Any],
-        pattern: Optional[str] = None,
+        pattern: str | None = None,
         description: str = "",
         admin_only: bool = False,
-        chat_action: Optional[ChatAction] = ChatAction.TYPING,
-    ) -> 'CommandProcessor':
+        chat_action: ChatAction | None = ChatAction.TYPING,
+    ) -> "CommandProcessor":
         """Register a callback query handler."""
         metadata = CommandMetadata(
             name=name,
@@ -257,21 +260,22 @@ class CommandProcessor(ServiceInterface):
             admin_only=admin_only,
             chat_action=chat_action,
         )
-        
+
         handler = CallbackQueryHandler(metadata, handler_func, pattern)
         self._handlers[name] = handler
-        
+
         # Create Telegram handler
         from telegram.ext import CallbackQueryHandler as TelegramCallbackHandler
+
         if pattern:
             telegram_handler = TelegramCallbackHandler(handler.handle, pattern=pattern)
         else:
             telegram_handler = TelegramCallbackHandler(handler.handle)
         self._store_telegram_handler(f"cb:{name}", telegram_handler)
-        
+
         logger.info(f"Registered callback handler: {name}")
         return self
-    
+
     def register_message_handler(
         self,
         name: str,
@@ -281,8 +285,8 @@ class CommandProcessor(ServiceInterface):
         admin_only: bool = False,
         group_only: bool = False,
         private_only: bool = False,
-        chat_action: Optional[ChatAction] = ChatAction.TYPING,
-    ) -> 'CommandProcessor':
+        chat_action: ChatAction | None = ChatAction.TYPING,
+    ) -> "CommandProcessor":
         """Register a message handler with filter."""
         metadata = CommandMetadata(
             name=name,
@@ -293,33 +297,30 @@ class CommandProcessor(ServiceInterface):
             private_only=private_only,
             chat_action=chat_action,
         )
-        
+
         handler = MessageFilterHandler(metadata, handler_func, message_filter)
         self._handlers[name] = handler
-        
+
         # Create Telegram handler
         telegram_handler = MessageHandler(message_filter, handler.handle)
         self._store_telegram_handler(f"msg:{name}", telegram_handler)
-        
+
         logger.info(f"Registered message handler: {name}")
         return self
-    
-    def get_telegram_handlers(self) -> List[Any]:
+
+    def get_telegram_handlers(self) -> list[Any]:
         """Get all Telegram handlers for registration."""
         return self._telegram_handlers.copy()
-    
-    def get_registered_commands(self) -> List[str]:
+
+    def get_registered_commands(self) -> list[str]:
         """Get list of all registered command names."""
         return list(self._handlers.keys())
-    
-    def get_command_info(self, command: str) -> Optional[CommandMetadata]:
+
+    def get_command_info(self, command: str) -> CommandMetadata | None:
         """Get metadata for a specific command."""
         handler = self._handlers.get(command)
         return handler.metadata if handler else None
-    
-    def get_commands_by_type(self, command_type: CommandType) -> List[str]:
+
+    def get_commands_by_type(self, command_type: CommandType) -> list[str]:
         """Get all commands of a specific type."""
-        return [
-            name for name, handler in self._handlers.items()
-            if handler.metadata.command_type == command_type
-        ]
+        return [name for name, handler in self._handlers.items() if handler.metadata.command_type == command_type]

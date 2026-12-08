@@ -3,21 +3,19 @@ URL processing module for handling URL extraction, AliExpress detection, and dom
 """
 
 import re
-from typing import Any, List, Optional
+from typing import Any
 from urllib.parse import urlparse, urlunparse
 
 from modules.const import LinkModification, Stickers
 from modules.logger import error_logger, general_logger
 
-_URL_PATTERN = re.compile(
-    r'https?://(?:[-\w.]|(?:%[\da-fA-F]{2}))+(?::\d+)?(?:/[^\s]*)?'
-)
+_URL_PATTERN = re.compile(r"https?://(?:[-\w.]|(?:%[\da-fA-F]{2}))+(?::\d+)?(?:/[^\s]*)?")
 
 # Any subdomain counts: www., m., a., and language versions such as ja., de., es.
-ALIEXPRESS_DOMAINS = ('aliexpress.com', 'aliexpress.ru', 'aliexpress.us')
+ALIEXPRESS_DOMAINS = ("aliexpress.com", "aliexpress.ru", "aliexpress.us")
 
 
-def extract_urls(text: str) -> List[str]:
+def extract_urls(text: str) -> list[str]:
     """Extract URLs from text."""
     return _URL_PATTERN.findall(text)
 
@@ -25,20 +23,20 @@ def extract_urls(text: str) -> List[str]:
 def is_aliexpress_url(url: str) -> bool:
     """Return True if the URL points to AliExpress (any subdomain)."""
     try:
-        host = (urlparse(url).hostname or '').lower()
+        host = (urlparse(url).hostname or "").lower()
     except ValueError:
         return False
-    return any(host == domain or host.endswith('.' + domain) for domain in ALIEXPRESS_DOMAINS)
+    return any(host == domain or host.endswith("." + domain) for domain in ALIEXPRESS_DOMAINS)
 
 
-def contains_aliexpress_url(text: Optional[str]) -> bool:
+def contains_aliexpress_url(text: str | None) -> bool:
     """Return True if the text contains at least one AliExpress link."""
     if not text:
         return False
     return any(is_aliexpress_url(url) for url in extract_urls(text))
 
 
-async def send_aliexpress_sticker_if_needed(message: Any, text: Optional[str]) -> bool:
+async def send_aliexpress_sticker_if_needed(message: Any, text: str | None) -> bool:
     """Reply to the message with the AliExpress sticker if the text has an AliExpress link.
 
     Returns True if the sticker was sent.
@@ -53,7 +51,7 @@ async def send_aliexpress_sticker_if_needed(message: Any, text: Optional[str]) -
         return False
 
 
-def modify_url(url: str) -> Optional[str]:
+def modify_url(url: str) -> str | None:
     """Modify URL domain for better Telegram previews if configured."""
     try:
         parsed = urlparse(url)
@@ -61,16 +59,16 @@ def modify_url(url: str) -> Optional[str]:
         general_logger.info(f"Processing URL: {url}, domain: {domain}")
 
         # Special case for x.com/twitter.com: strip tracking query params that break language suffixes
-        if domain in ('x.com', 'twitter.com'):
-            cleaned = urlunparse((parsed.scheme, parsed.netloc, parsed.path, '', '', ''))
-            modified = cleaned.replace(domain, 'fixupx.com')
+        if domain in ("x.com", "twitter.com"):
+            cleaned = urlunparse((parsed.scheme, parsed.netloc, parsed.path, "", "", ""))
+            modified = cleaned.replace(domain, "fixupx.com")
             general_logger.info(f"Modified x.com/twitter.com URL: {modified}")
             return modified
 
         for original_domain, modified_domain in LinkModification.DOMAINS.items():
-            if domain == original_domain or domain.endswith('.' + original_domain):
+            if domain == original_domain or domain.endswith("." + original_domain):
                 modified_url = url.replace(domain, modified_domain)
-                if original_domain == 'aliexpress.com':
+                if original_domain == "aliexpress.com":
                     modified_url = f"{modified_url} #aliexpress"
                 general_logger.info(f"Modified URL: {modified_url}")
                 return modified_url

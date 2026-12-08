@@ -15,9 +15,10 @@ import random
 import re
 import time
 from collections import OrderedDict
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
-from datetime import datetime, timedelta, timezone
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple, TypeVar
+from datetime import UTC, datetime, timedelta
+from typing import Any, Optional, TypeVar
 
 import httpx
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
@@ -25,16 +26,16 @@ from telegram.constants import ParseMode
 from telegram.error import BadRequest
 from telegram.ext import CallbackContext
 
-from modules.utils import (
-    country_code_to_emoji,
-    get_weather_emoji,
-    get_city_translation,
-)
 from config_v2.compat import get_shared_config_manager
 from modules.const import Config, Weather
+from modules.gpt import gpt_response
 from modules.logger import error_logger, general_logger
 from modules.user_locations import get_last_used_city, save_user_location
-from modules.gpt import gpt_response
+from modules.utils import (
+    country_code_to_emoji,
+    get_city_translation,
+    get_weather_emoji,
+)
 
 # Cache expiration time in seconds (10 minutes)
 CACHE_EXPIRATION = 600
@@ -58,7 +59,7 @@ _VIEWS = {VIEW_MAIN, VIEW_CLOTHES, VIEW_MIGRAINE, VIEW_FORECAST, VIEW_REFRESH}
 _FORECAST_STEPS = 8  # 8 × 3 h = the next 24 hours
 
 # Fun one-liners under the card, by condition
-_VIBES: Dict[str, List[str]] = {
+_VIBES: dict[str, list[str]] = {
     "thunder": [
         "Зевс сьогодні в ударі — тримайся подалі від високих дерев ⚡",
         "Небо влаштувало рок-концерт. Квитки безкоштовні, але краще слухати з дому",
@@ -114,6 +115,7 @@ _VIBES: Dict[str, List[str]] = {
 @dataclass
 class WeatherCommand:
     """Weather command response data structure"""
+
     temperature: float
     feels_like: float
     description: str
@@ -123,6 +125,7 @@ class WeatherCommand:
 @dataclass
 class PressureTrend:
     """Pressure trend over ~3 hours."""
+
     current_hpa: int
     forecast_hpa: int
     delta_hpa: float  # positive = rising, negative = falling
@@ -131,6 +134,7 @@ class PressureTrend:
 @dataclass
 class AirQualityData:
     """Air quality data relevant to headache risk."""
+
     aqi: int  # 1–5 scale
     pm2_5: float
     no2: float
@@ -140,11 +144,12 @@ class AirQualityData:
 @dataclass
 class HeadacheRiskAssessment:
     """Combined headache/migraine risk from weather, air quality, and geomagnetic data."""
+
     risk_level: str  # Низький / Середній / Високий
     risk_score: int
-    pressure_trend: Optional[PressureTrend]
-    air_quality: Optional[AirQualityData]
-    k_index: Optional[int]
+    pressure_trend: PressureTrend | None
+    air_quality: AirQualityData | None
+    k_index: int | None
     explanation: str
 
 
@@ -157,12 +162,13 @@ def format_temp(celsius: float, units: str = "metric") -> str:
 
 def _local_dt(unix_ts: int, offset_seconds: int) -> datetime:
     """Naive datetime in the location's local time."""
-    return datetime.fromtimestamp(unix_ts, timezone.utc).replace(tzinfo=None) + timedelta(seconds=offset_seconds)
+    return datetime.fromtimestamp(unix_ts, UTC).replace(tzinfo=None) + timedelta(seconds=offset_seconds)
 
 
 @dataclass
 class WeatherData:
     """Structure for holding weather information."""
+
     city_name: str
     country_code: str
     weather_id: int
@@ -170,21 +176,21 @@ class WeatherData:
     temperature: float
     feels_like: float
     humidity: int
-    pressure: int        # hPa
+    pressure: int  # hPa
     lat: float
     lon: float
     timezone_offset: int  # seconds from UTC
-    local_time: int       # unix timestamp (UTC)
+    local_time: int  # unix timestamp (UTC)
     # Display preference only: internal values stay metric (°C) so emoji
     # thresholds, GPT prompts and risk scores keep working; conversion to °F
     # happens at formatting time.
     units: str = "metric"
-    wind_speed: float = 0.0        # m/s
-    wind_gust: Optional[float] = None  # m/s
-    rain_1h: float = 0.0           # mm over the last hour
-    snow_1h: float = 0.0           # mm over the last hour
-    sunrise: int = 0               # unix timestamp (UTC), 0 if unknown
-    sunset: int = 0                # unix timestamp (UTC), 0 if unknown
+    wind_speed: float = 0.0  # m/s
+    wind_gust: float | None = None  # m/s
+    rain_1h: float = 0.0  # mm over the last hour
+    snow_1h: float = 0.0  # mm over the last hour
+    sunrise: int = 0  # unix timestamp (UTC), 0 if unknown
+    sunset: int = 0  # unix timestamp (UTC), 0 if unknown
 
     def _display_temp(self, celsius: float) -> str:
         return format_temp(celsius, self.units)
@@ -195,8 +201,10 @@ class WeatherData:
             return False
         return not (self.sunrise <= self.local_time < self.sunset)
 
-    async def get_clothing_advice(self, update: Optional[Update] = None, context: Optional[CallbackContext[Any, Any, Any, Any]] = None) -> WeatherCommand:
-        local_time_str = _local_dt(self.local_time, self.timezone_offset).strftime('%H:%M %d.%m.%Y')
+    async def get_clothing_advice(
+        self, update: Update | None = None, context: CallbackContext[Any, Any, Any, Any] | None = None
+    ) -> WeatherCommand:
+        local_time_str = _local_dt(self.local_time, self.timezone_offset).strftime("%H:%M %d.%m.%Y")
         precipitation = []
         if self.rain_1h:
             precipitation.append(f"дощ {self.rain_1h} мм/год")
@@ -207,14 +215,16 @@ class WeatherData:
         Температура: {round(self.temperature)}°C
         Відчувається як: {round(self.feels_like)}°C
         Вологість: {self.humidity}%
-        Вітер: {self.wind_speed} м/с{f', пориви {self.wind_gust} м/с' if self.wind_gust else ''}
-        Опади: {', '.join(precipitation) or 'немає'}
+        Вітер: {self.wind_speed} м/с{f", пориви {self.wind_gust} м/с" if self.wind_gust else ""}
+        Опади: {", ".join(precipitation) or "немає"}
         Погода: {self.description}
         """
         advice: str = ""
         if update is not None and context is not None:
             try:
-                advice_result = await gpt_response(update, context, response_type="weather", message_text_override=prompt, return_text=True)
+                advice_result = await gpt_response(
+                    update, context, response_type="weather", message_text_override=prompt, return_text=True
+                )
                 advice = advice_result if isinstance(advice_result, str) else ""
                 general_logger.info(f"Clothing advice: {advice}")
             except httpx.HTTPStatusError as e:
@@ -227,15 +237,15 @@ class WeatherData:
             temperature=self.temperature,
             feels_like=self.feels_like,
             description=self.description,
-            clothing_advice=advice or ""
+            clothing_advice=advice or "",
         )
 
     async def get_headache_risk(
         self,
         weather_api: "WeatherAPI",
         geo_api: Any,
-        update: Optional[Update] = None,
-        context: Optional[CallbackContext[Any, Any, Any, Any]] = None,
+        update: Update | None = None,
+        context: CallbackContext[Any, Any, Any, Any] | None = None,
     ) -> HeadacheRiskAssessment:
         """Fetch pressure trend, air quality, and geomagnetic data in parallel, then compute headache risk."""
         results = await asyncio.gather(
@@ -245,8 +255,8 @@ class WeatherData:
             return_exceptions=True,
         )
 
-        pressure_trend: Optional[PressureTrend] = results[0] if isinstance(results[0], PressureTrend) else None
-        air_quality: Optional[AirQualityData] = results[1] if isinstance(results[1], AirQualityData) else None
+        pressure_trend: PressureTrend | None = results[0] if isinstance(results[0], PressureTrend) else None
+        air_quality: AirQualityData | None = results[1] if isinstance(results[1], AirQualityData) else None
         geo_data = results[2] if not isinstance(results[2], BaseException) else None
 
         if isinstance(results[0], BaseException):
@@ -256,7 +266,7 @@ class WeatherData:
         if isinstance(results[2], BaseException):
             error_logger.error(f"Geomagnetic fetch failed: {results[2]}")
 
-        k_index: Optional[int] = geo_data.current_value if geo_data else None
+        k_index: int | None = geo_data.current_value if geo_data else None
         delta = pressure_trend.delta_hpa if pressure_trend else 0.0
         aqi = air_quality.aqi if air_quality else 1
 
@@ -283,7 +293,7 @@ class WeatherData:
         )
 
 
-def _compute_headache_risk_score(pressure_delta: float, aqi: int, k_index: Optional[int]) -> int:
+def _compute_headache_risk_score(pressure_delta: float, aqi: int, k_index: int | None) -> int:
     score = 0
     abs_delta = abs(pressure_delta)
     if abs_delta >= 15:
@@ -312,12 +322,12 @@ def _risk_level_from_score(score: int) -> str:
 
 async def _get_headache_explanation(
     city: str,
-    pressure_trend: Optional[PressureTrend],
-    air_quality: Optional[AirQualityData],
-    k_index: Optional[int],
+    pressure_trend: PressureTrend | None,
+    air_quality: AirQualityData | None,
+    k_index: int | None,
     risk_level: str,
-    update: Optional[Update],
-    context: Optional[CallbackContext[Any, Any, Any, Any]],
+    update: Update | None,
+    context: CallbackContext[Any, Any, Any, Any] | None,
 ) -> str:
     if update is None or context is None:
         return ""
@@ -325,10 +335,14 @@ async def _get_headache_explanation(
     parts = []
     if pressure_trend:
         direction = "знижується" if pressure_trend.delta_hpa < 0 else "підвищується"
-        parts.append(f"Атмосферний тиск {direction} на {abs(pressure_trend.delta_hpa):.0f} гПа за 3 год ({pressure_trend.current_hpa} → {pressure_trend.forecast_hpa} гПа)")
+        parts.append(
+            f"Атмосферний тиск {direction} на {abs(pressure_trend.delta_hpa):.0f} гПа за 3 год ({pressure_trend.current_hpa} → {pressure_trend.forecast_hpa} гПа)"
+        )
     if air_quality:
         aqi_label = _AQI_LABELS.get(air_quality.aqi, "невідома")
-        parts.append(f"Якість повітря: {aqi_label} (AQI {air_quality.aqi}/5), PM2.5={air_quality.pm2_5:.0f} мкг/м³, NO2={air_quality.no2:.0f} мкг/м³, O3={air_quality.o3:.0f} мкг/м³")
+        parts.append(
+            f"Якість повітря: {aqi_label} (AQI {air_quality.aqi}/5), PM2.5={air_quality.pm2_5:.0f} мкг/м³, NO2={air_quality.no2:.0f} мкг/м³, O3={air_quality.o3:.0f} мкг/м³"
+        )
     if k_index is not None:
         parts.append(f"Геомагнітна активність: K-індекс {k_index}")
 
@@ -341,7 +355,9 @@ async def _get_headache_explanation(
     )
 
     try:
-        result = await gpt_response(update, context, response_type="headache_risk", message_text_override=prompt, return_text=True)
+        result = await gpt_response(
+            update, context, response_type="headache_risk", message_text_override=prompt, return_text=True
+        )
         return result if isinstance(result, str) else ""
     except Exception as e:
         error_logger.error(f"Error getting headache explanation: {e}")
@@ -349,6 +365,7 @@ async def _get_headache_explanation(
 
 
 # --- Card rendering ---------------------------------------------------------
+
 
 def _condition(weather_id: int) -> str:
     """OpenWeatherMap condition code → coarse category."""
@@ -367,7 +384,7 @@ def _condition(weather_id: int) -> str:
     return "clouds"
 
 
-def pick_vibe(weather: WeatherData, rng: Optional[random.Random] = None) -> str:
+def pick_vibe(weather: WeatherData, rng: random.Random | None = None) -> str:
     """A fun one-liner for the conditions; extremes beat the sky."""
     rng = rng or random.Random()
     condition = _condition(weather.weather_id)
@@ -415,7 +432,7 @@ def _meter(level: int, filled: str, total: int = 5, empty: str = "▫️") -> st
     return filled * level + empty * (total - level)
 
 
-def temperature_meter(feels_like: float) -> Optional[str]:
+def temperature_meter(feels_like: float) -> str | None:
     """Дубак-метр for the cold, спеко-метр for the heat, None in between."""
     if feels_like <= 5:
         level = sum(feels_like <= edge for edge in (5, 0, -5, -10, -18))
@@ -448,7 +465,7 @@ async def _sky_emoji(weather_id: int, is_night: bool) -> str:
         return next((e for r, e in Weather.CONDITION_EMOJIS.items() if weather_id in r), "🌈")
 
 
-async def format_main_view(weather: WeatherData, rng: Optional[random.Random] = None) -> str:
+async def format_main_view(weather: WeatherData, rng: random.Random | None = None) -> str:
     """The card itself (HTML)."""
     esc = html.escape
     flag = country_code_to_emoji(weather.country_code)
@@ -487,7 +504,7 @@ def _view_header(weather: WeatherData, title: str) -> str:
     return f"{title} · <b>{html.escape(weather.city_name)}</b> {country_code_to_emoji(weather.country_code)}"
 
 
-def format_clothes_view(weather: WeatherData, advice: Optional[str]) -> str:
+def format_clothes_view(weather: WeatherData, advice: str | None) -> str:
     """👕 view: outfit emojis and the AI advice (None while it loads)."""
     lines = [
         _view_header(weather, "👕 <b>Що вдягнути</b>"),
@@ -509,7 +526,7 @@ def _points(value: int, medium: int, high: int) -> str:
     return " <b>+2</b>" if value >= high else " <b>+1</b>" if value >= medium else ""
 
 
-def format_migraine_view(weather: WeatherData, headache: Optional[HeadacheRiskAssessment]) -> str:
+def format_migraine_view(weather: WeatherData, headache: HeadacheRiskAssessment | None) -> str:
     """🧠 view: score, factor breakdown and the AI explanation (None while it loads)."""
     header = _view_header(weather, "🧠 <b>Ризик мігрені</b>")
     if headache is None:
@@ -548,7 +565,7 @@ def format_migraine_view(weather: WeatherData, headache: Optional[HeadacheRiskAs
     return "\n".join(lines)
 
 
-async def format_forecast_view(weather: WeatherData, forecast: Optional[Dict[str, Any]]) -> str:
+async def format_forecast_view(weather: WeatherData, forecast: dict[str, Any] | None) -> str:
     """📅 view: the next 24 hours in 3-hour steps."""
     header = _view_header(weather, "📅 <b>Найближчі 24 години</b>")
     entries = (forecast or {}).get("list", [])[:_FORECAST_STEPS]
@@ -556,9 +573,9 @@ async def format_forecast_view(weather: WeatherData, forecast: Optional[Dict[str
         return f"{header}\n\n<i>Прогноз зараз недоступний — синоптики пішли на каву ☕</i>"
 
     offset = (forecast or {}).get("city", {}).get("timezone", weather.timezone_offset)
-    emoji_cache: Dict[Tuple[int, bool], str] = {}
+    emoji_cache: dict[tuple[int, bool], str] = {}
     lines = [header, ""]
-    temps: List[float] = []
+    temps: list[float] = []
     for item in entries:
         ts = item.get("dt", 0)
         wid = item.get("weather", [{}])[0].get("id", 0)
@@ -585,11 +602,11 @@ def build_weather_callback(view: str, lat: float, lon: float) -> str:
     return f"{WEATHER_CALLBACK_PREFIX}{view}:{lat:.4f}:{lon:.4f}"
 
 
-def parse_weather_callback(data: str) -> Optional[Tuple[str, float, float]]:
+def parse_weather_callback(data: str) -> tuple[str, float, float] | None:
     """(view, lat, lon) from callback data, or None if it isn't a card button."""
     if not data or not data.startswith(WEATHER_CALLBACK_PREFIX):
         return None
-    parts = data[len(WEATHER_CALLBACK_PREFIX):].split(":")
+    parts = data[len(WEATHER_CALLBACK_PREFIX) :].split(":")
     if len(parts) != 3 or parts[0] not in _VIEWS:
         return None
     try:
@@ -603,6 +620,7 @@ def parse_weather_callback(data: str) -> Optional[Tuple[str, float, float]]:
 
 def build_keyboard(view: str, lat: float, lon: float) -> InlineKeyboardMarkup:
     """Buttons for a view: the other sections, plus back (or refresh on the card)."""
+
     def button(text: str, target: str) -> InlineKeyboardButton:
         return InlineKeyboardButton(text, callback_data=build_weather_callback(target, lat, lon))
 
@@ -614,14 +632,14 @@ def build_keyboard(view: str, lat: float, lon: float) -> InlineKeyboardMarkup:
     targets = (VIEW_CLOTHES, VIEW_MIGRAINE, VIEW_FORECAST)
     if view == VIEW_MAIN:
         return InlineKeyboardMarkup([sections[:2], [sections[2], button("🔄 Оновити", VIEW_REFRESH)]])
-    others = [b for b, t in zip(sections, targets) if t != view]
+    others = [b for b, t in zip(sections, targets, strict=True) if t != view]
     return InlineKeyboardMarkup([others, [button("⬅️ Назад", VIEW_MAIN)]])
 
 
 _COORDS_RE = re.compile(r"^\s*(-?\d{1,2}(?:\.\d+)?)\s*[,;\s]\s*(-?\d{1,3}(?:\.\d+)?)\s*$")
 
 
-def parse_coordinates(text: str) -> Optional[Tuple[float, float]]:
+def parse_coordinates(text: str) -> tuple[float, float] | None:
     """Parse "lat,lon" input (e.g. "51.78,56.35"); None if not coordinates."""
     match = _COORDS_RE.match(text or "")
     if not match:
@@ -632,7 +650,7 @@ def parse_coordinates(text: str) -> Optional[Tuple[float, float]]:
     return None
 
 
-async def _location_params(city: str) -> Dict[str, Any]:
+async def _location_params(city: str) -> dict[str, Any]:
     """Build OpenWeatherMap location params: lat/lon for coordinates, q otherwise."""
     coords = parse_coordinates(city)
     if coords:
@@ -649,10 +667,10 @@ class WeatherAPI:
     _MAX_CACHE_ENTRIES = 256
 
     def __init__(self) -> None:
-        self.cache: "OrderedDict[str, Tuple[WeatherData, float]]" = OrderedDict()
-        self._forecast_cache: "OrderedDict[Tuple[float, float], Tuple[PressureTrend, float]]" = OrderedDict()
-        self._aq_cache: "OrderedDict[Tuple[float, float], Tuple[AirQualityData, float]]" = OrderedDict()
-        self._city_forecast_cache: "OrderedDict[str, Tuple[Dict[str, Any], float]]" = OrderedDict()
+        self.cache: OrderedDict[str, tuple[WeatherData, float]] = OrderedDict()
+        self._forecast_cache: OrderedDict[tuple[float, float], tuple[PressureTrend, float]] = OrderedDict()
+        self._aq_cache: OrderedDict[tuple[float, float], tuple[AirQualityData, float]] = OrderedDict()
+        self._city_forecast_cache: OrderedDict[str, tuple[dict[str, Any], float]] = OrderedDict()
         self.api_key = Config.OPENWEATHER_API_KEY
         if self.api_key and len(self.api_key) > 4:
             general_logger.info(f"WeatherAPI initialized with key ending in '...{self.api_key[-4:]}'")
@@ -684,7 +702,7 @@ class WeatherAPI:
         self._city_forecast_cache.pop(city, None)
         return True
 
-    async def fetch_weather(self, city: str) -> Optional[WeatherData]:
+    async def fetch_weather(self, city: str) -> WeatherData | None:
         """Fetch weather data from OpenWeatherMap API."""
         if self._is_cache_valid(city):
             self.cache.move_to_end(city)
@@ -716,7 +734,9 @@ class WeatherAPI:
                 error_logger.error(f"Weather API error response: {data}")
                 raise ValueError(f"API Error: {data.get('message', 'Unknown error')}")
             else:
-                general_logger.info(f"Weather API successful response for {data.get('name', 'Unknown')} with temp {data.get('main', {}).get('temp')}°C")
+                general_logger.info(
+                    f"Weather API successful response for {data.get('name', 'Unknown')} with temp {data.get('main', {}).get('temp')}°C"
+                )
 
             weather = data.get("weather", [{}])[0]
             main = data.get("main", {})
@@ -758,7 +778,7 @@ class WeatherAPI:
             error_logger.error(f"Unexpected error fetching weather data: {e}")
             return None
 
-    async def fetch_pressure_trend(self, lat: float, lon: float, current_pressure: int) -> Optional[PressureTrend]:
+    async def fetch_pressure_trend(self, lat: float, lon: float, current_pressure: int) -> PressureTrend | None:
         """Fetch the next 3h forecast pressure to compute trend."""
         cache_key = (round(lat, 2), round(lon, 2))
         cached = self._forecast_cache.get(cache_key)
@@ -792,7 +812,7 @@ class WeatherAPI:
             error_logger.error(f"Error fetching pressure trend: {e}")
             return None
 
-    async def fetch_air_quality(self, lat: float, lon: float) -> Optional[AirQualityData]:
+    async def fetch_air_quality(self, lat: float, lon: float) -> AirQualityData | None:
         """Fetch current air quality data."""
         cache_key = (round(lat, 2), round(lon, 2))
         cached = self._aq_cache.get(cache_key)
@@ -823,7 +843,7 @@ class WeatherAPI:
             error_logger.error(f"Error fetching air quality: {e}")
             return None
 
-    async def fetch_forecast(self, city: str) -> Optional[Dict[str, Any]]:
+    async def fetch_forecast(self, city: str) -> dict[str, Any] | None:
         """Fetch the 5-day / 3-hour forecast for a city.
 
         Returns the raw OpenWeatherMap payload: ``city`` (name, country, timezone
@@ -857,7 +877,7 @@ class WeatherAPI:
 
 T = TypeVar("T")
 
-_shared_weather_api: Optional[WeatherAPI] = None
+_shared_weather_api: WeatherAPI | None = None
 _active_handler: Optional["WeatherCommandHandler"] = None
 
 
@@ -891,18 +911,19 @@ class WeatherCommandHandler:
         self.weather_api = get_weather_api()
         self.config_manager = get_shared_config_manager()
         from modules.geomagnetic import GeomagneticAPI
+
         self.geo_api = GeomagneticAPI()
         # (chat_id, message_id) -> the city query a card was made for. Lost on
         # restart; buttons then fall back to the coordinates in their data.
-        self._cards: "OrderedDict[Tuple[Any, Any], str]" = OrderedDict()
+        self._cards: OrderedDict[tuple[Any, Any], str] = OrderedDict()
         # (kind, place) -> (task, started_at): AI results shared by every tap
         # (and every card for the same place) for CACHE_EXPIRATION.
-        self._insights: Dict[Tuple[str, str], Tuple["asyncio.Future[Any]", float]] = {}
+        self._insights: dict[tuple[str, str], tuple[asyncio.Future[Any], float]] = {}
         _active_handler = self
 
     # --- state ---------------------------------------------------------------
 
-    def _remember_card(self, key: Tuple[Any, Any], city: str) -> None:
+    def _remember_card(self, key: tuple[Any, Any], city: str) -> None:
         self._cards[key] = city
         self._cards.move_to_end(key)
         while len(self._cards) > self._MAX_CARDS:
@@ -963,8 +984,8 @@ class WeatherCommandHandler:
 
     async def __call__(self, update: Update, context: CallbackContext[Any, Any, Any, Any]) -> None:
         """Handle /weather: send the card with its buttons."""
-        user_id: Optional[int] = update.effective_user.id if update.effective_user else None
-        chat_id: Optional[int] = update.effective_chat.id if update.effective_chat else None
+        user_id: int | None = update.effective_user.id if update.effective_user else None
+        chat_id: int | None = update.effective_chat.id if update.effective_chat else None
 
         try:
             if context.args:
@@ -1035,7 +1056,7 @@ class WeatherCommandHandler:
             return
         answered = False
 
-        async def answer(text: Optional[str] = None) -> None:
+        async def answer(text: str | None = None) -> None:
             nonlocal answered
             if not answered:
                 answered = True
@@ -1087,7 +1108,8 @@ class WeatherCommandHandler:
                     await answer("👕 Підбираю образ…")
                     await edit(format_clothes_view(weather, None), VIEW_CLOTHES, wlat, wlon, with_keyboard=False)
                 clothing = await self._insight(
-                    "clothes", place,
+                    "clothes",
+                    place,
                     lambda: weather.get_clothing_advice(update, context),
                     keep=lambda result: bool(result.clothing_advice),
                 )
@@ -1098,7 +1120,8 @@ class WeatherCommandHandler:
                     await answer("🧠 Рахую ризик…")
                     await edit(format_migraine_view(weather, None), VIEW_MIGRAINE, wlat, wlon, with_keyboard=False)
                 headache = await self._insight(
-                    "migraine", place,
+                    "migraine",
+                    place,
                     lambda: weather.get_headache_risk(self.weather_api, self.geo_api, update, context),
                     keep=lambda result: bool(result.explanation),
                 )

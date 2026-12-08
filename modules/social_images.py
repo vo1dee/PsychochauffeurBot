@@ -20,10 +20,11 @@ import io
 import os
 import re
 import uuid
-from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from dataclasses import dataclass
+from typing import Any
 from urllib.parse import urlparse
 
+import aiofiles
 import aiohttp
 
 from modules.logger import error_logger
@@ -48,8 +49,7 @@ _TIKTOK_HOSTS = ("tiktok.com",)
 _STATUS_ID_RE = re.compile(r"/status(?:es)?/(\d+)")
 
 _BROWSER_UA = (
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-    "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
 )
 
 
@@ -58,8 +58,8 @@ class PostAudio:
     """Background sound attached to a photo post."""
 
     url: str
-    title: Optional[str] = None
-    performer: Optional[str] = None
+    title: str | None = None
+    performer: str | None = None
 
 
 @dataclass
@@ -68,7 +68,7 @@ class MediaItem:
 
     kind: str  # "photo" or "video"
     url: str
-    path: Optional[str] = None
+    path: str | None = None
 
 
 @dataclass
@@ -76,20 +76,20 @@ class ImagePost:
     """A post with photos (optionally mixed with videos) resolved to direct URLs."""
 
     platform: str  # "tiktok" or "x"
-    media: List[MediaItem]
-    title: Optional[str] = None
-    audio: Optional[PostAudio] = None
+    media: list[MediaItem]
+    title: str | None = None
+    audio: PostAudio | None = None
 
     @property
-    def image_urls(self) -> List[str]:
+    def image_urls(self) -> list[str]:
         return [m.url for m in self.media if m.kind == "photo"]
 
     @property
-    def downloaded(self) -> List[MediaItem]:
+    def downloaded(self) -> list[MediaItem]:
         return [m for m in self.media if m.path]
 
     @property
-    def paths(self) -> List[str]:
+    def paths(self) -> list[str]:
         return [m.path for m in self.media if m.path]
 
 
@@ -106,7 +106,7 @@ def is_tiktok_url(url: str) -> bool:
     return _host_matches(url, _TIKTOK_HOSTS)
 
 
-def extract_x_status_id(url: str) -> Optional[str]:
+def extract_x_status_id(url: str) -> str | None:
     match = _STATUS_ID_RE.search(urlparse(url).path)
     return match.group(1) if match else None
 
@@ -123,7 +123,7 @@ def _x_large_image(url: str) -> str:
     return f"{base}?name=large"
 
 
-def parse_tikwm_images(data: Dict[str, Any]) -> Optional[ImagePost]:
+def parse_tikwm_images(data: dict[str, Any]) -> ImagePost | None:
     """Build an ImagePost from a tikwm ``/api/`` response, or None for videos."""
     if not isinstance(data, dict) or data.get("code") != 0:
         return None
@@ -132,7 +132,7 @@ def parse_tikwm_images(data: Dict[str, Any]) -> Optional[ImagePost]:
     if not images:
         return None
 
-    audio: Optional[PostAudio] = None
+    audio: PostAudio | None = None
     music_info = payload.get("music_info") or {}
     audio_url = payload.get("music") or music_info.get("play")
     if isinstance(audio_url, str) and audio_url:
@@ -150,7 +150,7 @@ def parse_tikwm_images(data: Dict[str, Any]) -> Optional[ImagePost]:
     )
 
 
-def _x_post(items: List[MediaItem], text: Any) -> Optional[ImagePost]:
+def _x_post(items: list[MediaItem], text: Any) -> ImagePost | None:
     """Photo tweets (alone or mixed) become a post; video-only/no media → None."""
     if not any(m.kind == "photo" for m in items):
         return None
@@ -161,7 +161,7 @@ def _x_post(items: List[MediaItem], text: Any) -> Optional[ImagePost]:
     )
 
 
-def parse_fxtwitter(data: Dict[str, Any]) -> Optional[ImagePost]:
+def parse_fxtwitter(data: dict[str, Any]) -> ImagePost | None:
     """Build a post from an api.fxtwitter.com response.
 
     Returns None when the tweet has no photos — video-only tweets stay on the
@@ -171,10 +171,8 @@ def parse_fxtwitter(data: Dict[str, Any]) -> Optional[ImagePost]:
         return None
     tweet = data.get("tweet") or {}
     media = tweet.get("media") or {}
-    entries = media.get("all") or (
-        (media.get("photos") or []) + (media.get("videos") or [])
-    )
-    items: List[MediaItem] = []
+    entries = media.get("all") or ((media.get("photos") or []) + (media.get("videos") or []))
+    items: list[MediaItem] = []
     for entry in entries:
         url = entry.get("url")
         if not url:
@@ -186,11 +184,11 @@ def parse_fxtwitter(data: Dict[str, Any]) -> Optional[ImagePost]:
     return _x_post(items, tweet.get("text"))
 
 
-def parse_vxtwitter(data: Dict[str, Any]) -> Optional[ImagePost]:
+def parse_vxtwitter(data: dict[str, Any]) -> ImagePost | None:
     """Build a post from an api.vxtwitter.com response."""
     if not isinstance(data, dict):
         return None
-    items: List[MediaItem] = []
+    items: list[MediaItem] = []
     for entry in data.get("media_extended") or []:
         url = entry.get("url")
         if not url:
@@ -202,7 +200,7 @@ def parse_vxtwitter(data: Dict[str, Any]) -> Optional[ImagePost]:
     return _x_post(items, data.get("text"))
 
 
-async def _get_json(url: str, timeout: float = 15) -> Optional[Dict[str, Any]]:
+async def _get_json(url: str, timeout: float = 15) -> dict[str, Any] | None:
     try:
         async with aiohttp.ClientSession() as session:
             async with session.get(
@@ -214,12 +212,12 @@ async def _get_json(url: str, timeout: float = 15) -> Optional[Dict[str, Any]]:
                     error_logger.warning(f"{url} returned HTTP {response.status}")
                     return None
                 return await response.json(content_type=None)
-    except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as e:
+    except (TimeoutError, aiohttp.ClientError, ValueError) as e:
         error_logger.warning(f"JSON fetch failed for {url}: {e!r}")
         return None
 
 
-async def fetch_x_image_post(url: str) -> Optional[ImagePost]:
+async def fetch_x_image_post(url: str) -> ImagePost | None:
     """Resolve an X/Twitter status URL to its photos (None if not a photo tweet)."""
     status_id = extract_x_status_id(url)
     if not status_id:
@@ -251,9 +249,7 @@ def _normalize_image(raw: bytes) -> tuple:
         from PIL import Image
 
         with Image.open(io.BytesIO(raw)) as img:
-            small_enough = (
-                max(img.size) <= _PHOTO_MAX_SIDE and len(raw) <= _PHOTO_REENCODE_BYTES
-            )
+            small_enough = max(img.size) <= _PHOTO_MAX_SIDE and len(raw) <= _PHOTO_REENCODE_BYTES
             if (is_jpeg or is_png) and small_enough:
                 return raw, "jpg" if is_jpeg else "png"
             img = img.convert("RGB")
@@ -273,9 +269,7 @@ def _remove_quietly(path: str) -> None:
         pass
 
 
-async def download_media(
-    items: List[MediaItem], download_dir: str, prefix: str, referer: Optional[str] = None
-) -> None:
+async def download_media(items: list[MediaItem], download_dir: str, prefix: str, referer: str | None = None) -> None:
     """Stream media items concurrently to disk, setting ``item.path``; failures stay None."""
     os.makedirs(download_dir, exist_ok=True)
     headers = {"User-Agent": _BROWSER_UA}
@@ -297,24 +291,20 @@ async def download_media(
                     timeout=aiohttp.ClientTimeout(total=120 if item.kind == "video" else 30),
                 ) as response:
                     if response.status != 200:
-                        error_logger.warning(
-                            f"Media {index} download returned HTTP {response.status}"
-                        )
+                        error_logger.warning(f"Media {index} download returned HTTP {response.status}")
                         return
                     if (response.content_length or 0) > limit:
                         error_logger.warning(f"Media {index} too large for Telegram, skipped")
                         return
-                    with open(dest_path, "wb") as f:
+                    async with aiofiles.open(dest_path, "wb") as f:
                         async for chunk in response.content.iter_chunked(65536):
                             total_bytes += len(chunk)
                             if total_bytes > limit:
-                                error_logger.warning(
-                                    f"Media {index} too large for Telegram, skipped"
-                                )
+                                error_logger.warning(f"Media {index} too large for Telegram, skipped")
                                 return
-                            f.write(chunk)
+                            await f.write(chunk)
                     downloaded_ok = total_bytes > 0
-            except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as e:
+            except (TimeoutError, aiohttp.ClientError, OSError) as e:
                 error_logger.warning(f"Media {index} download failed: {e!r}")
                 return
             finally:
@@ -326,15 +316,15 @@ async def download_media(
             return
 
         try:
-            with open(dest_path, "rb") as f:
-                raw = f.read()
+            async with aiofiles.open(dest_path, "rb") as f:
+                raw = await f.read()
             raw, ext = await asyncio.to_thread(_normalize_image, raw)
             if len(raw) > limit:
                 error_logger.warning(f"Media {index} too large for Telegram, skipped")
                 return
             path = f"{stem}.{ext}"
-            with open(path, "wb") as f:
-                f.write(raw)
+            async with aiofiles.open(path, "wb") as f:
+                await f.write(raw)
             item.path = path
         except OSError as e:
             error_logger.warning(f"Media {index} save failed: {e!r}")
@@ -357,14 +347,14 @@ async def download_file(url: str, path: str, timeout: float = 60) -> bool:
                 if response.status != 200:
                     error_logger.warning(f"Download {url[:80]} returned HTTP {response.status}")
                     return False
-                with open(path, "wb") as f:
+                async with aiofiles.open(path, "wb") as f:
                     async for chunk in response.content.iter_chunked(65536):
-                        f.write(chunk)
-    except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as e:
+                        await f.write(chunk)
+    except (TimeoutError, aiohttp.ClientError, OSError) as e:
         _remove_quietly(path)
         error_logger.warning(f"Download {url[:80]} failed: {e!r}")
         return False
-    if os.path.exists(path) and os.path.getsize(path) > 0:
+    if await asyncio.to_thread(os.path.exists, path) and await asyncio.to_thread(os.path.getsize, path) > 0:
         return True
     _remove_quietly(path)
     return False

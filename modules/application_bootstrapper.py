@@ -9,7 +9,7 @@ import asyncio
 import logging
 import os
 import signal
-from typing import Any, Optional
+from typing import Any
 
 from config_v2.compat import get_shared_config_manager
 from config_v2.manager import ConfigManager as ConfigManagerV2
@@ -25,7 +25,7 @@ from modules.speech_recognition_service import SpeechRecognitionService
 from modules.utils import MessageCounter, chat_history_manager
 from modules.weather import WeatherCommandHandler
 
-logger = logging.getLogger('application_bootstrapper')
+logger = logging.getLogger("application_bootstrapper")
 logger.setLevel(logging.INFO)
 
 
@@ -33,10 +33,10 @@ class ApplicationBootstrapper:
     """Coordinates application startup, signal handling, and graceful shutdown."""
 
     def __init__(self) -> None:
-        self.service_registry: Optional[ServiceRegistry] = None
-        self.bot_application: Optional[ServiceInterface] = None
+        self.service_registry: ServiceRegistry | None = None
+        self.bot_application: ServiceInterface | None = None
         self._shutdown_event = asyncio.Event()
-        self._web_ui_task: Optional[asyncio.Task[Any]] = None
+        self._web_ui_task: asyncio.Task[Any] | None = None
         self._running = False
         self._shutting_down = False
 
@@ -50,37 +50,37 @@ class ApplicationBootstrapper:
             # Initialize SQLite-backed config system and register compatibility wrapper
             await ConfigManagerV2.create()
             compat_manager = get_shared_config_manager()
-            registry.register_instance('config_manager', compat_manager)
+            registry.register_instance("config_manager", compat_manager)
 
             # Core services
-            registry.register_singleton('database', Database)
-            registry.register_instance('message_counter', MessageCounter())
-            registry.register_instance('chat_history_manager', chat_history_manager)
-            registry.register_instance('weather_handler', WeatherCommandHandler())
-            registry.register_instance('geomagnetic_handler', GeomagneticCommandHandler())
+            registry.register_singleton("database", Database)
+            registry.register_instance("message_counter", MessageCounter())
+            registry.register_instance("chat_history_manager", chat_history_manager)
+            registry.register_instance("weather_handler", WeatherCommandHandler())
+            registry.register_instance("geomagnetic_handler", GeomagneticCommandHandler())
 
             # Command & handler infrastructure
             command_processor = CommandProcessor()
-            registry.register_instance('command_processor', command_processor)
+            registry.register_instance("command_processor", command_processor)
 
             speech_service = SpeechRecognitionService(config_manager=compat_manager)
-            registry.register_instance('speech_recognition_service', speech_service)
+            registry.register_instance("speech_recognition_service", speech_service)
 
             callback_service = CallbackHandlerService(
                 speech_service=speech_service,
                 service_registry=registry,
             )
-            registry.register_instance('callback_handler_service', callback_service)
+            registry.register_instance("callback_handler_service", callback_service)
 
             handler_registry = HandlerRegistry(
                 command_processor=command_processor,
                 service_registry=registry,
             )
-            registry.register_instance('handler_registry', handler_registry)
+            registry.register_instance("handler_registry", handler_registry)
 
             # Application orchestrator
             bot_application = BotApplication(service_registry=registry)
-            registry.register_instance('bot_application', bot_application)
+            registry.register_instance("bot_application", bot_application)
 
             logger.info("Services configured successfully")
             return registry
@@ -99,7 +99,7 @@ class ApplicationBootstrapper:
 
         try:
             self.service_registry = await self.configure_services()
-            self.bot_application = self.service_registry.get_service('bot_application')
+            self.bot_application = self.service_registry.get_service("bot_application")
 
             self.setup_signal_handlers()
 
@@ -108,7 +108,7 @@ class ApplicationBootstrapper:
 
             await self._start_config_web_ui()
 
-            if hasattr(self.bot_application, 'start'):
+            if hasattr(self.bot_application, "start"):
                 await self.bot_application.start()
                 logger.info("Application started successfully")
             else:
@@ -143,7 +143,8 @@ class ApplicationBootstrapper:
         """Start the config web UI as a background task."""
         try:
             from config_v2.web import start_background
-            port = int(os.getenv('CONFIG_WEB_PORT', '8080'))
+
+            port = int(os.getenv("CONFIG_WEB_PORT", "8080"))
             self._web_ui_task = await start_background(port=port)
         except Exception as e:
             logger.warning(f"Config web UI failed to start (non-critical): {e}")
@@ -168,7 +169,7 @@ class ApplicationBootstrapper:
                 self._web_ui_task.cancel()
                 try:
                     await asyncio.wait_for(self._web_ui_task, timeout=2.0)
-                except (asyncio.CancelledError, asyncio.TimeoutError):
+                except (TimeoutError, asyncio.CancelledError):
                     pass
                 except Exception as e:
                     logger.warning(f"Error stopping config web UI task: {e}")
@@ -180,7 +181,7 @@ class ApplicationBootstrapper:
                     logger.info("Shutting down bot application...")
                     await asyncio.wait_for(self.bot_application.shutdown(), timeout=10.0)
                     logger.info("Bot application shutdown completed")
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     logger.warning("Bot application shutdown timed out")
                 except Exception as e:
                     logger.error(f"Error shutting down bot application: {e}")
@@ -191,16 +192,16 @@ class ApplicationBootstrapper:
                     logger.info("Shutting down service registry...")
                     await asyncio.wait_for(self.service_registry.shutdown_services(), timeout=5.0)
                     logger.info("Service registry shutdown completed")
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     logger.warning("Service registry shutdown timed out")
                 except Exception as e:
                     logger.error(f"Error shutting down service registry: {e}")
 
                 # Close SQLite config database cleanly
-                if self.service_registry.is_registered('config_manager'):
+                if self.service_registry.is_registered("config_manager"):
                     try:
-                        config_manager = self.service_registry.get_service('config_manager')
-                        if hasattr(config_manager, 'close') and callable(config_manager.close):
+                        config_manager = self.service_registry.get_service("config_manager")
+                        if hasattr(config_manager, "close") and callable(config_manager.close):
                             await asyncio.wait_for(config_manager.close(), timeout=3.0)
                     except Exception as e:
                         logger.error(f"Error closing config manager: {e}")

@@ -11,7 +11,7 @@ import asyncio
 import logging
 import os
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 import httpx
 
@@ -34,7 +34,7 @@ class D1ApiClient:
         )
 
     @classmethod
-    def from_environment(cls) -> Optional["D1ApiClient"]:
+    def from_environment(cls) -> D1ApiClient | None:
         """Create a client only when the D1 Worker has been configured."""
         base_url = os.getenv("D1_API_URL")
         token = os.getenv("D1_API_TOKEN")
@@ -48,28 +48,20 @@ class D1ApiClient:
         """Close the underlying HTTP connection pool."""
         await self._client.aclose()
 
-    async def _post(self, path: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+    async def _post(self, path: str, payload: dict[str, Any]) -> dict[str, Any]:
         try:
             response = await self._client.post(path, json=payload)
             data = response.json()
         except (httpx.HTTPError, ValueError) as error:
-            raise D1ApiError(
-                f"D1 API request failed ({path}): {_describe_error(error)}"
-            ) from error
+            raise D1ApiError(f"D1 API request failed ({path}): {_describe_error(error)}") from error
         if response.is_error:
-            detail = (
-                data.get("error", response.text)
-                if isinstance(data, dict)
-                else response.text
-            )
+            detail = data.get("error", response.text) if isinstance(data, dict) else response.text
             raise D1ApiError(f"D1 API returned {response.status_code}: {detail}")
         if not isinstance(data, dict):
             raise D1ApiError("D1 API returned a non-object response")
         return data
 
-    async def save_chat(
-        self, chat_id: int, chat_type: str, title: Optional[str]
-    ) -> None:
+    async def save_chat(self, chat_id: int, chat_type: str, title: str | None) -> None:
         """Upsert chat metadata."""
         await self._post(
             "/v1/data/chat",
@@ -80,8 +72,8 @@ class D1ApiClient:
         self,
         user_id: int,
         first_name: str,
-        last_name: Optional[str],
-        username: Optional[str],
+        last_name: str | None,
+        username: str | None,
         is_bot: bool,
     ) -> None:
         """Upsert user metadata."""
@@ -96,13 +88,11 @@ class D1ApiClient:
             },
         )
 
-    async def save_message(self, payload: Dict[str, Any]) -> None:
+    async def save_message(self, payload: dict[str, Any]) -> None:
         """Store one message payload."""
         await self._post("/v1/data/message", payload)
 
-    async def set_analysis_cache(
-        self, chat_id: int, time_period: str, message_hash: str, result: str
-    ) -> None:
+    async def set_analysis_cache(self, chat_id: int, time_period: str, message_hash: str, result: str) -> None:
         """Upsert an analysis-cache result."""
         await self._post(
             "/v1/data/cache/set",
@@ -114,9 +104,7 @@ class D1ApiClient:
             },
         )
 
-    async def get_analysis_cache(
-        self, chat_id: int, time_period: str, message_hash: str
-    ) -> Optional[Dict[str, Any]]:
+    async def get_analysis_cache(self, chat_id: int, time_period: str, message_hash: str) -> dict[str, Any] | None:
         """Read an analysis-cache row."""
         data = await self._post(
             "/v1/data/cache/get",
@@ -129,15 +117,11 @@ class D1ApiClient:
         row = data.get("row")
         return row if isinstance(row, dict) else None
 
-    async def invalidate_analysis_cache(
-        self, chat_id: int, time_period: Optional[str]
-    ) -> None:
+    async def invalidate_analysis_cache(self, chat_id: int, time_period: str | None) -> None:
         """Delete cache entries for a chat or one period."""
-        await self._post(
-            "/v1/data/cache/delete", {"chat_id": chat_id, "time_period": time_period}
-        )
+        await self._post("/v1/data/cache/delete", {"chat_id": chat_id, "time_period": time_period})
 
-    async def save_recap_settings(self, row: Dict[str, Any]) -> None:
+    async def save_recap_settings(self, row: dict[str, Any]) -> None:
         """Overwrite a chat's recap settings with the current PostgreSQL row."""
         last_sent = row.get("last_sent_date")
         updated_at = row.get("updated_at")
@@ -153,7 +137,7 @@ class D1ApiClient:
             },
         )
 
-    async def save_privacy_setting(self, row: Dict[str, Any]) -> None:
+    async def save_privacy_setting(self, row: dict[str, Any]) -> None:
         """Mirror one private mode setting (scope 'user' or 'chat')."""
         updated_at = row.get("updated_at")
         await self._post(
@@ -171,7 +155,7 @@ class D1ApiClient:
         user_id: int,
         city: str,
         chat_id: int = 0,
-        updated_at: Optional[datetime] = None,
+        updated_at: datetime | None = None,
     ) -> None:
         """Save a /weather city; chat_id 0 is the user's home city.
 
@@ -187,17 +171,13 @@ class D1ApiClient:
             },
         )
 
-    async def get_user_location(self, user_id: int, chat_id: Optional[int] = None) -> Optional[str]:
+    async def get_user_location(self, user_id: int, chat_id: int | None = None) -> str | None:
         """Return the chat override, else the home city, else None."""
-        data = await self._post(
-            "/v1/data/location/get", {"user_id": user_id, "chat_id": chat_id}
-        )
+        data = await self._post("/v1/data/location/get", {"user_id": user_id, "chat_id": chat_id})
         city = data.get("city")
         return city if isinstance(city, str) else None
 
-    async def record_event(
-        self, event_type: str, chat_id: int, user_id: Optional[int]
-    ) -> None:
+    async def record_event(self, event_type: str, chat_id: int, user_id: int | None) -> None:
         """Append an event record."""
         await self._post(
             "/v1/data/event",
@@ -205,11 +185,11 @@ class D1ApiClient:
         )
 
 
-_client: Optional[D1ApiClient] = None
+_client: D1ApiClient | None = None
 _client_lock = asyncio.Lock()
 
 
-async def get_d1_api_client(require_dual_write: bool = True) -> Optional[D1ApiClient]:
+async def get_d1_api_client(require_dual_write: bool = True) -> D1ApiClient | None:
     """Return the configured shared D1 client.
 
     By default only when dual-write is enabled; data that lives only in D1

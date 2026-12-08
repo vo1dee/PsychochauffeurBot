@@ -15,14 +15,14 @@ import random
 import re
 from datetime import date, timedelta
 from io import BytesIO
-from typing import Any, Optional
+from typing import Any
 from urllib.parse import urlencode
 
 import aiohttp
 from telegram import Update
+from telegram.constants import ParseMode
 from telegram.error import TelegramError
 from telegram.ext import ContextTypes
-from telegram.constants import ParseMode
 
 from modules.logger import error_logger
 
@@ -80,7 +80,7 @@ async def _fetch_apod(session: aiohttp.ClientSession, random_pick: bool) -> Any:
                     url,
                     last_error,
                 )
-        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError) as e:
+        except (TimeoutError, aiohttp.ClientError, ValueError) as e:
             last_error = f"{type(e).__name__}: {e}"
             logger.warning(
                 "NASA APOD attempt %d/%d failed: %s",
@@ -99,7 +99,7 @@ def _html_to_text(fragment: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
-def _image_url(apod: dict) -> Optional[str]:
+def _image_url(apod: dict) -> str | None:
     """Pick the image URL (hdurl, else first <img> in basic_html), resized."""
     raw = apod.get("hdurl")
     if not raw:
@@ -138,15 +138,11 @@ async def nasa_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
                     return
                 # Today's fetch failed — fall back to random as a consolation.
                 # Leave shown_today unset so the next call retries today's.
-                error_logger.error(
-                    "NASA APOD today's fetch failed, sending random fallback: %s", e
-                )
+                error_logger.error("NASA APOD today's fetch failed, sending random fallback: %s", e)
                 try:
                     data = await _fetch_apod(session, random_pick=True)
                 except RuntimeError as e2:
-                    error_logger.error(
-                        "NASA APOD random fallback also failed: %s", e2
-                    )
+                    error_logger.error("NASA APOD random fallback also failed: %s", e2)
                     return
 
             apod = data
@@ -165,16 +161,11 @@ async def nasa_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 
             # Videos have no direct video URL in this API; the article page embeds it.
             links = (
-                f"<a href=\"{html.escape(source_link)}\">Watch Video</a>"
+                f'<a href="{html.escape(source_link)}">Watch Video</a>'
                 if media_type == "video"
-                else f"<a href=\"{html.escape(source_link)}\">APOD Source</a>"
+                else f'<a href="{html.escape(source_link)}">APOD Source</a>'
             )
-            caption = (
-                f"<b>{title}</b>\n"
-                f"<i>{apod_date}</i>\n\n"
-                f"{explanation}\n\n"
-                f"{links}"
-            )
+            caption = f"<b>{title}</b>\n<i>{apod_date}</i>\n\n{explanation}\n\n{links}"
 
             sent_photo = False
             if image_url:
@@ -197,9 +188,7 @@ async def nasa_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
                         )
                         sent_photo = True
                     except TelegramError as e:
-                        error_logger.error(
-                            "NASA APOD photo upload failed for %s: %s", image_url, e
-                        )
+                        error_logger.error("NASA APOD photo upload failed for %s: %s", image_url, e)
             if not sent_photo:
                 await update.message.reply_text(
                     caption,
@@ -211,6 +200,4 @@ async def nasa_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
                 context.chat_data["nasa_apod_shown_date"] = today
 
     except Exception as e:
-        error_logger.error(
-            "Unexpected error in NASA APOD command: %s", e, exc_info=True
-        )
+        error_logger.error("Unexpected error in NASA APOD command: %s", e, exc_info=True)

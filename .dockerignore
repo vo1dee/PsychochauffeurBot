@@ -23,9 +23,9 @@ docs/
 python-web-screenshots/*
 .claude/
 CLAUDE.md
-requirements-dev.txt
-mypy.ini
-pytest.ini
+.pre-commit-config.yaml
+.python-version
+justfile
 init-db.sql
 restart_bot.sh
 
@@ -45,8 +45,9 @@ nosetests.xml
 coverage.xml
 *.cover
 *.log
-.mypy_cache
 .pytest_cache
+.ruff_cache
+.ty_cache
 .hypothesis
 
 # Virtual environments

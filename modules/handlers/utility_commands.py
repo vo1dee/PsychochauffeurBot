@@ -5,15 +5,19 @@ Contains handlers for utility commands like cat, screenshot, count, etc.
 """
 
 import logging
+
 from telegram import Update
 from telegram.ext import ContextTypes
 
-# Import existing utility functions
-from modules.utils import cat_command as _cat, screenshot_command as _screenshot
-from modules.count_command import count_command as _count, missing_command as _missing
+from modules.count_command import count_command as _count
+from modules.count_command import missing_command as _missing
+from modules.nasa_command import nasa_command as _nasa
 from modules.report_command import report_command as _report
 from modules.stats_command import stats_command as _stats
-from modules.nasa_command import nasa_command as _nasa
+
+# Import existing utility functions
+from modules.utils import cat_command as _cat
+from modules.utils import screenshot_command as _screenshot
 
 logger = logging.getLogger(__name__)
 

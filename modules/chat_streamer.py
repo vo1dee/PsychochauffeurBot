@@ -8,7 +8,7 @@ class ChatStreamer:
     """Streams chat messages to the rotating chat logger."""
 
     def __init__(self) -> None:
-        self._chat_logger = logging.getLogger('chat')
+        self._chat_logger = logging.getLogger("chat")
         self._original_handlers = self._chat_logger.handlers[:]
 
     async def stream_message(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -26,10 +26,10 @@ class ChatStreamer:
                 username = update.effective_user.username or f"ID:{update.effective_user.id}"
 
             log_context = {
-                'chat_id': chat_id,
-                'chat_type': chat_type,
-                'chattitle': chat_name,
-                'username': username,
+                "chat_id": chat_id,
+                "chat_type": chat_type,
+                "chattitle": chat_name,
+                "username": username,
             }
 
             if update.message:
@@ -63,7 +63,7 @@ class ChatStreamer:
                 self._chat_logger.info("[UNKNOWN MESSAGE TYPE]", extra=log_context)
 
         except (BrokenPipeError, OSError) as e:
-            if getattr(e, 'errno', None) != 32:
+            if getattr(e, "errno", None) != 32:
                 logging.debug(f"Error streaming message (non-critical): {e}")
         except Exception as e:
             logging.error(f"Error streaming message: {e}")

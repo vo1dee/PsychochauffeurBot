@@ -2,17 +2,15 @@
 Integration tests for AI service integration and response handling.
 """
 
+from unittest.mock import AsyncMock, Mock, patch
+
 import pytest
-from unittest.mock import Mock, AsyncMock, patch
-from telegram import Update, Message, Chat, User
+from telegram import Chat, Message, Update, User
 from telegram.ext import CallbackContext
 
 from modules.gpt import (
-    gpt_response,
-    get_context_messages,
-    verify_api_key,
-    OpenAIAsyncClient,
     ask_gpt_command,
+    verify_api_key,
 )
 
 

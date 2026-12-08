@@ -54,9 +54,11 @@ async def test_falls_back_to_csv_when_d1_fails() -> None:
     client = _client()
     client.set_user_location.side_effect = D1ApiError("down")
     client.get_user_location.side_effect = D1ApiError("down")
-    with patch.object(user_locations, "get_d1_api_client", AsyncMock(return_value=client)), \
-            patch.object(user_locations.file_manager, "save_user_location") as csv_save, \
-            patch.object(user_locations.utils, "get_last_used_city", return_value="Odesa") as csv_get:
+    with (
+        patch.object(user_locations, "get_d1_api_client", AsyncMock(return_value=client)),
+        patch.object(user_locations.file_manager, "save_user_location") as csv_save,
+        patch.object(user_locations.utils, "get_last_used_city", return_value="Odesa") as csv_get,
+    ):
         await user_locations.save_user_location(USER, "Odesa", GROUP)
         assert await user_locations.get_last_used_city(USER, GROUP) == "Odesa"
     assert csv_save.call_args_list == [call(USER, "Odesa"), call(USER, "Odesa", GROUP)]
@@ -65,8 +67,10 @@ async def test_falls_back_to_csv_when_d1_fails() -> None:
 
 @pytest.mark.asyncio
 async def test_uses_csv_when_d1_not_configured() -> None:
-    with patch.object(user_locations, "get_d1_api_client", AsyncMock(return_value=None)), \
-            patch.object(user_locations.file_manager, "save_user_location") as csv_save:
+    with (
+        patch.object(user_locations, "get_d1_api_client", AsyncMock(return_value=None)),
+        patch.object(user_locations.file_manager, "save_user_location") as csv_save,
+    ):
         await user_locations.save_user_location(USER, "Kharkiv", USER)
     csv_save.assert_called_once_with(USER, "Kharkiv")
 

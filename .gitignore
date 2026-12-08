@@ -91,6 +91,8 @@ start_bot.sh
 coverage.xml
 htmlcov/
 .pytest_cache/
+.ruff_cache/
+.ty_cache/
 
 ### Misc ###
 # Temporary files

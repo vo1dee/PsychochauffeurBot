@@ -30,8 +30,9 @@ import os
 import re
 import socket
 import time
-from typing import Any, Dict, Iterable, List, Optional, Tuple
-from urllib.parse import urljoin, urlparse, urlunparse
+from collections.abc import Iterable
+from typing import Any
+from urllib.parse import urljoin, urlparse
 
 import httpx
 
@@ -55,7 +56,7 @@ CACHE_SIZE = 64
 URL_RE = re.compile(r"https?://[^\s<>\"'«»]+")
 REDDIT_DOMAIN_PATTERN = re.compile(r"https?://(?:www\.|old\.|new\.)?reddit\.com/", re.IGNORECASE)
 REDDIT_POST_PATTERN = re.compile(r"https?://(?:www\.|old\.|new\.)?reddit\.com/r/\w+/comments/(\w+)", re.IGNORECASE)
-REDDIT_TOKEN_URL = "https://www.reddit.com/api/v1/access_token"
+REDDIT_TOKEN_URL = "https://www.reddit.com/api/v1/access_token"  # noqa: S105
 REDDIT_OAUTH_BASE = "https://oauth.reddit.com"
 
 BROWSER_HEADERS = {
@@ -73,28 +74,43 @@ _REDDIT_HEADERS = {"User-Agent": "python:psychochauffeur-bot:1.1 (link summaries
 _TEXT_TYPES = ("text/html", "application/xhtml", "text/plain", "application/xml", "text/xml")
 # Hosts whose links are media the bot downloads itself; their pages hold no readable text.
 _MEDIA_EXTENSIONS = (
-    ".jpg", ".jpeg", ".png", ".gif", ".webp", ".mp4", ".mov", ".webm", ".mp3", ".ogg",
-    ".zip", ".rar", ".7z", ".apk", ".exe", ".pdf",
+    ".jpg",
+    ".jpeg",
+    ".png",
+    ".gif",
+    ".webp",
+    ".mp4",
+    ".mov",
+    ".webm",
+    ".mp3",
+    ".ogg",
+    ".zip",
+    ".rar",
+    ".7z",
+    ".apk",
+    ".exe",
+    ".pdf",
 )
 
-_cache: Dict[str, Tuple[float, Optional[str]]] = {}
+_cache: dict[str, tuple[float, str | None]] = {}
 # App-only OAuth token for Reddit: (access token, expiry as time.time()).
-_reddit_token: Optional[Tuple[str, float]] = None
+_reddit_token: tuple[str, float] | None = None
 
 
 # --- URLs -------------------------------------------------------------------------------
+
 
 def _clean_url(url: str) -> str:
     return url.rstrip(".,!?;:)]}…")
 
 
-def find_urls(texts: Iterable[Optional[str]], limit: int = MAX_LINKS) -> List[str]:
+def find_urls(texts: Iterable[str | None], limit: int = MAX_LINKS) -> list[str]:
     """http(s) URLs in ``texts``, in order, without duplicates, at most ``limit``.
 
     X/Twitter links count as duplicates when they name the same post (x.com and
     fixupx.com links to one tweet are one link).
     """
-    urls: List[str] = []
+    urls: list[str] = []
     seen = set()
     for text in texts:
         if not isinstance(text, str):
@@ -111,11 +127,11 @@ def find_urls(texts: Iterable[Optional[str]], limit: int = MAX_LINKS) -> List[st
     return urls
 
 
-def message_link_texts(message: Any) -> List[str]:
+def message_link_texts(message: Any) -> list[str]:
     """Text of a Telegram message plus the URLs hidden behind its text links."""
     if message is None:
         return []
-    texts: List[str] = []
+    texts: list[str] = []
     for attr in ("text", "caption"):
         value = getattr(message, attr, None)
         if isinstance(value, str) and value:
@@ -158,7 +174,7 @@ async def is_public_url(url: str) -> bool:
     except (socket.gaierror, OSError):
         return False
     addresses = {info[4][0] for info in infos}
-    return bool(addresses) and all(_is_public_ip(a) for a in addresses)
+    return bool(addresses) and all(isinstance(a, str) and _is_public_ip(a) for a in addresses)
 
 
 # --- HTML to text -----------------------------------------------------------------------
@@ -168,11 +184,13 @@ _DROP_BLOCKS_RE = re.compile(
     re.DOTALL | re.IGNORECASE,
 )
 _COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
-_BLOCK_TAG_RE = re.compile(r"</?(p|div|br|li|ul|ol|h[1-6]|tr|table|section|article|main|blockquote|pre|figcaption)\b[^>]*>", re.IGNORECASE)
+_BLOCK_TAG_RE = re.compile(
+    r"</?(p|div|br|li|ul|ol|h[1-6]|tr|table|section|article|main|blockquote|pre|figcaption)\b[^>]*>", re.IGNORECASE
+)
 _TAG_RE = re.compile(r"<[^>]+>")
 
 
-def _meta(html_content: str, *names: str) -> Optional[str]:
+def _meta(html_content: str, *names: str) -> str | None:
     for name in names:
         for pattern in (
             rf'<meta[^>]+(?:name|property)=["\']{re.escape(name)}["\'][^>]*content=["\']([^"\']*)["\']',
@@ -184,7 +202,7 @@ def _meta(html_content: str, *names: str) -> Optional[str]:
     return None
 
 
-def _title(html_content: str) -> Optional[str]:
+def _title(html_content: str) -> str | None:
     title = _meta(html_content, "og:title", "twitter:title")
     if title:
         return title
@@ -216,7 +234,7 @@ def html_to_text(html_content: str) -> str:
     return "\n".join(line for line in lines if line)
 
 
-def extract_page_text(html_content: str, max_chars: int = LINK_CONTEXT_CHARS) -> Optional[str]:
+def extract_page_text(html_content: str, max_chars: int = LINK_CONTEXT_CHARS) -> str | None:
     """Title, description and main text of a page, at most ``max_chars``; None if empty."""
     try:
         title = _title(html_content)
@@ -241,15 +259,18 @@ def extract_page_text(html_content: str, max_chars: int = LINK_CONTEXT_CHARS) ->
 
 # --- Fetching pages ---------------------------------------------------------------------
 
+
 def _is_text_type(content_type: str) -> bool:
     content_type = (content_type or "").lower()
     return not content_type or any(t in content_type for t in _TEXT_TYPES)
 
 
-async def _fetch_html_httpx(url: str, timeout: float) -> Tuple[Optional[str], bool]:
+async def _fetch_html_httpx(url: str, timeout: float) -> tuple[str | None, bool]:
     """(page text, blocked) via httpx; blocked=True means retry with browser impersonation."""
     async with httpx.AsyncClient(
-        timeout=httpx.Timeout(timeout), follow_redirects=False, headers=BROWSER_HEADERS,
+        timeout=httpx.Timeout(timeout),
+        follow_redirects=False,
+        headers=BROWSER_HEADERS,
     ) as http_client:
         for _ in range(MAX_REDIRECTS + 1):
             if not await is_public_url(url):
@@ -274,7 +295,7 @@ async def _fetch_html_httpx(url: str, timeout: float) -> Tuple[Optional[str], bo
     return None, False
 
 
-async def _fetch_html_impersonated(url: str, timeout: float) -> Optional[str]:
+async def _fetch_html_impersonated(url: str, timeout: float) -> str | None:
     """Fetch with a real-browser TLS fingerprint (gets past Cloudflare bot checks)."""
     try:
         from curl_cffi.requests import AsyncSession
@@ -307,7 +328,7 @@ async def _fetch_html_impersonated(url: str, timeout: float) -> Optional[str]:
     return None
 
 
-async def fetch_html(url: str, timeout: float = 15.0) -> Optional[str]:
+async def fetch_html(url: str, timeout: float = 15.0) -> str | None:
     """Raw HTML of a public page; falls back to browser impersonation when blocked."""
     try:
         html_content, blocked = await _fetch_html_httpx(url, timeout)
@@ -319,7 +340,7 @@ async def fetch_html(url: str, timeout: float = 15.0) -> Optional[str]:
     return await _fetch_html_impersonated(url, timeout)
 
 
-def format_reddit_post(data: Any, max_chars: int) -> Optional[str]:
+def format_reddit_post(data: Any, max_chars: int) -> str | None:
     """Title, text, outbound link and top comments of a Reddit post listing pair."""
     try:
         post = data[0]["data"]["children"][0]["data"]
@@ -346,13 +367,13 @@ def format_reddit_post(data: Any, max_chars: int) -> Optional[str]:
     return text if len(text) > 20 else None
 
 
-def _reddit_credentials() -> Optional[Tuple[str, str]]:
+def _reddit_credentials() -> tuple[str, str] | None:
     client_id = os.getenv("REDDIT_CLIENT_ID", "").strip()
     client_secret = os.getenv("REDDIT_CLIENT_SECRET", "").strip()
     return (client_id, client_secret) if client_id and client_secret else None
 
 
-async def _get_reddit_token(http_client: httpx.AsyncClient) -> Optional[str]:
+async def _get_reddit_token(http_client: httpx.AsyncClient) -> str | None:
     """App-only OAuth token (client credentials grant), cached until shortly before expiry."""
     global _reddit_token
     if _reddit_token and _reddit_token[1] > time.time():
@@ -361,7 +382,9 @@ async def _get_reddit_token(http_client: httpx.AsyncClient) -> Optional[str]:
     if not credentials:
         return None
     response = await http_client.post(
-        REDDIT_TOKEN_URL, auth=credentials, data={"grant_type": "client_credentials"},
+        REDDIT_TOKEN_URL,
+        auth=credentials,
+        data={"grant_type": "client_credentials"},
     )
     response.raise_for_status()
     payload = response.json()
@@ -391,7 +414,7 @@ async def _fetch_reddit_oauth(post_id: str, timeout: float) -> Any:
         return response.json()
 
 
-async def _fetch_reddit_text(url: str, max_chars: int, timeout: float) -> Optional[str]:
+async def _fetch_reddit_text(url: str, max_chars: int, timeout: float) -> str | None:
     """A Reddit post (title, text, top comments) from the official API."""
     match = REDDIT_POST_PATTERN.match(url)
     if not match:
@@ -404,7 +427,7 @@ async def _fetch_reddit_text(url: str, max_chars: int, timeout: float) -> Option
         return None
 
 
-async def fetch_url_text(url: str, max_chars: int = LINK_CONTEXT_CHARS, timeout: float = 15.0) -> Optional[str]:
+async def fetch_url_text(url: str, max_chars: int = LINK_CONTEXT_CHARS, timeout: float = 15.0) -> str | None:
     """Readable text of the page at ``url`` (Reddit through its API), or None."""
     if REDDIT_DOMAIN_PATTERN.match(url):
         if not _reddit_credentials():
@@ -415,7 +438,9 @@ async def fetch_url_text(url: str, max_chars: int = LINK_CONTEXT_CHARS, timeout:
         if not REDDIT_POST_PATTERN.match(url):
             try:
                 async with httpx.AsyncClient(
-                    timeout=httpx.Timeout(min(timeout, 10.0)), follow_redirects=True, headers=_REDDIT_HEADERS,
+                    timeout=httpx.Timeout(min(timeout, 10.0)),
+                    follow_redirects=True,
+                    headers=_REDDIT_HEADERS,
                 ) as http_client:
                     resolved = str((await http_client.head(url)).url)
             except Exception:
@@ -432,6 +457,7 @@ async def fetch_url_text(url: str, max_chars: int = LINK_CONTEXT_CHARS, timeout:
 
 # --- X/Twitter --------------------------------------------------------------------------
 
+
 def _clip(text: str, limit: int = MAX_TWEET_CHARS) -> str:
     text = text.strip()
     return text if len(text) <= limit else text[:limit].rstrip() + "…"
@@ -445,7 +471,7 @@ def _author(name: Any, handle: Any) -> str:
     return name or handle or "unknown author"
 
 
-def _media_summary(photos: int, videos: int, alt_texts: List[str]) -> Optional[str]:
+def _media_summary(photos: int, videos: int, alt_texts: list[str]) -> str | None:
     parts = []
     if photos:
         parts.append(f"{photos} photo(s)")
@@ -459,7 +485,7 @@ def _media_summary(photos: int, videos: int, alt_texts: List[str]) -> Optional[s
     return summary
 
 
-def _fx_lines(tweet: Dict[str, Any]) -> List[str]:
+def _fx_lines(tweet: dict[str, Any]) -> list[str]:
     author = tweet.get("author") or {}
     lines = [f"Author: {_author(author.get('name'), author.get('screen_name'))}"]
     if tweet.get("created_at"):
@@ -490,7 +516,7 @@ def _fx_lines(tweet: Dict[str, Any]) -> List[str]:
     return lines
 
 
-def format_fxtwitter(data: Dict[str, Any]) -> Optional[str]:
+def format_fxtwitter(data: dict[str, Any]) -> str | None:
     """Readable text of a post from an api.fxtwitter.com response, or None."""
     if not isinstance(data, dict) or not isinstance(data.get("tweet"), dict):
         return None
@@ -503,7 +529,7 @@ def format_fxtwitter(data: Dict[str, Any]) -> Optional[str]:
     return "\n".join(lines)
 
 
-def _vx_lines(data: Dict[str, Any]) -> List[str]:
+def _vx_lines(data: dict[str, Any]) -> list[str]:
     lines = [f"Author: {_author(data.get('user_name'), data.get('user_screen_name'))}"]
     if data.get("date"):
         lines.append(f"Posted: {data['date']}")
@@ -521,7 +547,7 @@ def _vx_lines(data: Dict[str, Any]) -> List[str]:
     return lines
 
 
-def format_vxtwitter(data: Dict[str, Any]) -> Optional[str]:
+def format_vxtwitter(data: dict[str, Any]) -> str | None:
     """Readable text of a post from an api.vxtwitter.com response, or None."""
     if not isinstance(data, dict) or not (data.get("text") or data.get("user_screen_name")):
         return None
@@ -533,7 +559,7 @@ def format_vxtwitter(data: Dict[str, Any]) -> Optional[str]:
     return "\n".join(lines)
 
 
-async def fetch_x_post_text(url: str, timeout: float = FETCH_TIMEOUT) -> Optional[str]:
+async def fetch_x_post_text(url: str, timeout: float = FETCH_TIMEOUT) -> str | None:
     """Readable text of the X/Twitter post at ``url``, or None if it can't be fetched."""
     status_id = extract_x_status_id(url)
     if not status_id:
@@ -549,12 +575,13 @@ async def fetch_x_post_text(url: str, timeout: float = FETCH_TIMEOUT) -> Optiona
 
 # --- Conversation context ---------------------------------------------------------------
 
+
 def _skip_url(url: str) -> bool:
     path = urlparse(url).path.lower()
     return path.endswith(_MEDIA_EXTENSIONS)
 
 
-async def read_link(url: str) -> Optional[str]:
+async def read_link(url: str) -> str | None:
     """Readable text of a shared link (X post, Reddit post or web page), cached for a while."""
     now = time.monotonic()
     cached = _cache.get(url)
@@ -576,7 +603,7 @@ async def read_link(url: str) -> Optional[str]:
     return text
 
 
-async def linked_content_context(texts: Iterable[Optional[str]]) -> Optional[Dict[str, str]]:
+async def linked_content_context(texts: Iterable[str | None]) -> dict[str, str] | None:
     """A system message with the content of the links in ``texts``, or None if there are none."""
     urls = [url for url in find_urls(texts) if not _skip_url(url)]
     if not urls:
@@ -588,7 +615,7 @@ async def linked_content_context(texts: Iterable[Optional[str]]) -> Optional[Dic
 
     blocks = []
     loaded = 0
-    for url, task in zip(urls, tasks):
+    for url, task in zip(urls, tasks, strict=True):
         result = task.result() if task in done and not task.exception() else None
         if result:
             loaded += 1

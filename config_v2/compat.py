@@ -9,9 +9,9 @@ them to the new typed API one by one.
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict, Optional
+from typing import Any
 
-from config_v2.manager import AuditActor, SYSTEM_ACTOR, config_manager
+from config_v2.manager import SYSTEM_ACTOR, AuditActor, config_manager
 from config_v2.schema import MODULE_REGISTRY
 
 logger = logging.getLogger(__name__)
@@ -39,12 +39,12 @@ class CompatConfigManager:
 
     async def get_config(
         self,
-        chat_id: Optional[str] = None,
-        chat_type: Optional[str] = None,
-        module_name: Optional[str] = None,
+        chat_id: str | None = None,
+        chat_type: str | None = None,
+        module_name: str | None = None,
         create_if_missing: bool = True,
-        chat_name: Optional[str] = None,
-    ) -> Dict[str, Any]:
+        chat_name: str | None = None,
+    ) -> dict[str, Any]:
         """
         Compatibility wrapper for the old get_config() API.
 
@@ -68,13 +68,13 @@ class CompatConfigManager:
             return {"enabled": enabled, "overrides": resolved}
 
         # Return full config in old format
-        config_modules: Dict[str, Any] = {}
+        config_modules: dict[str, Any] = {}
         for mod_key in MODULE_REGISTRY:
             resolved = await mgr.get_resolved_raw(effective_chat, mod_key)
             enabled = resolved.pop("enabled", True)
             config_modules[mod_key] = {"enabled": enabled, "overrides": resolved}
 
-        result: Dict[str, Any] = {"config_modules": config_modules}
+        result: dict[str, Any] = {"config_modules": config_modules}
 
         # Add chat_metadata for compatibility
         if effective_chat != "global":
@@ -120,8 +120,8 @@ class CompatConfigManager:
         module_name: str,
         setting_path: str,
         value: Any,
-        chat_id: Optional[str] = None,
-        chat_type: Optional[str] = None,
+        chat_id: str | None = None,
+        chat_type: str | None = None,
         actor: AuditActor = SYSTEM_ACTOR,
     ) -> bool:
         mgr = config_manager()
@@ -133,7 +133,7 @@ class CompatConfigManager:
         await mgr.set_leaf(effective_chat, module_name, key, value, actor=actor)
         return True
 
-    def get_analysis_cache_config(self) -> Dict[str, Any]:
+    def get_analysis_cache_config(self) -> dict[str, Any]:
         """Return default analysis cache config for compatibility."""
         return {
             "enabled": True,
@@ -146,7 +146,7 @@ class CompatConfigManager:
         chat_type: str,
         chat_name: str = "",
         **kwargs: Any,
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """Create chat in DB and return config in old format."""
         mgr = config_manager()
         await mgr.ensure_chat(chat_id, chat_type, chat_name)
@@ -154,7 +154,7 @@ class CompatConfigManager:
 
 
 # Singleton
-_compat_instance: Optional[CompatConfigManager] = None
+_compat_instance: CompatConfigManager | None = None
 
 
 def get_shared_config_manager() -> CompatConfigManager:

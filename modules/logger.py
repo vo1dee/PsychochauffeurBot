@@ -8,7 +8,7 @@ import sys
 import time
 from datetime import datetime
 from logging.handlers import RotatingFileHandler
-from typing import Any, Dict, Optional, Tuple
+from typing import Any
 
 import pytz
 from telegram import Bot
@@ -24,38 +24,38 @@ LOG_FILE_BACKUP_COUNT = 3
 TELEGRAM_ERROR_RATE_LIMIT = 2  # Seconds between messages
 
 # --- Constants ---
-KYIV_TZ = pytz.timezone('Europe/Kyiv')
+KYIV_TZ = pytz.timezone("Europe/Kyiv")
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DATA_DIR = os.path.join(PROJECT_ROOT, 'data')
-LOG_DIR = os.path.join(PROJECT_ROOT, 'logs')
+DATA_DIR = os.path.join(PROJECT_ROOT, "data")
+LOG_DIR = os.path.join(PROJECT_ROOT, "logs")
 
 # --- Per-update log context ---
-_LOG_CONTEXT: contextvars.ContextVar[Optional[Dict[str, Any]]] = contextvars.ContextVar(
+_LOG_CONTEXT: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar(
     "psychochauffeur_log_context", default=None
 )
 _MESSAGE_SNIPPET_LEN = 200
 
 
-def get_log_context() -> Dict[str, Any]:
+def get_log_context() -> dict[str, Any]:
     """Return the chat/user/message context of the update being handled (may be empty)."""
     return dict(_LOG_CONTEXT.get() or {})
 
 
-def set_log_context(**fields: Any) -> contextvars.Token[Optional[Dict[str, Any]]]:
+def set_log_context(**fields: Any) -> contextvars.Token[dict[str, Any] | None]:
     """Merge fields into the current log context; returns a token for reset_log_context."""
     merged = get_log_context()
     merged.update({k: v for k, v in fields.items() if v is not None})
     return _LOG_CONTEXT.set(merged)
 
 
-def reset_log_context(token: contextvars.Token[Optional[Dict[str, Any]]]) -> None:
+def reset_log_context(token: contextvars.Token[dict[str, Any] | None]) -> None:
     """Restore the log context that was active before set_log_context()."""
     _LOG_CONTEXT.reset(token)
 
 
-def build_log_context_from_update(update: Any) -> Dict[str, Any]:
+def build_log_context_from_update(update: Any) -> dict[str, Any]:
     """Extract chat, user and message identifiers from a Telegram Update (duck-typed)."""
-    ctx: Dict[str, Any] = {}
+    ctx: dict[str, Any] = {}
     try:
         chat = getattr(update, "effective_chat", None)
         user = getattr(update, "effective_user", None)
@@ -63,15 +63,12 @@ def build_log_context_from_update(update: Any) -> Dict[str, Any]:
         if chat is not None:
             ctx["chat_id"] = chat.id
             ctx["chat_type"] = getattr(chat, "type", None)
-            ctx["chattitle"] = (
-                getattr(chat, "title", None)
-                or getattr(chat, "full_name", None)
-                or f"Private_{chat.id}"
-            )
+            ctx["chattitle"] = getattr(chat, "title", None) or getattr(chat, "full_name", None) or f"Private_{chat.id}"
         if user is not None:
             ctx["user_id"] = user.id
             ctx["username"] = (
-                f"@{user.username}" if getattr(user, "username", None)
+                f"@{user.username}"
+                if getattr(user, "username", None)
                 else (getattr(user, "full_name", None) or str(user.id))
             )
         if message is not None:
@@ -98,7 +95,7 @@ def set_log_context_from_update(update: Any) -> None:
     _LOG_CONTEXT.set(build_log_context_from_update(update))
 
 
-def message_link(chat_id: Any, message_id: Any) -> Optional[str]:
+def message_link(chat_id: Any, message_id: Any) -> str | None:
     """Return a t.me link to a supergroup/channel message, if one can be built."""
     try:
         cid = str(chat_id)
@@ -112,8 +109,7 @@ def message_link(chat_id: Any, message_id: Any) -> Optional[str]:
 class LogContextFilter(logging.Filter):
     """Fill chat/user/message fields on a record from the per-update context."""
 
-    FIELDS = ("chat_id", "chat_type", "chattitle", "username", "user_id",
-              "message_id", "message_text", "callback_data")
+    FIELDS = ("chat_id", "chat_type", "chattitle", "username", "user_id", "message_id", "message_text", "callback_data")
 
     def filter(self, record: logging.LogRecord) -> bool:
         ctx = _LOG_CONTEXT.get()
@@ -138,20 +134,25 @@ def ensure_directories() -> bool:
 
 # --- Custom Formatters ---
 
+
+def _kyiv_converter(timestamp: float | None = None) -> time.struct_time:
+    if timestamp is None:
+        timestamp = time.time()
+    return datetime.fromtimestamp(timestamp, KYIV_TZ).timetuple()
+
+
 class KyivTimezoneFormatter(logging.Formatter):
     """Base formatter that uses Kyiv timezone for timestamps."""
 
-    @staticmethod
-    def converter(timestamp: Optional[float]) -> time.struct_time:
-        if timestamp is None:
-            timestamp = time.time()
-        return datetime.fromtimestamp(timestamp, KYIV_TZ).timetuple()
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.converter = _kyiv_converter
 
-    def formatTime(self, record: logging.LogRecord, datefmt: Optional[str] = None) -> str:
+    def formatTime(self, record: logging.LogRecord, datefmt: str | None = None) -> str:
         """Formats the timestamp to always include milliseconds."""
         dt = datetime.fromtimestamp(record.created, KYIV_TZ)
         if datefmt:
-            return dt.strftime(datefmt.replace('%f', f'{dt.microsecond // 1000:03d}'))
+            return dt.strftime(datefmt.replace("%f", f"{dt.microsecond // 1000:03d}"))
         return f"{dt.strftime('%Y-%m-%d %H:%M:%S')},{dt.microsecond // 1000:03d} {dt.strftime('%z')}"
 
 
@@ -159,34 +160,35 @@ class ChatContextFormatter(KyivTimezoneFormatter):
     """Formatter that includes Kyiv timezone and chat context details."""
 
     def format(self, record: logging.LogRecord) -> str:
-        record.chat_id = getattr(record, 'chat_id', 'N/A')
-        record.chat_type = getattr(record, 'chat_type', 'N/A')
-        record.chattitle = getattr(record, 'chattitle', 'Unknown')
-        record.username = getattr(record, 'username', 'Unknown')
-        record.message_id = getattr(record, 'message_id', '-')
+        record.chat_id = getattr(record, "chat_id", "N/A")
+        record.chat_type = getattr(record, "chat_type", "N/A")
+        record.chattitle = getattr(record, "chattitle", "Unknown")
+        record.username = getattr(record, "username", "Unknown")
+        record.message_id = getattr(record, "message_id", "-")
         return super().format(record)
 
 
 # --- Custom Filters & Handlers ---
 
+
 class TransientNetworkErrorFilter(logging.Filter):
     """Filters out transient network errors from Telegram polling."""
 
     TRANSIENT_PATTERNS = (
-        'httpx.RemoteProtocolError',
-        'httpx.ReadError',
-        'httpx.ReadTimeout',
-        'httpx.ConnectError',
-        'Server disconnected without sending a response',
-        'All connection attempts failed',
-        'httpcore.RemoteProtocolError',
-        'httpcore.ConnectError',
-        'httpcore.ReadError',
-        'httpcore.ReadTimeout',
+        "httpx.RemoteProtocolError",
+        "httpx.ReadError",
+        "httpx.ReadTimeout",
+        "httpx.ConnectError",
+        "Server disconnected without sending a response",
+        "All connection attempts failed",
+        "httpcore.RemoteProtocolError",
+        "httpcore.ConnectError",
+        "httpcore.ReadError",
+        "httpcore.ReadTimeout",
     )
 
     def filter(self, record: logging.LogRecord) -> bool:
-        if not record.name.startswith('telegram.ext'):
+        if not record.name.startswith("telegram.ext"):
             return True
 
         exc = record.exc_info[1] if record.exc_info else None
@@ -205,21 +207,21 @@ class TelegramErrorHandler(logging.Handler):
     """Sends error logs to a Telegram channel asynchronously using a queue."""
 
     channel_id: str
-    message_thread_id: Optional[int]
+    message_thread_id: int | None
     rate_limit: int
     bot_token: str
-    _queue: asyncio.Queue[Optional[logging.LogRecord]]
-    _worker_task: Optional[asyncio.Task[Any]]
+    _queue: asyncio.Queue[logging.LogRecord | None]
+    _worker_task: asyncio.Task[Any] | None
     _last_sent_time: float
-    _loop: Optional[asyncio.AbstractEventLoop]
-    _bot_instance: Optional[Bot]
+    _loop: asyncio.AbstractEventLoop | None
+    _bot_instance: Bot | None
     _start_lock: asyncio.Lock
     DEDUP_WINDOW = 600.0  # seconds: identical errors inside this window are reported once
 
     def __init__(self, bot_token: str, channel_id: str, rate_limit: int = 2) -> None:
         super().__init__()
-        if ':' in channel_id:
-            self.channel_id, thread_id = channel_id.split(':')
+        if ":" in channel_id:
+            self.channel_id, thread_id = channel_id.split(":")
             self.message_thread_id = int(thread_id)
         else:
             self.channel_id = channel_id
@@ -227,14 +229,14 @@ class TelegramErrorHandler(logging.Handler):
         self.rate_limit = rate_limit
         self.bot_token = bot_token
 
-        self._queue: asyncio.Queue[Optional[logging.LogRecord]] = asyncio.Queue()
-        self._worker_task: Optional[asyncio.Task[Any]] = None
+        self._queue: asyncio.Queue[logging.LogRecord | None] = asyncio.Queue()
+        self._worker_task: asyncio.Task[Any] | None = None
         self._last_sent_time: float = 0
-        self._loop: Optional[asyncio.AbstractEventLoop] = None
-        self._bot_instance: Optional[Bot] = None
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._bot_instance: Bot | None = None
         self._start_lock = asyncio.Lock()
-        self._recent: Dict[Tuple[str, int, str], Tuple[float, int]] = {}
-        self._suppressed_totals: Dict[Tuple[str, int, str], int] = {}
+        self._recent: dict[tuple[str, int, str], tuple[float, int]] = {}
+        self._suppressed_totals: dict[tuple[str, int, str], int] = {}
 
     async def _ensure_bot(self) -> None:
         """Creates the bot instance if it doesn't exist."""
@@ -246,9 +248,9 @@ class TelegramErrorHandler(logging.Handler):
                 print(f"ERROR: Failed to connect Telegram bot for error reporting: {e}", file=sys.stderr)
                 self._bot_instance = None
 
-    async def _send(self, text: str, parse_mode: Optional[str]) -> None:
+    async def _send(self, text: str, parse_mode: str | None) -> None:
         assert self._bot_instance is not None
-        kwargs: Dict[str, Any] = {
+        kwargs: dict[str, Any] = {
             "chat_id": self.channel_id,
             "text": text,
             "disable_web_page_preview": True,
@@ -259,7 +261,7 @@ class TelegramErrorHandler(logging.Handler):
             kwargs["message_thread_id"] = self.message_thread_id
         await self._bot_instance.send_message(**kwargs)
 
-    async def _send_message_async(self, text: str, plain_text: Optional[str] = None) -> None:
+    async def _send_message_async(self, text: str, plain_text: str | None = None) -> None:
         """Send an HTML report with retries; fall back to the untouched plain text."""
         if not self._bot_instance:
             await self._ensure_bot()
@@ -272,7 +274,7 @@ class TelegramErrorHandler(logging.Handler):
 
         for attempt in range(max_retries):
             try:
-                await self._send(text, 'HTML')
+                await self._send(text, "HTML")
                 return
             except BadRequest as e:
                 print(f"ERROR: Telegram rejected HTML error report: {e}", file=sys.stderr)
@@ -280,7 +282,9 @@ class TelegramErrorHandler(logging.Handler):
             except Exception as e:
                 error_msg = str(e).lower()
                 if "chat not found" in error_msg:
-                    print("ERROR: Telegram error channel not accessible. Disabling error notifications.", file=sys.stderr)
+                    print(
+                        "ERROR: Telegram error channel not accessible. Disabling error notifications.", file=sys.stderr
+                    )
                     self._bot_instance = None
                     return
                 print(f"ERROR: Attempt {attempt + 1} failed to send error to Telegram: {e}", file=sys.stderr)
@@ -296,21 +300,22 @@ class TelegramErrorHandler(logging.Handler):
     # --- Report content ---
 
     @staticmethod
-    def _context_lines(record: logging.LogRecord) -> list[Tuple[str, str]]:
+    def _context_lines(record: logging.LogRecord) -> list[tuple[str, str]]:
         """Return (label, value) pairs describing the chat/message behind the error."""
+
         def present(value: Any) -> bool:
             return value not in (None, "", "-", "N/A", "Unknown")
 
-        chat_id = getattr(record, 'chat_id', None)
-        title = getattr(record, 'chattitle', None)
-        chat_type = getattr(record, 'chat_type', None)
-        user = getattr(record, 'username', None)
-        user_id = getattr(record, 'user_id', None)
-        message_id = getattr(record, 'message_id', None)
-        text = getattr(record, 'message_text', None)
-        callback = getattr(record, 'callback_data', None)
+        chat_id = getattr(record, "chat_id", None)
+        title = getattr(record, "chattitle", None)
+        chat_type = getattr(record, "chat_type", None)
+        user = getattr(record, "username", None)
+        user_id = getattr(record, "user_id", None)
+        message_id = getattr(record, "message_id", None)
+        text = getattr(record, "message_text", None)
+        callback = getattr(record, "callback_data", None)
 
-        lines: list[Tuple[str, str]] = []
+        lines: list[tuple[str, str]] = []
         if present(chat_id) or present(title):
             chat = str(title) if present(title) else ""
             details = ", ".join(str(v) for v in (chat_id, chat_type) if present(v))
@@ -333,7 +338,7 @@ class TelegramErrorHandler(logging.Handler):
         try:
             return KyivTimezoneFormatter().formatTime(record)
         except Exception:
-            return datetime.now(KYIV_TZ).strftime('%Y-%m-%d %H:%M:%S %Z')
+            return datetime.now(KYIV_TZ).strftime("%Y-%m-%d %H:%M:%S %Z")
 
     def format_plain_message(self, record: logging.LogRecord, suppressed: int = 0) -> str:
         """Plain-text version of the report, used when HTML is rejected."""
@@ -376,20 +381,20 @@ class TelegramErrorHandler(logging.Handler):
         budget = 4000 - len(header) - 40
         body = self.format(record)
         if len(body) > budget:
-            body = "…" + body[-max(budget, 200):]
+            body = "…" + body[-max(budget, 200) :]
         return f"{header}\n<b>Error:</b>\n<pre>{esc(body)}</pre>"
 
     # --- Duplicate suppression ---
 
     _NORMALIZE_RE = re.compile(r"https?://\S+|\d+")
 
-    def _dedup_key(self, record: logging.LogRecord) -> Tuple[str, int, str]:
+    def _dedup_key(self, record: logging.LogRecord) -> tuple[str, int, str]:
         exc = record.exc_info[1] if record.exc_info else None
         exc_name = type(exc).__name__ if exc else ""
         msg = self._NORMALIZE_RE.sub("#", record.getMessage().split("\n", 1)[0])[:120]
         return (f"{record.name}:{exc_name}", record.lineno, msg)
 
-    def _should_send(self, record: logging.LogRecord) -> Tuple[bool, int]:
+    def _should_send(self, record: logging.LogRecord) -> tuple[bool, int]:
         """Return (send?, suppressed_count) for identical errors within DEDUP_WINDOW."""
         key = self._dedup_key(record)
         now = time.monotonic()
@@ -413,7 +418,7 @@ class TelegramErrorHandler(logging.Handler):
 
         while True:
             try:
-                record: Optional[logging.LogRecord] = await self._queue.get()
+                record: logging.LogRecord | None = await self._queue.get()
                 if record is None:
                     self._queue.task_done()
                     break
@@ -443,7 +448,9 @@ class TelegramErrorHandler(logging.Handler):
     def emit(self, record: logging.LogRecord) -> None:
         """Puts the record onto the async queue without blocking."""
         if self._worker_task is None or self._loop is None:
-            print(f"WARNING: TelegramErrorHandler not started. Dropping message: {record.getMessage()}", file=sys.stderr)
+            print(
+                f"WARNING: TelegramErrorHandler not started. Dropping message: {record.getMessage()}", file=sys.stderr
+            )
             return
 
         try:
@@ -471,11 +478,11 @@ class TelegramErrorHandler(logging.Handler):
                 try:
                     self._loop.call_soon_threadsafe(self._queue.put_nowait, None)
                     await asyncio.wait_for(self._worker_task, timeout=5)
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     self._worker_task.cancel()
                     try:
                         await asyncio.wait_for(self._worker_task, timeout=2)
-                    except (asyncio.TimeoutError, asyncio.CancelledError):
+                    except (TimeoutError, asyncio.CancelledError):
                         pass
                 except Exception as e:
                     print(f"ERROR during TelegramErrorHandler stop: {e}", file=sys.stderr)
@@ -483,7 +490,7 @@ class TelegramErrorHandler(logging.Handler):
                         self._worker_task.cancel()
                         try:
                             await asyncio.wait_for(self._worker_task, timeout=2)
-                        except (asyncio.TimeoutError, asyncio.CancelledError):
+                        except (TimeoutError, asyncio.CancelledError):
                             pass
 
                 self._worker_task = None
@@ -491,27 +498,27 @@ class TelegramErrorHandler(logging.Handler):
                 if self._bot_instance:
                     try:
                         await asyncio.wait_for(self._bot_instance.close(), timeout=2)
-                    except (asyncio.TimeoutError, Exception) as e:
+                    except (TimeoutError, Exception) as e:
                         print(f"WARNING: Error closing bot instance: {e}", file=sys.stderr)
                     self._bot_instance = None
 
 
 # --- Logging System Initialization ---
-_telegram_error_handler_instance: Optional[TelegramErrorHandler] = None
+_telegram_error_handler_instance: TelegramErrorHandler | None = None
 
 
-def initialize_logging() -> Tuple[logging.Logger, logging.Logger, logging.Logger]:
+def initialize_logging() -> tuple[logging.Logger, logging.Logger, logging.Logger]:
     """Set up general, chat, and error loggers with rotating file and console handlers."""
     if not ensure_directories():
         print("FATAL: Logging directories could not be prepared. Exiting.", file=sys.stderr)
         sys.exit(1)
 
-    log_format = '%(asctime)s - %(name)s - %(levelname)s - %(message)s'
+    log_format = "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
     log_format_with_context = (
-        '%(asctime)s - %(name)s - %(levelname)s - '
-        'Ctx:[%(chat_id)s][%(chat_type)s][%(chattitle)s][%(username)s][msg:%(message_id)s] - %(message)s'
+        "%(asctime)s - %(name)s - %(levelname)s - "
+        "Ctx:[%(chat_id)s][%(chat_type)s][%(chattitle)s][%(username)s][msg:%(message_id)s] - %(message)s"
     )
-    time_format = '%Y-%m-%d %H:%M:%S,%f %z'
+    time_format = "%Y-%m-%d %H:%M:%S,%f %z"
 
     kyiv_formatter = KyivTimezoneFormatter(log_format, datefmt=time_format)
     chat_context_formatter = ChatContextFormatter(log_format_with_context, datefmt=time_format)
@@ -522,13 +529,13 @@ def initialize_logging() -> Tuple[logging.Logger, logging.Logger, logging.Logger
     console_handler.setFormatter(kyiv_formatter)
 
     # General logger
-    general_logger = logging.getLogger('general')
+    general_logger = logging.getLogger("general")
     general_logger.setLevel(LOG_LEVEL_GENERAL)
     general_file_handler = RotatingFileHandler(
-        os.path.join(LOG_DIR, 'general.log'),
+        os.path.join(LOG_DIR, "general.log"),
         maxBytes=LOG_FILE_MAX_BYTES,
         backupCount=LOG_FILE_BACKUP_COUNT,
-        encoding='utf-8',
+        encoding="utf-8",
     )
     general_file_handler.setFormatter(chat_context_formatter)
     general_logger.addHandler(console_handler)
@@ -536,13 +543,13 @@ def initialize_logging() -> Tuple[logging.Logger, logging.Logger, logging.Logger
     general_logger.propagate = False
 
     # Chat logger (rotating summary log + console only)
-    chat_logger = logging.getLogger('chat')
+    chat_logger = logging.getLogger("chat")
     chat_logger.setLevel(LOG_LEVEL_CHAT)
     chat_summary_handler = RotatingFileHandler(
-        os.path.join(LOG_DIR, 'chat_summary.log'),
+        os.path.join(LOG_DIR, "chat_summary.log"),
         maxBytes=LOG_FILE_MAX_BYTES,
         backupCount=LOG_FILE_BACKUP_COUNT,
-        encoding='utf-8',
+        encoding="utf-8",
     )
     chat_summary_handler.setFormatter(chat_context_formatter)
     chat_logger.addHandler(console_handler)
@@ -550,13 +557,13 @@ def initialize_logging() -> Tuple[logging.Logger, logging.Logger, logging.Logger
     chat_logger.propagate = False
 
     # Error logger
-    error_logger = logging.getLogger('error')
+    error_logger = logging.getLogger("error")
     error_logger.setLevel(LOG_LEVEL_ERROR)
     error_file_handler = RotatingFileHandler(
-        os.path.join(LOG_DIR, 'error.log'),
+        os.path.join(LOG_DIR, "error.log"),
         maxBytes=LOG_FILE_MAX_BYTES,
         backupCount=LOG_FILE_BACKUP_COUNT,
-        encoding='utf-8',
+        encoding="utf-8",
     )
     error_file_handler.setFormatter(chat_context_formatter)
     error_logger.addHandler(console_handler)
@@ -575,7 +582,7 @@ def initialize_logging() -> Tuple[logging.Logger, logging.Logger, logging.Logger
     return general_logger, chat_logger, error_logger
 
 
-async def init_telegram_error_handler(bot: Bot, error_channel_id: Optional[str] = None) -> None:
+async def init_telegram_error_handler(bot: Bot, error_channel_id: str | None = None) -> None:
     """Initializes and starts the Telegram error handler once at application startup."""
     if not error_channel_id:
         general_logger.warning("No error_channel_id provided; Telegram error handler will not be started.")
@@ -597,7 +604,7 @@ async def init_telegram_error_handler(bot: Bot, error_channel_id: Optional[str] 
         await telegram_handler.start()
 
         logging.getLogger().addHandler(telegram_handler)
-        logging.getLogger('error').addHandler(telegram_handler)
+        logging.getLogger("error").addHandler(telegram_handler)
         general_logger.info("Telegram error handler initialized and attached to root logger.")
 
         _telegram_error_handler_instance = telegram_handler
@@ -608,12 +615,12 @@ async def init_telegram_error_handler(bot: Bot, error_channel_id: Optional[str] 
 async def shutdown_logging() -> None:
     """Gracefully shuts down logging handlers, including the Telegram error handler."""
     global _telegram_error_handler_instance
-    logging.getLogger('general').info("Shutting down logging system...")
+    logging.getLogger("general").info("Shutting down logging system...")
 
     if _telegram_error_handler_instance:
         await _telegram_error_handler_instance.stop()
         logging.getLogger().removeHandler(_telegram_error_handler_instance)
-        logging.getLogger('error').removeHandler(_telegram_error_handler_instance)
+        logging.getLogger("error").removeHandler(_telegram_error_handler_instance)
         _telegram_error_handler_instance = None
 
     logging.shutdown()

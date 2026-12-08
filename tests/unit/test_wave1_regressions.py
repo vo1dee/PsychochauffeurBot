@@ -2,7 +2,7 @@
 
 import asyncio
 from datetime import date
-from unittest.mock import AsyncMock, MagicMock, Mock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -151,9 +151,11 @@ class TestCountCommandRegressions:
         context = MagicMock()
         context.args = ["@ghost"]
 
-        with patch("modules.database.Database.get_pool", new=AsyncMock(return_value=fake_pool)), \
-             patch("modules.chat_analysis.get_last_message_for_user_in_chat", new=AsyncMock(return_value=None)), \
-             patch("modules.count_command.privacy.is_private", return_value=False):
+        with (
+            patch("modules.database.Database.get_pool", new=AsyncMock(return_value=fake_pool)),
+            patch("modules.chat_analysis.get_last_message_for_user_in_chat", new=AsyncMock(return_value=None)),
+            patch("modules.count_command.privacy.is_private", return_value=False),
+        ):
             await missing_command(update, context)
 
         assert acquire_count == 2
@@ -180,10 +182,12 @@ class TestGPTRegressions:
         mock_cfg_mgr = MagicMock()
         mock_cfg_mgr.get_analysis_cache_config.return_value = {"enabled": False, "ttl": 300}
 
-        with patch("modules.gpt.Database.health_check", new=AsyncMock(return_value=True)), \
-             patch("modules.gpt.get_shared_config_manager", return_value=mock_cfg_mgr), \
-             patch("modules.gpt.get_messages_for_chat_date_period", new=AsyncMock(return_value=[])) as mock_period, \
-             patch("modules.gpt.get_messages_for_chat_single_date", new=AsyncMock(return_value=[])) as mock_single:
+        with (
+            patch("modules.gpt.Database.health_check", new=AsyncMock(return_value=True)),
+            patch("modules.gpt.get_shared_config_manager", return_value=mock_cfg_mgr),
+            patch("modules.gpt.get_messages_for_chat_date_period", new=AsyncMock(return_value=[])) as mock_period,
+            patch("modules.gpt.get_messages_for_chat_single_date", new=AsyncMock(return_value=[])) as mock_single,
+        ):
             await analyze_command(update, context)
             mock_period.assert_awaited_once_with(group_chat_id, date(2026, 1, 1), date(2026, 1, 2))
 
@@ -212,16 +216,22 @@ class TestGPTRegressions:
                         "role": "assistant",
                         "content": None,
                         "tool_calls": [
-                            {"id": "call_1", "type": "function", "function": {"name": "parallel_tool", "arguments": "{}"}},
-                            {"id": "call_2", "type": "function", "function": {"name": "parallel_tool", "arguments": "{}"}},
+                            {
+                                "id": "call_1",
+                                "type": "function",
+                                "function": {"name": "parallel_tool", "arguments": "{}"},
+                            },
+                            {
+                                "id": "call_2",
+                                "type": "function",
+                                "function": {"name": "parallel_tool", "arguments": "{}"},
+                            },
                         ],
                     }
                 }
             ]
         }
-        final_response = {
-            "choices": [{"message": {"role": "assistant", "content": "Done in parallel"}}]
-        }
+        final_response = {"choices": [{"message": {"role": "assistant", "content": "Done in parallel"}}]}
 
         tool_schema = {"type": "function", "function": {"name": "parallel_tool", "parameters": {"type": "object"}}}
         messages = [{"role": "user", "content": "run both"}]

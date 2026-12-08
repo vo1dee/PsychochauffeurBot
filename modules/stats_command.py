@@ -6,21 +6,20 @@ with engagement insights, weekday activity charts, and trend analysis.
 """
 
 import logging
-from datetime import datetime, timedelta
-from typing import Any, Dict, List, Optional
+from datetime import UTC, datetime, timedelta
+from typing import Any
 
-import pytz
 from telegram import Update
 from telegram.ext import ContextTypes
 
+from config_v2.compat import get_shared_config_manager
 from modules import privacy
+from modules.chat_analysis import get_user_chat_stats_with_fallback
 from modules.const import KYIV_TZ
 from modules.database import Database
-from modules.report_command import _pct_change, _peak_time_range, _peak_start_hour
+from modules.logger import error_logger, general_logger
+from modules.report_command import _pct_change, _peak_start_hour, _peak_time_range
 from modules.utils import clock_emoji
-from modules.logger import general_logger, error_logger
-from modules.chat_analysis import get_user_chat_stats_with_fallback
-from config_v2.compat import get_shared_config_manager
 
 logger = logging.getLogger(__name__)
 
@@ -33,7 +32,7 @@ def _html(text: str) -> str:
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
-def _empty_stats_data(now: datetime, period_start: datetime, is_all_time: bool) -> Dict[str, Any]:
+def _empty_stats_data(now: datetime, period_start: datetime, is_all_time: bool) -> dict[str, Any]:
     return {
         "now": now,
         "period_start": period_start,
@@ -71,18 +70,16 @@ def _empty_stats_data(now: datetime, period_start: datetime, is_all_time: bool) 
     }
 
 
-async def fetch_stats_data(chat_id: int, days: Optional[int] = None) -> Dict[str, Any]:
+async def fetch_stats_data(chat_id: int, days: int | None = None) -> dict[str, Any]:
     """Fetch all chat-specific analytics data for the given period."""
     now = datetime.now(KYIV_TZ)
-    now_utc = now.astimezone(pytz.UTC)
+    now_utc = now.astimezone(UTC)
     is_all_time = days is None
 
     pool = await Database.get_pool()
     async with pool.acquire() as conn:
         if is_all_time:
-            earliest = await conn.fetchval(
-                "SELECT MIN(timestamp) FROM messages WHERE chat_id = $1", chat_id
-            )
+            earliest = await conn.fetchval("SELECT MIN(timestamp) FROM messages WHERE chat_id = $1", chat_id)
             if earliest is None:
                 return _empty_stats_data(now, now, is_all_time=True)
             period_start_utc = earliest
@@ -91,13 +88,14 @@ async def fetch_stats_data(chat_id: int, days: Optional[int] = None) -> Dict[str
             actual_days = (now_utc - period_start_utc).days or 1
         else:
             period_start = now - timedelta(days=days)
-            period_start_utc = period_start.astimezone(pytz.UTC)
-            prev_start_utc = (period_start - timedelta(days=days)).astimezone(pytz.UTC)
+            period_start_utc = period_start.astimezone(UTC)
+            prev_start_utc = (period_start - timedelta(days=days)).astimezone(UTC)
             actual_days = days
 
         # 1. Message/command counts
         if prev_start_utc is not None:
-            counts = await conn.fetchrow("""
+            counts = await conn.fetchrow(
+                """
                 SELECT
                     COUNT(*) FILTER (WHERE timestamp >= $1 AND timestamp < $2) AS current_total,
                     COUNT(*) FILTER (WHERE timestamp >= $1 AND timestamp < $2 AND is_command = true) AS current_commands,
@@ -105,14 +103,24 @@ async def fetch_stats_data(chat_id: int, days: Optional[int] = None) -> Dict[str
                     COUNT(*) FILTER (WHERE timestamp >= $3 AND timestamp < $1 AND is_command = true) AS prev_commands
                 FROM messages
                 WHERE chat_id = $4 AND timestamp >= $3 AND timestamp < $2
-            """, period_start_utc, now_utc, prev_start_utc, chat_id)
+            """,
+                period_start_utc,
+                now_utc,
+                prev_start_utc,
+                chat_id,
+            )
         else:
-            row = await conn.fetchrow("""
+            row = await conn.fetchrow(
+                """
                 SELECT COUNT(*) AS current_total,
                        COUNT(*) FILTER (WHERE is_command = true) AS current_commands
                 FROM messages
                 WHERE chat_id = $1 AND timestamp >= $2 AND timestamp < $3
-            """, chat_id, period_start_utc, now_utc)
+            """,
+                chat_id,
+                period_start_utc,
+                now_utc,
+            )
             counts = {
                 "current_total": row["current_total"],
                 "current_commands": row["current_commands"],
@@ -121,28 +129,39 @@ async def fetch_stats_data(chat_id: int, days: Optional[int] = None) -> Dict[str
             }
 
         # 2. Active users (non-bot)
-        active_users = await conn.fetch("""
+        active_users = await conn.fetch(
+            """
             SELECT DISTINCT m.user_id, u.username, u.first_name
             FROM messages m
             JOIN users u ON m.user_id = u.user_id
             WHERE m.chat_id = $1 AND m.timestamp >= $2 AND m.timestamp < $3
               AND u.is_bot = false
-        """, chat_id, period_start_utc, now_utc)
+        """,
+            chat_id,
+            period_start_utc,
+            now_utc,
+        )
 
         # 3. New users (first message in this chat falls in current period)
-        new_users = await conn.fetchval("""
+        new_users = await conn.fetchval(
+            """
             SELECT COUNT(*) FROM (
                 SELECT user_id FROM messages
                 WHERE chat_id = $1
                 GROUP BY user_id
                 HAVING MIN(timestamp) >= $2 AND MIN(timestamp) < $3
             ) sub
-        """, chat_id, period_start_utc, now_utc)
+        """,
+            chat_id,
+            period_start_utc,
+            now_utc,
+        )
 
         # 4. Inactive users (active in previous period, absent in current)
         inactive_users = 0
         if prev_start_utc is not None:
-            inactive_users = await conn.fetchval("""
+            inactive_users = await conn.fetchval(
+                """
                 SELECT COUNT(*) FROM (
                     SELECT DISTINCT user_id FROM messages
                     WHERE chat_id = $1 AND timestamp >= $2 AND timestamp < $3
@@ -150,70 +169,99 @@ async def fetch_stats_data(chat_id: int, days: Optional[int] = None) -> Dict[str
                     SELECT DISTINCT user_id FROM messages
                     WHERE chat_id = $1 AND timestamp >= $3 AND timestamp < $4
                 ) sub
-            """, chat_id, prev_start_utc, period_start_utc, now_utc)
+            """,
+                chat_id,
+                prev_start_utc,
+                period_start_utc,
+                now_utc,
+            )
 
         # 5. Top commands
-        top_commands = await conn.fetch("""
+        top_commands = await conn.fetch(
+            """
             SELECT command_name, COUNT(*) AS cnt
             FROM messages
             WHERE chat_id = $1 AND timestamp >= $2 AND timestamp < $3
               AND is_command = true AND command_name IS NOT NULL
             GROUP BY command_name
             ORDER BY cnt DESC LIMIT 5
-        """, chat_id, period_start_utc, now_utc)
+        """,
+            chat_id,
+            period_start_utc,
+            now_utc,
+        )
 
         # 6. Hourly distribution (Kyiv time)
-        hourly = await conn.fetch("""
+        hourly = await conn.fetch(
+            """
             SELECT EXTRACT(HOUR FROM timestamp AT TIME ZONE 'Europe/Kyiv')::int AS hour,
                    COUNT(*) AS cnt
             FROM messages
             WHERE chat_id = $1 AND timestamp >= $2 AND timestamp < $3
             GROUP BY hour ORDER BY hour
-        """, chat_id, period_start_utc, now_utc)
+        """,
+            chat_id,
+            period_start_utc,
+            now_utc,
+        )
 
         # 7. Weekday distribution (Kyiv time, DOW: 0=Sun..6=Sat)
-        weekday = await conn.fetch("""
+        weekday = await conn.fetch(
+            """
             SELECT EXTRACT(DOW FROM timestamp AT TIME ZONE 'Europe/Kyiv')::int AS dow,
                    COUNT(*) AS cnt
             FROM messages
             WHERE chat_id = $1 AND timestamp >= $2 AND timestamp < $3
             GROUP BY dow ORDER BY dow
-        """, chat_id, period_start_utc, now_utc)
+        """,
+            chat_id,
+            period_start_utc,
+            now_utc,
+        )
 
         # 8. Response time (median of reply deltas, human replies only)
-        avg_response_seconds = await _calc_response_time(
-            conn, chat_id, period_start_utc, now_utc
-        )
+        avg_response_seconds = await _calc_response_time(conn, chat_id, period_start_utc, now_utc)
 
         # 9. Previous period response time
         prev_avg_response_seconds = None
         if prev_start_utc is not None:
-            prev_avg_response_seconds = await _calc_response_time(
-                conn, chat_id, prev_start_utc, period_start_utc
-            )
+            prev_avg_response_seconds = await _calc_response_time(conn, chat_id, prev_start_utc, period_start_utc)
 
         # 10. URL modification and video download counts
         _prev_bound = prev_start_utc if prev_start_utc is not None else period_start_utc
-        url_mods = await conn.fetchrow("""
+        url_mods = await conn.fetchrow(
+            """
             SELECT
                 COUNT(*) FILTER (WHERE timestamp >= $1 AND timestamp < $2) AS current_count,
                 COUNT(*) FILTER (WHERE timestamp >= $3 AND timestamp < $1) AS prev_count
             FROM bot_events
             WHERE event_type = 'url_modification' AND chat_id = $4
               AND timestamp >= $3 AND timestamp < $2
-        """, period_start_utc, now_utc, _prev_bound, chat_id)
+        """,
+            period_start_utc,
+            now_utc,
+            _prev_bound,
+            chat_id,
+        )
 
-        vid_downloads = await conn.fetchrow("""
+        vid_downloads = await conn.fetchrow(
+            """
             SELECT
                 COUNT(*) FILTER (WHERE timestamp >= $1 AND timestamp < $2) AS current_count,
                 COUNT(*) FILTER (WHERE timestamp >= $3 AND timestamp < $1) AS prev_count
             FROM bot_events
             WHERE event_type = 'video_download' AND chat_id = $4
               AND timestamp >= $3 AND timestamp < $2
-        """, period_start_utc, now_utc, _prev_bound, chat_id)
+        """,
+            period_start_utc,
+            now_utc,
+            _prev_bound,
+            chat_id,
+        )
 
         # 11. Media sent (photos + videos in messages)
-        media = await conn.fetchrow("""
+        media = await conn.fetchrow(
+            """
             SELECT
                 COUNT(*) FILTER (WHERE timestamp >= $1 AND timestamp < $2) AS current_count,
                 COUNT(*) FILTER (WHERE timestamp >= $3 AND timestamp < $1) AS prev_count
@@ -222,20 +270,32 @@ async def fetch_stats_data(chat_id: int, days: Optional[int] = None) -> Dict[str
               AND timestamp >= $3 AND timestamp < $2
               AND (raw_telegram_message ? 'photo' OR raw_telegram_message ? 'video'
                    OR raw_telegram_message ? 'video_note')
-        """, period_start_utc, now_utc, _prev_bound, chat_id)
+        """,
+            period_start_utc,
+            now_utc,
+            _prev_bound,
+            chat_id,
+        )
 
         # 12. User reactions added
-        reactions = await conn.fetchrow("""
+        reactions = await conn.fetchrow(
+            """
             SELECT
                 COUNT(*) FILTER (WHERE timestamp >= $1 AND timestamp < $2) AS current_count,
                 COUNT(*) FILTER (WHERE timestamp >= $3 AND timestamp < $1) AS prev_count
             FROM bot_events
             WHERE event_type = 'reaction' AND chat_id = $4
               AND timestamp >= $3 AND timestamp < $2
-        """, period_start_utc, now_utc, _prev_bound, chat_id)
+        """,
+            period_start_utc,
+            now_utc,
+            _prev_bound,
+            chat_id,
+        )
 
         # 13. Stickers sent
-        stickers = await conn.fetchrow("""
+        stickers = await conn.fetchrow(
+            """
             SELECT
                 COUNT(*) FILTER (WHERE timestamp >= $1 AND timestamp < $2) AS current_count,
                 COUNT(*) FILTER (WHERE timestamp >= $3 AND timestamp < $1) AS prev_count
@@ -243,10 +303,16 @@ async def fetch_stats_data(chat_id: int, days: Optional[int] = None) -> Dict[str
             WHERE chat_id = $4
               AND timestamp >= $3 AND timestamp < $2
               AND raw_telegram_message ? 'sticker'
-        """, period_start_utc, now_utc, _prev_bound, chat_id)
+        """,
+            period_start_utc,
+            now_utc,
+            _prev_bound,
+            chat_id,
+        )
 
         # 14. GIFs sent
-        gifs = await conn.fetchrow("""
+        gifs = await conn.fetchrow(
+            """
             SELECT
                 COUNT(*) FILTER (WHERE timestamp >= $1 AND timestamp < $2) AS current_count,
                 COUNT(*) FILTER (WHERE timestamp >= $3 AND timestamp < $1) AS prev_count
@@ -254,20 +320,32 @@ async def fetch_stats_data(chat_id: int, days: Optional[int] = None) -> Dict[str
             WHERE chat_id = $4
               AND timestamp >= $3 AND timestamp < $2
               AND raw_telegram_message ? 'animation'
-        """, period_start_utc, now_utc, _prev_bound, chat_id)
+        """,
+            period_start_utc,
+            now_utc,
+            _prev_bound,
+            chat_id,
+        )
 
         # 15. Songs sent
-        songs = await conn.fetchrow("""
+        songs = await conn.fetchrow(
+            """
             SELECT
                 COUNT(*) FILTER (WHERE timestamp >= $1 AND timestamp < $2) AS current_count,
                 COUNT(*) FILTER (WHERE timestamp >= $3 AND timestamp < $1) AS prev_count
             FROM bot_events
             WHERE event_type = 'song_sent' AND chat_id = $4
               AND timestamp >= $3 AND timestamp < $2
-        """, period_start_utc, now_utc, _prev_bound, chat_id)
+        """,
+            period_start_utc,
+            now_utc,
+            _prev_bound,
+            chat_id,
+        )
 
         # 16. Text messages (no media, no commands, no GPT replies)
-        text_msgs = await conn.fetchrow("""
+        text_msgs = await conn.fetchrow(
+            """
             SELECT
                 COUNT(*) FILTER (WHERE timestamp >= $1 AND timestamp < $2) AS current_count,
                 COUNT(*) FILTER (WHERE timestamp >= $3 AND timestamp < $1) AS prev_count
@@ -279,10 +357,16 @@ async def fetch_stats_data(chat_id: int, days: Optional[int] = None) -> Dict[str
               AND NOT (raw_telegram_message ? 'photo' OR raw_telegram_message ? 'video'
                        OR raw_telegram_message ? 'video_note' OR raw_telegram_message ? 'sticker'
                        OR raw_telegram_message ? 'animation')
-        """, period_start_utc, now_utc, _prev_bound, chat_id)
+        """,
+            period_start_utc,
+            now_utc,
+            _prev_bound,
+            chat_id,
+        )
 
         # 17. Top users leaderboard
-        top_users = await conn.fetch("""
+        top_users = await conn.fetch(
+            """
             SELECT m.user_id, u.username, u.first_name, COUNT(*) AS cnt
             FROM messages m
             JOIN users u ON m.user_id = u.user_id
@@ -290,11 +374,13 @@ async def fetch_stats_data(chat_id: int, days: Optional[int] = None) -> Dict[str
               AND u.is_bot = false
             GROUP BY m.user_id, u.username, u.first_name
             ORDER BY cnt DESC LIMIT 5
-        """, chat_id, period_start_utc, now_utc)
+        """,
+            chat_id,
+            period_start_utc,
+            now_utc,
+        )
         # Private mode (/private): leaderboard shows these users as ANON_LABEL
-        top_users = [
-            {**dict(u), "private": privacy.is_private(u["user_id"], chat_id)} for u in top_users
-        ]
+        top_users = [{**dict(u), "private": privacy.is_private(u["user_id"], chat_id)} for u in top_users]
 
     return {
         "now": now,
@@ -333,9 +419,10 @@ async def fetch_stats_data(chat_id: int, days: Optional[int] = None) -> Dict[str
     }
 
 
-async def _calc_response_time(conn, chat_id: int, start_utc, end_utc) -> Optional[float]:
+async def _calc_response_time(conn, chat_id: int, start_utc, end_utc) -> float | None:
     """Calculate median response time (seconds) for human replies in a period."""
-    rows = await conn.fetch("""
+    rows = await conn.fetch(
+        """
         SELECT EXTRACT(EPOCH FROM (reply.timestamp - original.timestamp)) AS delta
         FROM messages reply
         JOIN messages original
@@ -347,21 +434,25 @@ async def _calc_response_time(conn, chat_id: int, start_utc, end_utc) -> Optiona
             AND reply.is_gpt_reply = false
             AND EXTRACT(EPOCH FROM (reply.timestamp - original.timestamp)) > 0
             AND EXTRACT(EPOCH FROM (reply.timestamp - original.timestamp)) < 86400
-    """, chat_id, start_utc, end_utc)
+    """,
+        chat_id,
+        start_utc,
+        end_utc,
+    )
     if not rows:
         return None
     deltas = sorted(r["delta"] for r in rows)
     return deltas[len(deltas) // 2]
 
 
-def _build_weekday_chart(weekday_data: List) -> str:
+def _build_weekday_chart(weekday_data: list) -> str:
     """Build ASCII weekday activity chart with unicode blocks."""
     dow_map = {r["dow"]: r["cnt"] for r in weekday_data}
     max_cnt = max(dow_map.values()) if dow_map else 0
     if max_cnt == 0:
         return "  No activity data"
 
-    peak_dow = max(dow_map, key=dow_map.get)
+    peak_dow = max(dow_map, key=lambda d: dow_map[d])
     max_bar_width = 16
     lines = []
     for dow in range(7):
@@ -382,7 +473,7 @@ def _build_weekday_chart(weekday_data: List) -> str:
     return "\n".join(lines)
 
 
-def _format_response_time(seconds: Optional[float]) -> str:
+def _format_response_time(seconds: float | None) -> str:
     if seconds is None:
         return "N/A"
     if seconds < 60:
@@ -393,7 +484,7 @@ def _format_response_time(seconds: Optional[float]) -> str:
         return f"{int(seconds // 3600)}h {int((seconds % 3600) // 60)}m"
 
 
-def _build_engagement_trend(data: Dict[str, Any]) -> str:
+def _build_engagement_trend(data: dict[str, Any]) -> str:
     active_count = len(data["active_users"])
     new_count = data["new_users_count"]
     cur = data["current_total"]
@@ -426,9 +517,8 @@ def _build_engagement_trend(data: Dict[str, Any]) -> str:
     return trend + "."
 
 
-def _build_ai_analysis(data: Dict[str, Any]) -> str:
-    sentences: List[str] = []
-    active_count = len(data["active_users"])
+def _build_ai_analysis(data: dict[str, Any]) -> str:
+    sentences: list[str] = []
     cur_total = data["current_total"]
     prev_total = data["prev_total"]
     days = data["days"]
@@ -461,8 +551,8 @@ def _build_ai_analysis(data: Dict[str, Any]) -> str:
     if weekday:
         dow_map = {r["dow"]: r["cnt"] for r in weekday}
         if dow_map:
-            peak_dow = max(dow_map, key=dow_map.get)
-            low_dow = min(dow_map, key=dow_map.get)
+            peak_dow = max(dow_map, key=lambda d: dow_map[d])
+            low_dow = min(dow_map, key=lambda d: dow_map[d])
             peak_cnt = dow_map[peak_dow]
             low_cnt = dow_map[low_dow]
             if low_cnt > 0 and peak_cnt > low_cnt * 1.5:
@@ -490,7 +580,7 @@ def _build_ai_analysis(data: Dict[str, Any]) -> str:
     return " ".join(sentences[:4])
 
 
-def format_stats(data: Dict[str, Any]) -> str:
+def format_stats(data: dict[str, Any]) -> str:
     """Format chat stats into HTML output."""
     days = data["days"]
     is_all_time = data["is_all_time"]
@@ -640,7 +730,7 @@ def format_stats(data: Dict[str, Any]) -> str:
 
     report = "\n".join(lines)
     if len(report) > MAX_MESSAGE_LENGTH:
-        report = report[:MAX_MESSAGE_LENGTH - 20] + "\n...(truncated)"
+        report = report[: MAX_MESSAGE_LENGTH - 20] + "\n...(truncated)"
     return report
 
 
@@ -652,7 +742,7 @@ async def stats_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     chat_id = update.effective_chat.id
 
     args = context.args if hasattr(context, "args") else []
-    days: Optional[int] = 7
+    days: int | None = 7
 
     if args:
         arg = args[0].strip().lower()
@@ -685,29 +775,27 @@ async def mystats_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     """Show message statistics for the calling user in the current chat."""
     chat_id = str(update.effective_chat.id) if update.effective_chat else "unknown"
     user_id = update.effective_user.id if update.effective_user else "unknown"
-    username = update.effective_user.username if update.effective_user and update.effective_user.username else f"ID:{user_id}"
+    username = (
+        update.effective_user.username if update.effective_user and update.effective_user.username else f"ID:{user_id}"
+    )
     chat_type = update.effective_chat.type if update.effective_chat else "unknown"
 
     try:
         general_logger.info(f"mystats_command: chat_id={chat_id}, user_id={user_id}, username={username}")
 
         stats = await get_user_chat_stats_with_fallback(
-            int(chat_id) if str(chat_id).lstrip('-').isdigit() else 0,
+            int(chat_id) if str(chat_id).lstrip("-").isdigit() else 0,
             int(user_id) if str(user_id).isdigit() else 0,
-            username
+            username,
         )
 
         general_logger.info(f"mystats_command: stats={stats}")
 
-        if not stats['total_messages']:
-            await update.message.reply_text(
-                "📊 У вас ще немає повідомлень в цьому чаті."
-            ) if update.message else None
+        if not stats["total_messages"]:
+            await update.message.reply_text("📊 У вас ще немає повідомлень в цьому чаті.") if update.message else None
             return
 
-        title_name = (
-            "вас" if privacy.is_private(user_id, chat_id) else username
-        )
+        title_name = "вас" if privacy.is_private(user_id, chat_id) else username
         message_parts = [
             f"📊 Статистика повідомлень для {title_name}",
             "",
@@ -715,57 +803,76 @@ async def mystats_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
             f"📅 Повідомлень за останній тиждень: {stats['messages_last_week']}",
         ]
 
-        chat_behavior_config = await get_shared_config_manager().get_config(chat_id, chat_type, module_name="chat_behavior")
+        chat_behavior_config = await get_shared_config_manager().get_config(
+            chat_id, chat_type, module_name="chat_behavior"
+        )
         allowed_commands = chat_behavior_config.get("overrides", {}).get("allowed_commands", [])
 
-        if stats['command_stats']:
+        if stats["command_stats"]:
             message_parts.extend(["", "Використані команди:"])
-            for cmd, count in stats['command_stats']:
+            for cmd, count in stats["command_stats"]:
                 if cmd in allowed_commands:
                     message_parts.append(f"- /{cmd}: {count}")
 
-        if stats['first_message']:
+        if stats["first_message"]:
             message_parts.extend(["", f"🗓 Перше повідомлення: {stats['first_message'].strftime('%Y-%m-%d')}"])
 
         try:
-            _chat_id_int = int(chat_id) if str(chat_id).lstrip('-').isdigit() else 0
+            _chat_id_int = int(chat_id) if str(chat_id).lstrip("-").isdigit() else 0
             _user_id_int = int(user_id) if str(user_id).isdigit() else 0
             if _chat_id_int and _user_id_int:
                 pool = await Database.get_pool()
                 async with pool.acquire() as conn:
                     url_mods_count = await conn.fetchval(
                         "SELECT COUNT(*) FROM bot_events WHERE event_type = 'url_modification' AND chat_id = $1 AND user_id = $2",
-                        _chat_id_int, _user_id_int
+                        _chat_id_int,
+                        _user_id_int,
                     )
                     vid_dl_count = await conn.fetchval(
                         "SELECT COUNT(*) FROM bot_events WHERE event_type = 'video_download' AND chat_id = $1 AND user_id = $2",
-                        _chat_id_int, _user_id_int
+                        _chat_id_int,
+                        _user_id_int,
                     )
-                    media_count = await conn.fetchval("""
+                    media_count = await conn.fetchval(
+                        """
                         SELECT COUNT(*) FROM messages
                         WHERE chat_id = $1 AND user_id = $2
                           AND (raw_telegram_message ? 'photo' OR raw_telegram_message ? 'video'
                                OR raw_telegram_message ? 'video_note')
-                    """, _chat_id_int, _user_id_int)
+                    """,
+                        _chat_id_int,
+                        _user_id_int,
+                    )
                     reaction_count = await conn.fetchval(
                         "SELECT COUNT(*) FROM bot_events WHERE event_type = 'reaction' AND chat_id = $1 AND user_id = $2",
-                        _chat_id_int, _user_id_int
+                        _chat_id_int,
+                        _user_id_int,
                     )
-                    sticker_count = await conn.fetchval("""
+                    sticker_count = await conn.fetchval(
+                        """
                         SELECT COUNT(*) FROM messages
                         WHERE chat_id = $1 AND user_id = $2
                           AND raw_telegram_message ? 'sticker'
-                    """, _chat_id_int, _user_id_int)
-                    gif_count = await conn.fetchval("""
+                    """,
+                        _chat_id_int,
+                        _user_id_int,
+                    )
+                    gif_count = await conn.fetchval(
+                        """
                         SELECT COUNT(*) FROM messages
                         WHERE chat_id = $1 AND user_id = $2
                           AND raw_telegram_message ? 'animation'
-                    """, _chat_id_int, _user_id_int)
+                    """,
+                        _chat_id_int,
+                        _user_id_int,
+                    )
                     song_count = await conn.fetchval(
                         "SELECT COUNT(*) FROM bot_events WHERE event_type = 'song_sent' AND chat_id = $1 AND user_id = $2",
-                        _chat_id_int, _user_id_int
+                        _chat_id_int,
+                        _user_id_int,
                     )
-                    text_msg_count = await conn.fetchval("""
+                    text_msg_count = await conn.fetchval(
+                        """
                         SELECT COUNT(*) FROM messages
                         WHERE chat_id = $1 AND user_id = $2
                           AND is_command = false
@@ -773,7 +880,10 @@ async def mystats_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
                           AND NOT (raw_telegram_message ? 'photo' OR raw_telegram_message ? 'video'
                                    OR raw_telegram_message ? 'video_note' OR raw_telegram_message ? 'sticker'
                                    OR raw_telegram_message ? 'animation')
-                    """, _chat_id_int, _user_id_int)
+                    """,
+                        _chat_id_int,
+                        _user_id_int,
+                    )
                 if text_msg_count:
                     message_parts.append(f"📝 Текстових повідомлень: {text_msg_count}")
                 if url_mods_count:
@@ -793,14 +903,9 @@ async def mystats_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         except Exception:
             pass
 
-        await update.message.reply_text(
-            "\n".join(message_parts),
-            parse_mode=None
-        ) if update.message else None
+        await update.message.reply_text("\n".join(message_parts), parse_mode=None) if update.message else None
 
     except Exception as e:
         error_logger.error(f"Error in mystats command: {e}", exc_info=True)
         if update.message:
-            await update.message.reply_text(
-                "❌ Виникла помилка при отриманні статистики. Спробуйте пізніше."
-            )
+            await update.message.reply_text("❌ Виникла помилка при отриманні статистики. Спробуйте пізніше.")

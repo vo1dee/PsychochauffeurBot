@@ -5,9 +5,10 @@ Contains handlers for random response toggle functionality.
 """
 
 import logging
-from typing import Any, Dict, Optional
-from telegram import Update, Chat, User
-from telegram.ext import ContextTypes, Application
+from typing import Any
+
+from telegram import Update
+from telegram.ext import ContextTypes
 
 # Service registry will be accessed through context
 
@@ -22,16 +23,15 @@ async def random_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     chat_type = update.effective_chat.type
     if not update.effective_user:
         return
-    user_id = update.effective_user.id
-    args = context.args if hasattr(context, 'args') else []
+    args = context.args if hasattr(context, "args") else []
 
     # Get service registry from bot application
     service_registry = None
-    if hasattr(context, 'application') and context.application and hasattr(context.application, 'bot_data'):
+    if hasattr(context, "application") and context.application and hasattr(context.application, "bot_data"):
         # Type annotation to help mypy understand the context structure
         app: Any = context.application
-        if hasattr(app, 'bot_data'):
-            service_registry = app.bot_data.get('service_registry')
+        if hasattr(app, "bot_data"):
+            service_registry = app.bot_data.get("service_registry")
 
     if not service_registry:
         logger.warning("Service registry not available in context")
@@ -40,7 +40,7 @@ async def random_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         return
 
     # Get config manager service
-    config_manager = service_registry.get_service('config_manager')
+    config_manager = service_registry.get_service("config_manager")
 
     if not update.message:
         return
@@ -80,7 +80,7 @@ async def is_admin(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
     if not chat or not user:
         return False
 
-    if chat.type == 'private':
+    if chat.type == "private":
         return True
 
     try:

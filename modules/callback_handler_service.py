@@ -9,7 +9,8 @@ modification.
 import logging
 import re
 import time
-from typing import Any, Awaitable, Callable, Dict, Optional, Set, Tuple
+from collections.abc import Awaitable, Callable
+from typing import Any
 
 from telegram import Update
 from telegram.ext import CallbackContext
@@ -19,7 +20,7 @@ from modules.logger import error_logger, general_logger
 from modules.service_registry import ServiceInterface
 from modules.speech_recognition_service import SpeechRecognitionService
 
-service_logger = logging.getLogger('callback_handler_service')
+service_logger = logging.getLogger("callback_handler_service")
 service_logger.setLevel(logging.INFO)
 
 
@@ -28,20 +29,18 @@ class CallbackHandlerService(ServiceInterface):
 
     def __init__(
         self,
-        speech_service: Optional[SpeechRecognitionService] = None,
-        service_registry: Optional[Any] = None,
+        speech_service: SpeechRecognitionService | None = None,
+        service_registry: Any | None = None,
     ) -> None:
         self.speech_service = speech_service
         self.service_registry = service_registry
-        self.callback_timestamps: Dict[str, float] = {}
+        self.callback_timestamps: dict[str, float] = {}
         self.callback_expiry_seconds = 3600  # 1 hour expiry for callbacks
-        self.logger = logging.getLogger('callback_handler_service')
+        self.logger = logging.getLogger("callback_handler_service")
 
         # NOTE: "^cfg:" must stay ahead of the link-modification catch-all,
         # which would otherwise swallow some cfg payloads.
-        self._callback_handlers: Dict[
-            str, Callable[[Update, CallbackContext[Any, Any, Any, Any]], Awaitable[None]]
-        ] = {
+        self._callback_handlers: dict[str, Callable[[Update, CallbackContext[Any, Any, Any, Any]], Awaitable[None]]] = {
             r"^cfg:": self._handle_config_callback,
             r"^wx:": self._handle_weather_callback,
             r"^speechrec_": self._handle_speech_recognition_callback,
@@ -61,9 +60,7 @@ class CallbackHandlerService(ServiceInterface):
         self.callback_timestamps.clear()
         self.logger.info("CallbackHandlerService shutdown")
 
-    async def handle_callback_query(
-        self, update: Update, context: CallbackContext[Any, Any, Any, Any]
-    ) -> None:
+    async def handle_callback_query(self, update: Update, context: CallbackContext[Any, Any, Any, Any]) -> None:
         """Main entry point for handling callback queries."""
         query = update.callback_query
         if not query:
@@ -113,6 +110,7 @@ class CallbackHandlerService(ServiceInterface):
     ) -> None:
         """Delegate /config menu buttons to the config commands handler."""
         from modules.handlers.config_commands import handle_config_callback
+
         await handle_config_callback(update, context)
 
     async def _handle_post_audio_callback(
@@ -132,6 +130,7 @@ class CallbackHandlerService(ServiceInterface):
     ) -> None:
         """Delegate /weather card buttons to the weather module."""
         from modules.weather import handle_weather_callback
+
         await handle_weather_callback(update, context)
 
     async def _handle_speech_recognition_callback(
@@ -179,6 +178,7 @@ class CallbackHandlerService(ServiceInterface):
     ) -> None:
         """Delegate song selection buttons to song_command handler."""
         from modules.handlers.song_command import handle_song_selection_callback
+
         await handle_song_selection_callback(update, context)
 
     async def _handle_link_modification_callback(
@@ -192,14 +192,14 @@ class CallbackHandlerService(ServiceInterface):
             return
 
         callback_data = query.data
-        if ':' not in callback_data:
+        if ":" not in callback_data:
             await self._send_error_response(query, "Invalid callback data.")
             return
 
-        action, link_hash = callback_data.split(':', 1)
+        action, link_hash = callback_data.split(":", 1)
 
-        valid_actions = {btn['action'] for btn in BUTTONS_CONFIG + LANGUAGE_OPTIONS_CONFIG}
-        valid_actions.update({'download_video', 'download_instagram_service'})
+        valid_actions = {btn["action"] for btn in BUTTONS_CONFIG + LANGUAGE_OPTIONS_CONFIG}
+        valid_actions.update({"download_video", "download_instagram_service"})
 
         if action not in valid_actions:
             await self._send_error_response(query, "Unknown action.")
@@ -211,7 +211,7 @@ class CallbackHandlerService(ServiceInterface):
 
         general_logger.info(f"Link modification callback - Action: {action}, Hash: {link_hash}")
 
-        if not query.message or not hasattr(query.message, 'chat_id'):
+        if not query.message or not hasattr(query.message, "chat_id"):
             return
 
         original_link = context.bot_data.get(link_hash)
@@ -223,9 +223,10 @@ class CallbackHandlerService(ServiceInterface):
             return
 
         from modules.keyboards import button_callback
+
         await button_callback(update, context)
 
-    def validate_callback_data(self, callback_data: str) -> Tuple[bool, Optional[str]]:
+    def validate_callback_data(self, callback_data: str) -> tuple[bool, str | None]:
         """Validate callback data format and expiration."""
         if not callback_data:
             return False, "Empty callback data"
@@ -238,15 +239,15 @@ class CallbackHandlerService(ServiceInterface):
                 return self.speech_service.validate_callback_data(callback_data)
             return False, "Speech service not available"
 
-        if callback_data.startswith("lang_") and '|' in callback_data:
+        if callback_data.startswith("lang_") and "|" in callback_data:
             if self.speech_service:
                 return self.speech_service.validate_callback_data(callback_data)
             return False, "Speech service not available"
 
-        if ':' in callback_data:
-            action, link_hash = callback_data.split(':', 1)
-            valid_actions = {btn['action'] for btn in BUTTONS_CONFIG + LANGUAGE_OPTIONS_CONFIG}
-            valid_actions.update({'download_video', 'download_instagram_service'})
+        if ":" in callback_data:
+            action, link_hash = callback_data.split(":", 1)
+            valid_actions = {btn["action"] for btn in BUTTONS_CONFIG + LANGUAGE_OPTIONS_CONFIG}
+            valid_actions.update({"download_video", "download_instagram_service"})
             if action not in valid_actions:
                 return False, f"Invalid action: {action}"
             if not re.fullmatch(r"[0-9a-f]{8}", link_hash):
@@ -273,7 +274,8 @@ class CallbackHandlerService(ServiceInterface):
         """Clean up expired callback timestamps."""
         current_time = time.time()
         expired_keys = [
-            key for key, timestamp in self.callback_timestamps.items()
+            key
+            for key, timestamp in self.callback_timestamps.items()
             if (current_time - timestamp) > self.callback_expiry_seconds
         ]
         for key in expired_keys:
@@ -284,14 +286,14 @@ class CallbackHandlerService(ServiceInterface):
     async def _send_error_response(self, query: Any, message: str) -> None:
         """Send error response to callback query."""
         try:
-            if hasattr(query, 'edit_message_text'):
+            if hasattr(query, "edit_message_text"):
                 await query.edit_message_text(message)
-            elif hasattr(query, 'message') and hasattr(query.message, 'edit_text'):
+            elif hasattr(query, "message") and hasattr(query.message, "edit_text"):
                 await query.message.edit_text(message)
         except Exception as e:
             error_logger.error(f"Failed to send error response: {e}")
 
-    def get_supported_callback_patterns(self) -> Set[str]:
+    def get_supported_callback_patterns(self) -> set[str]:
         """Get set of supported callback patterns."""
         return set(self._callback_handlers.keys())
 

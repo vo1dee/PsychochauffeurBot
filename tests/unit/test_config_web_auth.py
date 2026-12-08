@@ -35,13 +35,16 @@ def test_without_password_loopback_is_allowed(client, monkeypatch):
     assert client.get("/static/does-not-exist.css").status_code == 404
 
 
-@pytest.mark.parametrize("headers", [
-    {},
-    _basic("admin", "wrong"),
-    _basic("someone", "s3cret"),
-    {"Authorization": "Basic not-base64!!"},
-    {"Authorization": "Bearer s3cret"},
-])
+@pytest.mark.parametrize(
+    "headers",
+    [
+        {},
+        _basic("admin", "wrong"),
+        _basic("someone", "s3cret"),
+        {"Authorization": "Basic not-base64!!"},
+        {"Authorization": "Bearer s3cret"},
+    ],
+)
 def test_password_set_rejects_bad_credentials(client, monkeypatch, headers):
     monkeypatch.setenv("CONFIG_WEB_PASSWORD", "s3cret")
     monkeypatch.setattr(web, "_is_loopback", lambda host: True)  # loopback gets no bypass

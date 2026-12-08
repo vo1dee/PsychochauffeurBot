@@ -1,7 +1,7 @@
 """Tests for the get_weather GPT tool and the tool-calling loop in modules.gpt."""
 
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
@@ -13,10 +13,21 @@ from modules.weather import WeatherData
 
 def _weather(**overrides):
     fields = dict(
-        city_name="Goes", country_code="NL", weather_id=211, description="гроза",
-        temperature=12.34, feels_like=10.0, humidity=88, pressure=1002,
-        lat=51.5, lon=3.9, timezone_offset=7200, local_time=1_700_000_000,
-        wind_speed=9.5, wind_gust=17.0, rain_1h=2.4,
+        city_name="Goes",
+        country_code="NL",
+        weather_id=211,
+        description="гроза",
+        temperature=12.34,
+        feels_like=10.0,
+        humidity=88,
+        pressure=1002,
+        lat=51.5,
+        lon=3.9,
+        timezone_offset=7200,
+        local_time=1_700_000_000,
+        wind_speed=9.5,
+        wind_gust=17.0,
+        rain_1h=2.4,
     )
     fields.update(overrides)
     return WeatherData(**fields)
@@ -75,8 +86,8 @@ async def test_execute_tool_call_rejects_unknown_tool_and_bad_args():
 def _forecast_payload(tz_offset=7200):
     """Forecast with 3-hour entries spanning today through the day after tomorrow (city-local)."""
     offset = timedelta(seconds=tz_offset)
-    tomorrow = (datetime.now(timezone.utc) + offset).date() + timedelta(days=1)
-    tomorrow_midnight_utc = datetime.combine(tomorrow, datetime.min.time(), timezone.utc) - offset
+    tomorrow = (datetime.now(UTC) + offset).date() + timedelta(days=1)
+    tomorrow_midnight_utc = datetime.combine(tomorrow, datetime.min.time(), UTC) - offset
 
     def entry(hours, temp, weather_id=500, desc="дощ", wind=5.0, gust=None, rain=0.0, pop=0.0):
         item = {
@@ -105,9 +116,11 @@ def _forecast_payload(tz_offset=7200):
 @pytest.mark.asyncio
 async def test_forecast_summarises_tomorrow_only(weather_api):
     weather_api.fetch_forecast = AsyncMock(return_value=_forecast_payload())
-    result = json.loads(await weather_tool.execute_tool_call(
-        {"function": {"name": "get_weather", "arguments": json.dumps({"city": "Чернігів", "days_ahead": 1})}}
-    ))
+    result = json.loads(
+        await weather_tool.execute_tool_call(
+            {"function": {"name": "get_weather", "arguments": json.dumps({"city": "Чернігів", "days_ahead": 1})}}
+        )
+    )
 
     weather_api.fetch_forecast.assert_awaited_once_with("Чернігів")
     weather_api.fetch_weather.assert_not_awaited()
@@ -139,10 +152,12 @@ async def test_execute_tool_call_rejects_out_of_range_days(weather_api):
 
 @pytest.mark.asyncio
 async def test_complete_with_tools_runs_tool_and_returns_final_answer(weather_api):
-    create = AsyncMock(side_effect=[
-        _resp(tool_calls=[_tool_call("Goes")]),
-        _resp(content="  У Goes гроза, 12°C.  "),
-    ])
+    create = AsyncMock(
+        side_effect=[
+            _resp(tool_calls=[_tool_call("Goes")]),
+            _resp(content="  У Goes гроза, 12°C.  "),
+        ]
+    )
     messages = [{"role": "system", "content": "sys"}, {"role": "user", "content": "Яка погода в Goes?"}]
     with patch.object(gpt.client.chat.completions.__class__, "create", create):
         text = await gpt._complete_with_tools("m", messages, 100, 0.5)

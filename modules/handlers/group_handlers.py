@@ -10,7 +10,7 @@ from typing import Any
 from telegram import Update
 from telegram.ext import ContextTypes
 
-from modules.logger import general_logger, error_logger
+from modules.logger import error_logger, general_logger
 
 logger = logging.getLogger(__name__)
 
@@ -40,19 +40,14 @@ async def handle_member_left(update: Update, context: ContextTypes.DEFAULT_TYPE)
         # Load settings from config, fall back to defaults
         target_users, target_groups = await _get_leave_message_settings(context)
 
-        if (left_user.username in target_users and chat_id in target_groups):
+        if left_user.username in target_users and chat_id in target_groups:
             try:
-                await context.bot.delete_message(
-                    chat_id=chat_id,
-                    message_id=message_id
-                )
+                await context.bot.delete_message(chat_id=chat_id, message_id=message_id)
                 general_logger.info(
                     f"Deleted exit message for {left_user.username} in group {chat_id} (message_id: {message_id})"
                 )
             except Exception as delete_error:
-                error_logger.error(
-                    f"Failed to delete exit message in group {chat_id}: {delete_error}"
-                )
+                error_logger.error(f"Failed to delete exit message in group {chat_id}: {delete_error}")
 
     except Exception as e:
         error_logger.error(f"Error handling member left event: {e}", exc_info=True)
@@ -62,11 +57,11 @@ async def _get_leave_message_settings(context: ContextTypes.DEFAULT_TYPE):
     """Get auto-delete leave message settings from config."""
     try:
         app: Any = context.application
-        service_registry = app.bot_data.get('service_registry') if hasattr(app, 'bot_data') else None
+        service_registry = app.bot_data.get("service_registry") if hasattr(app, "bot_data") else None
         if not service_registry:
             return _DEFAULT_TARGET_USERS, _DEFAULT_TARGET_GROUPS
 
-        config_manager = service_registry.get_service('config_manager')
+        config_manager = service_registry.get_service("config_manager")
         if not config_manager:
             return _DEFAULT_TARGET_USERS, _DEFAULT_TARGET_GROUPS
 

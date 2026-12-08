@@ -6,6 +6,7 @@ Contains handlers for toggling emoji reactions on specific users' messages.
 
 import logging
 from typing import Any
+
 from telegram import Update
 from telegram.ext import ContextTypes
 
@@ -21,14 +22,14 @@ async def reaction_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     if not update.effective_user:
         return
 
-    args = context.args if hasattr(context, 'args') else []
+    args = context.args if hasattr(context, "args") else []
 
     # Get service registry from bot application
     service_registry = None
-    if hasattr(context, 'application') and context.application and hasattr(context.application, 'bot_data'):
+    if hasattr(context, "application") and context.application and hasattr(context.application, "bot_data"):
         app: Any = context.application
-        if hasattr(app, 'bot_data'):
-            service_registry = app.bot_data.get('service_registry')
+        if hasattr(app, "bot_data"):
+            service_registry = app.bot_data.get("service_registry")
 
     if not service_registry:
         logger.warning("Service registry not available in context")
@@ -36,7 +37,7 @@ async def reaction_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -
             await update.message.reply_text("Service registry not available.")
         return
 
-    config_manager = service_registry.get_service('config_manager')
+    config_manager = service_registry.get_service("config_manager")
 
     if not update.message:
         return
@@ -74,7 +75,7 @@ async def is_admin(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
     if not chat or not user:
         return False
 
-    if chat.type == 'private':
+    if chat.type == "private":
         return True
 
     try:

@@ -5,10 +5,11 @@ Main entry point for the PsychoChauffeur Telegram bot.
 import asyncio
 import logging
 import sys
+from collections.abc import Callable
 
 from modules.application_bootstrapper import ApplicationBootstrapper
-from modules.logger import error_logger
 from modules.const import Config
+from modules.logger import error_logger
 
 logger = logging.getLogger(__name__)
 
@@ -41,10 +42,26 @@ async def main() -> None:
             logger.error(f"Error during shutdown: {shutdown_error}", exc_info=True)
 
 
-def run_bot() -> None:
-    """Run the bot with standard asyncio event loop lifecycle."""
+def _get_loop_factory() -> Callable[[], asyncio.AbstractEventLoop] | None:
+    """Return uvloop's event loop factory on POSIX when available, else None."""
+    if sys.platform == "win32":
+        return None
     try:
-        asyncio.run(main())
+        import uvloop
+    except ImportError:
+        return None
+    return uvloop.new_event_loop
+
+
+def run_bot() -> None:
+    """Run the bot with uvloop on POSIX when available, else standard asyncio."""
+    try:
+        loop_factory = _get_loop_factory()
+        if loop_factory is not None:
+            with asyncio.Runner(loop_factory=loop_factory) as runner:
+                runner.run(main())
+        else:
+            asyncio.run(main())
     except KeyboardInterrupt:
         logger.info("Bot stopped by user interrupt")
     except Exception as e:

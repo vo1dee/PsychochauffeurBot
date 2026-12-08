@@ -9,15 +9,15 @@ recovery, and shutting down cleanly.
 import asyncio
 import logging
 import os
-from datetime import datetime, time as dt_time
+from datetime import datetime
+from datetime import time as dt_time
 from enum import Enum
-from typing import Any, Dict, List, Optional
+from typing import Any
 
-import httpx
 from telegram import Bot, Update
 from telegram.ext import Application, ApplicationBuilder
 
-from modules.const import Config, KYIV_TZ
+from modules.const import KYIV_TZ, Config
 from modules.service_registry import ServiceInterface, ServiceRegistry
 from modules.telegram_files import local_bot_api_url
 
@@ -28,6 +28,7 @@ DEFAULT_TIMEOUT = 30.0
 
 class ApplicationState(Enum):
     """Application lifecycle states."""
+
     UNINITIALIZED = "uninitialized"
     INITIALIZING = "initializing"
     INITIALIZED = "initialized"
@@ -43,12 +44,12 @@ class BotApplication(ServiceInterface):
 
     def __init__(self, service_registry: ServiceRegistry):
         self.service_registry = service_registry
-        self.telegram_app: Optional[Application[Any, Any, Any, Any, Any, Any]] = None
-        self.bot: Optional[Bot] = None
+        self.telegram_app: Application[Any, Any, Any, Any, Any, Any] | None = None
+        self.bot: Bot | None = None
         self._shutdown_event = asyncio.Event()
         self._state = ApplicationState.UNINITIALIZED
-        self._initialization_errors: List[str] = []
-        self._recovery_attempts: Dict[str, int] = {}
+        self._initialization_errors: list[str] = []
+        self._recovery_attempts: dict[str, int] = {}
         self._max_recovery_attempts = 3
         self._shutting_down = False
         self._shutdown_notification_sent = False
@@ -102,10 +103,11 @@ class BotApplication(ServiceInterface):
             # Initialize Telegram error handler for error notifications
             if Config.ERROR_CHANNEL_ID and self.bot:
                 from modules.logger import init_telegram_error_handler
+
                 try:
                     channel_id = (
-                        Config.ERROR_CHANNEL_ID.split(':')[0]
-                        if ':' in Config.ERROR_CHANNEL_ID
+                        Config.ERROR_CHANNEL_ID.split(":")[0]
+                        if ":" in Config.ERROR_CHANNEL_ID
                         else Config.ERROR_CHANNEL_ID
                     )
                     try:
@@ -115,8 +117,7 @@ class BotApplication(ServiceInterface):
                         logger.info("Telegram error handler initialized successfully")
                     except Exception as channel_error:
                         logger.warning(
-                            f"Cannot access error channel {channel_id}: {channel_error}. "
-                            "Disabling error notifications."
+                            f"Cannot access error channel {channel_id}: {channel_error}. Disabling error notifications."
                         )
                         self._error_channel_available = False
                 except Exception as e:
@@ -168,11 +169,11 @@ class BotApplication(ServiceInterface):
     async def _create_telegram_application(self) -> None:
         """Create and configure the python-telegram-bot Application."""
         try:
-            read_timeout = float(os.getenv('TELEGRAM_READ_TIMEOUT', DEFAULT_TIMEOUT * 2))
-            write_timeout = float(os.getenv('TELEGRAM_WRITE_TIMEOUT', DEFAULT_TIMEOUT * 2))
-            connect_timeout = float(os.getenv('TELEGRAM_CONNECT_TIMEOUT', DEFAULT_TIMEOUT))
-            pool_size = int(os.getenv('TELEGRAM_POOL_SIZE', '20'))
-            concurrent_updates = int(os.getenv('TELEGRAM_CONCURRENT_UPDATES', '5'))
+            read_timeout = float(os.getenv("TELEGRAM_READ_TIMEOUT", DEFAULT_TIMEOUT * 2))
+            write_timeout = float(os.getenv("TELEGRAM_WRITE_TIMEOUT", DEFAULT_TIMEOUT * 2))
+            connect_timeout = float(os.getenv("TELEGRAM_CONNECT_TIMEOUT", DEFAULT_TIMEOUT))
+            pool_size = int(os.getenv("TELEGRAM_POOL_SIZE", "20"))
+            concurrent_updates = int(os.getenv("TELEGRAM_CONCURRENT_UPDATES", "5"))
 
             logger.info(
                 f"Creating Telegram application with timeouts: read={read_timeout}s, "
@@ -187,24 +188,19 @@ class BotApplication(ServiceInterface):
             local_api_url = local_bot_api_url()
             if local_api_url:
                 builder = (
-                    builder.base_url(f"{local_api_url}/bot")
-                    .base_file_url(f"{local_api_url}/file/bot")
-                    .local_mode(True)
+                    builder.base_url(f"{local_api_url}/bot").base_file_url(f"{local_api_url}/file/bot").local_mode(True)
                 )
                 logger.info(f"Using local Telegram Bot API server at {local_api_url}")
 
             try:
                 from telegram.request import HTTPXRequest
 
-                timeout_config = httpx.Timeout(
-                    connect=connect_timeout,
-                    read=read_timeout,
-                    write=write_timeout,
-                    pool=connect_timeout,
-                )
                 custom_request = HTTPXRequest(
                     connection_pool_size=pool_size,
-                    timeout=timeout_config,
+                    connect_timeout=connect_timeout,
+                    read_timeout=read_timeout,
+                    write_timeout=write_timeout,
+                    pool_timeout=connect_timeout,
                 )
                 builder = builder.request(custom_request)
             except (ImportError, AttributeError, TypeError) as e:
@@ -223,13 +219,13 @@ class BotApplication(ServiceInterface):
 
     async def _register_core_instances(self) -> None:
         """Register Telegram instances in the service registry and bot_data."""
-        self.service_registry.register_instance('telegram_bot', self.bot)
-        self.service_registry.register_instance('telegram_app', self.telegram_app)
-        self.service_registry.register_instance('bot_application', self)
+        self.service_registry.register_instance("telegram_bot", self.bot)
+        self.service_registry.register_instance("telegram_app", self.telegram_app)
+        self.service_registry.register_instance("bot_application", self)
 
-        if self.telegram_app and hasattr(self.telegram_app, 'bot_data'):
+        if self.telegram_app and hasattr(self.telegram_app, "bot_data"):
             try:
-                self.telegram_app.bot_data['service_registry'] = self.service_registry
+                self.telegram_app.bot_data["service_registry"] = self.service_registry
             except (TypeError, AttributeError):
                 logger.warning("Could not store service registry in bot_data")
 
@@ -238,7 +234,7 @@ class BotApplication(ServiceInterface):
     async def _register_specialized_handlers(self) -> None:
         """Register all Telegram handlers, scheduled jobs, and privacy cache."""
         try:
-            handler_registry = self.service_registry.get_service('handler_registry')
+            handler_registry = self.service_registry.get_service("handler_registry")
             await handler_registry.register_all_handlers(self.telegram_app)
             logger.info("All handlers registered successfully")
         except Exception as e:
@@ -254,7 +250,7 @@ class BotApplication(ServiceInterface):
 
         if await load_privacy_settings():
             return
-        job_queue = getattr(self.telegram_app, 'job_queue', None)
+        job_queue = getattr(self.telegram_app, "job_queue", None)
         if job_queue is None:
             logger.warning("JobQueue is not available, private mode settings will not be retried")
             return
@@ -269,7 +265,8 @@ class BotApplication(ServiceInterface):
         """Schedule the recurring daily-recap job."""
         try:
             from modules.recap import recap_tick
-            job_queue = getattr(self.telegram_app, 'job_queue', None)
+
+            job_queue = getattr(self.telegram_app, "job_queue", None)
             if job_queue is None:
                 logger.warning("JobQueue is not available, daily recap will not run")
                 return
@@ -297,11 +294,13 @@ class BotApplication(ServiceInterface):
             await self.telegram_app.start()
 
             from modules.bot_commands_menu import publish_command_menu
+
             await publish_command_menu(self.telegram_app.bot)
 
             # Schedule weekly report job (Saturday 23:00 Kyiv time)
             try:
                 from modules.report_command import weekly_report_callback
+
                 if self.telegram_app.job_queue:
                     self.telegram_app.job_queue.run_daily(
                         callback=weekly_report_callback,
@@ -339,9 +338,7 @@ class BotApplication(ServiceInterface):
 
         if attempts < self._max_recovery_attempts:
             self._recovery_attempts[recovery_key] = attempts + 1
-            logger.info(
-                f"Attempting polling recovery (attempt {attempts + 1}/{self._max_recovery_attempts})"
-            )
+            logger.info(f"Attempting polling recovery (attempt {attempts + 1}/{self._max_recovery_attempts})")
             await asyncio.sleep(5 * (attempts + 1))
 
             if self._state not in (ApplicationState.STOPPING, ApplicationState.STOPPED):
@@ -361,25 +358,25 @@ class BotApplication(ServiceInterface):
 
         logger.info("Stopping Telegram application...")
         try:
-            updater = getattr(self.telegram_app, 'updater', None)
+            updater = getattr(self.telegram_app, "updater", None)
             if updater and updater.running:
                 try:
                     await asyncio.wait_for(updater.stop(), timeout=5.0)
                     logger.info("Telegram updater stopped")
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     logger.warning("Telegram updater stop timed out")
 
             if self.telegram_app.running:
                 try:
                     await asyncio.wait_for(self.telegram_app.stop(), timeout=5.0)
                     logger.info("Telegram application stopped")
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     logger.warning("Telegram application stop timed out")
 
             try:
                 await asyncio.wait_for(self.telegram_app.shutdown(), timeout=5.0)
                 logger.info("Telegram application shutdown completed")
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 logger.warning("Telegram application shutdown timed out")
         except Exception as e:
             logger.error(f"Error stopping Telegram application: {e}")
@@ -388,19 +385,19 @@ class BotApplication(ServiceInterface):
         """Send a MarkdownV2 status message to the configured error channel."""
         if not self._error_channel_available or not Config.ERROR_CHANNEL_ID or not self.bot:
             return
-        if ':' in Config.ERROR_CHANNEL_ID:
-            channel_id, topic_id = Config.ERROR_CHANNEL_ID.split(':', 1)
+        if ":" in Config.ERROR_CHANNEL_ID:
+            channel_id, topic_id = Config.ERROR_CHANNEL_ID.split(":", 1)
             await self.bot.send_message(
                 chat_id=channel_id,
                 text=text,
-                parse_mode='MarkdownV2',
+                parse_mode="MarkdownV2",
                 message_thread_id=int(topic_id),
             )
         else:
             await self.bot.send_message(
                 chat_id=Config.ERROR_CHANNEL_ID,
                 text=text,
-                parse_mode='MarkdownV2',
+                parse_mode="MarkdownV2",
             )
 
     async def _send_startup_notification(self) -> None:
@@ -409,7 +406,7 @@ class BotApplication(ServiceInterface):
             if not self._error_channel_available or not Config.ERROR_CHANNEL_ID or not self.bot:
                 return
 
-            startup_time = datetime.now(KYIV_TZ).strftime('%Y-%m-%d %H:%M:%S %Z')
+            startup_time = datetime.now(KYIV_TZ).strftime("%Y-%m-%d %H:%M:%S %Z")
             services = self.service_registry.get_registered_services()
             startup_message = (
                 "🚀 *Bot Started Successfully*\n\n"
@@ -430,12 +427,8 @@ class BotApplication(ServiceInterface):
                 return
             self._shutdown_notification_sent = True
 
-            shutdown_time = datetime.now(KYIV_TZ).strftime('%Y-%m-%d %H:%M:%S %Z')
-            shutdown_message = (
-                "🛑 *Bot Shutdown*\n\n"
-                f"*Time:* `{shutdown_time}`\n"
-                f"*Status:* `Offline`"
-            )
+            shutdown_time = datetime.now(KYIV_TZ).strftime("%Y-%m-%d %H:%M:%S %Z")
+            shutdown_message = f"🛑 *Bot Shutdown*\n\n*Time:* `{shutdown_time}`\n*Status:* `Offline`"
             if self._initialization_errors:
                 shutdown_message += f"\n*Errors:* `{len(self._initialization_errors)}`"
 
@@ -464,19 +457,20 @@ class BotApplication(ServiceInterface):
         return self._state
 
     @property
-    def initialization_errors(self) -> List[str]:
+    def initialization_errors(self) -> list[str]:
         """Get any initialization errors that occurred."""
         return self._initialization_errors.copy()
 
 
 def _polling_error_callback(error: Exception) -> None:
     """Log getUpdates failures concisely; PTB keeps retrying on its own."""
-    from telegram.error import Conflict, NetworkError, BadRequest
+    from telegram.error import BadRequest, Conflict, NetworkError
 
     if isinstance(error, Conflict):
         logger.error(
             "Telegram polling conflict: another process is polling with this bot token "
-            "(local run or overlapping container?). Polling retries automatically. %s", error
+            "(local run or overlapping container?). Polling retries automatically. %s",
+            error,
         )
     elif isinstance(error, NetworkError) and not isinstance(error, BadRequest):
         logger.warning("Transient error while polling Telegram: %s", error)

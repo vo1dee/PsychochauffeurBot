@@ -6,7 +6,7 @@ Contains handlers for text, sticker, location, and voice messages.
 
 import asyncio
 import logging
-from typing import Any, List, Optional
+from typing import Any
 from urllib.parse import urlparse
 
 from telegram import Update
@@ -15,19 +15,19 @@ from telegram.ext import ContextTypes
 
 # Service registry will be accessed through context
 from modules import privacy
-from modules.logger import general_logger, error_logger
+from modules.chat_action import chat_action as _chat_action
 from modules.const import Stickers
-from modules.user_management import restrict_user
+from modules.gpt import gpt_response
+from modules.logger import error_logger, general_logger
 from modules.message_processor import (
-    needs_gpt_response,
-    update_message_history,
     get_previous_message,
+    needs_gpt_response,
     process_message_content,
     should_restrict_user,
+    update_message_history,
 )
-from modules.gpt import gpt_response
-from modules.chat_action import chat_action as _chat_action
 from modules.url_processor import extract_urls
+from modules.user_management import restrict_user
 
 logger = logging.getLogger(__name__)
 
@@ -74,11 +74,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 
     # Get service registry from bot application
     service_registry = None
-    if (
-        hasattr(context, "application")
-        and context.application
-        and hasattr(context.application, "bot_data")
-    ):
+    if hasattr(context, "application") and context.application and hasattr(context.application, "bot_data"):
         # Type annotation to help mypy understand the context structure
         app: Any = context.application
         if hasattr(app, "bot_data"):
@@ -100,13 +96,10 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             "text": message_text,
             "is_user": True,
             "user_id": user_id,
-            "author": update.message.from_user.first_name
-            or update.message.from_user.username,
+            "author": update.message.from_user.first_name or update.message.from_user.username,
             "message_id": update.message.message_id,
             "reply_to_message_id": (
-                update.message.reply_to_message.message_id
-                if update.message.reply_to_message
-                else None
+                update.message.reply_to_message.message_id if update.message.reply_to_message else None
             ),
             "timestamp": update.message.date,
         },
@@ -121,17 +114,11 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
                 chat_id=str(update.effective_chat.id),
                 chat_type=update.effective_chat.type,
             )
-            cb_overrides = (
-                chat_cfg.get("config_modules", {})
-                .get("chat_behavior", {})
-                .get("overrides", {})
-            )
+            cb_overrides = chat_cfg.get("config_modules", {}).get("chat_behavior", {}).get("overrides", {})
             ban_words = cb_overrides.get("ban_words", [])
             ban_symbols = cb_overrides.get("ban_symbols", [])
         except Exception as cfg_err:
-            error_logger.warning(
-                f"Failed to load chat behavior config: {cfg_err}", exc_info=True
-            )
+            error_logger.warning(f"Failed to load chat behavior config: {cfg_err}", exc_info=True)
     if should_restrict_user(message_text, ban_words=ban_words, ban_symbols=ban_symbols):
         await restrict_user(update, context)
         return
@@ -161,17 +148,11 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     if modified_links and update.effective_chat and update.effective_user:
         from modules.event_tracker import record_bot_event
 
-        asyncio.ensure_future(
-            record_bot_event(
-                "url_modification", update.effective_chat.id, update.effective_user.id
-            )
-        )
+        asyncio.ensure_future(record_bot_event("url_modification", update.effective_chat.id, update.effective_user.id))
 
     # If all modified links are AliExpress, skip sending the "modified link" message
     if modified_links and all(
-        (lambda host: host == "aliexpress.com" or host.endswith(".aliexpress.com"))(
-            urlparse(link).hostname or ""
-        )
+        (lambda host: host == "aliexpress.com" or host.endswith(".aliexpress.com"))(urlparse(link).hostname or "")
         for link in modified_links
     ):
         return
@@ -212,9 +193,7 @@ async def _handle_translation_command(update: Update, user_id: int) -> None:
 
     if not previous_message:
         if update.message:
-            await update.message.reply_text(
-                "Немає попереднього повідомлення для перекладу."
-            )
+            await update.message.reply_text("Немає попереднього повідомлення для перекладу.")
         return
 
     from modules.keyboard_translator import auto_translate_text
@@ -246,11 +225,7 @@ async def handle_random_gpt_response(
 
     # Get service registry from bot application
     service_registry = None
-    if (
-        hasattr(context, "application")
-        and context.application
-        and hasattr(context.application, "bot_data")
-    ):
+    if hasattr(context, "application") and context.application and hasattr(context.application, "bot_data"):
         # Type annotation to help mypy understand the context structure
         app: Any = context.application
         if hasattr(app, "bot_data"):
@@ -267,9 +242,7 @@ async def handle_random_gpt_response(
         logger.warning(f"Service not available: {e}")
         return
 
-    config = await config_manager.get_config(
-        chat_id=chat_id, chat_type=chat_type, module_name="chat_behavior"
-    )
+    config = await config_manager.get_config(chat_id=chat_id, chat_type=chat_type, module_name="chat_behavior")
 
     # Check if chat_behavior module is enabled
     module_enabled = config.get("enabled", False)
@@ -308,19 +281,15 @@ async def handle_random_gpt_response(
     else:
         # Log why random responses are disabled
         if not module_enabled:
-            general_logger.debug(
-                f"Random responses disabled: chat_behavior module not enabled in chat {chat_id}"
-            )
+            general_logger.debug(f"Random responses disabled: chat_behavior module not enabled in chat {chat_id}")
         elif not random_enabled:
-            general_logger.debug(
-                f"Random responses disabled: random_response_settings not enabled in chat {chat_id}"
-            )
+            general_logger.debug(f"Random responses disabled: random_response_settings not enabled in chat {chat_id}")
 
 
 async def process_urls(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
-    urls: List[str],
+    urls: list[str],
     message_text: str,
 ) -> None:
     """Process URLs in the message."""
@@ -334,23 +303,22 @@ async def process_urls(
         username = None  # 1:1 chat or private mode (/private): no name in the reply
 
     if urls:
-        await construct_and_send_message(
-            chat_id, username, message_text, urls, update, context
-        )
+        await construct_and_send_message(chat_id, username, message_text, urls, update, context)
 
 
 async def construct_and_send_message(
     chat_id: int,
-    username: Optional[str],
+    username: str | None,
     cleaned_message_text: str,
-    modified_links: List[str],
+    modified_links: list[str],
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
 ) -> None:
     """Construct and send a message with modified links."""
     try:
-        from modules.keyboards import create_link_keyboard
         from telegram.constants import ParseMode
+
+        from modules.keyboards import create_link_keyboard
 
         # Escape markdown characters
         special_chars = [
@@ -411,19 +379,13 @@ async def construct_and_send_message(
             f"Failed to send message: {str(e)}",
             extra={
                 "chat_id": update.effective_chat.id if update.effective_chat else "N/A",
-                "username": (
-                    update.effective_user.username if update.effective_user else "N/A"
-                ),
-                "chat_title": (
-                    update.effective_chat.title if update.effective_chat else "N/A"
-                ),
+                "username": (update.effective_user.username if update.effective_user else "N/A"),
+                "chat_title": (update.effective_chat.title if update.effective_chat else "N/A"),
             },
             exc_info=True,
         )
         if update.message:
-            await update.message.reply_text(
-                "❌ Error occurred. This has been reported to the developer."
-            )
+            await update.message.reply_text("❌ Error occurred. This has been reported to the developer.")
         raise
 
 
@@ -433,9 +395,7 @@ async def handle_sticker(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         return
 
     sticker = update.message.sticker
-    general_logger.info(
-        f"Received sticker: {sticker.file_id} ({sticker.file_unique_id})"
-    )
+    general_logger.info(f"Received sticker: {sticker.file_id} ({sticker.file_unique_id})")
 
     # Check if this is a restriction sticker
     if sticker.file_unique_id in [
@@ -455,48 +415,34 @@ async def handle_location(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
         return
 
     location = update.message.location
-    general_logger.info(
-        f"Received location: lat={location.latitude}, lon={location.longitude}"
-    )
+    general_logger.info(f"Received location: lat={location.latitude}, lon={location.longitude}")
 
     try:
         # Reply with the location sticker
         await update.message.reply_sticker(sticker=Stickers.LOCATION)
-        general_logger.info(f"Sent location sticker in response to location message")
+        general_logger.info("Sent location sticker in response to location message")
     except Exception as e:
         error_logger.error(
             f"Failed to send location sticker: {e}",
             extra={
                 "chat_id": update.effective_chat.id if update.effective_chat else "N/A",
-                "username": (
-                    update.effective_user.username if update.effective_user else "N/A"
-                ),
-                "chat_title": (
-                    update.effective_chat.title if update.effective_chat else "N/A"
-                ),
+                "username": (update.effective_user.username if update.effective_user else "N/A"),
+                "chat_title": (update.effective_chat.title if update.effective_chat else "N/A"),
             },
             exc_info=True,
         )
         if update.message:
-            await update.message.reply_text(
-                "❌ Error occurred. This has been reported to the developer."
-            )
+            await update.message.reply_text("❌ Error occurred. This has been reported to the developer.")
 
 
-async def handle_voice_or_video_note(
-    update: Update, context: ContextTypes.DEFAULT_TYPE
-) -> None:
+async def handle_voice_or_video_note(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Handle voice and video note messages."""
     if not update.effective_chat or not update.message:
         return
 
     try:
         service_registry = None
-        if (
-            hasattr(context, "application")
-            and context.application
-            and hasattr(context.application, "bot_data")
-        ):
+        if hasattr(context, "application") and context.application and hasattr(context.application, "bot_data"):
             app: Any = context.application
             if hasattr(app, "bot_data"):
                 service_registry = app.bot_data.get("service_registry")

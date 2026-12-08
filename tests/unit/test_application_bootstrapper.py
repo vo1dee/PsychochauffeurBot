@@ -26,13 +26,13 @@ class TestApplicationBootstrapper:
         assert bootstrapper._shutdown_event is not None
 
     @pytest.mark.asyncio
-    async def test_configure_services_success(
-        self, bootstrapper: ApplicationBootstrapper
-    ) -> None:
+    async def test_configure_services_success(self, bootstrapper: ApplicationBootstrapper) -> None:
         """Test direct wiring of all core services into ServiceRegistry."""
         mock_compat = AsyncMock()
-        with patch("modules.application_bootstrapper.ConfigManagerV2.create", new=AsyncMock()), \
-             patch("modules.application_bootstrapper.get_shared_config_manager", return_value=mock_compat):
+        with (
+            patch("modules.application_bootstrapper.ConfigManagerV2.create", new=AsyncMock()),
+            patch("modules.application_bootstrapper.get_shared_config_manager", return_value=mock_compat),
+        ):
             registry = await bootstrapper.configure_services()
 
         assert isinstance(registry, ServiceRegistry)
@@ -62,16 +62,17 @@ class TestApplicationBootstrapper:
             await bootstrapper.configure_services()
 
     @pytest.mark.asyncio
-    async def test_start_application_success(
-        self, bootstrapper: ApplicationBootstrapper
-    ) -> None:
+    async def test_start_application_success(self, bootstrapper: ApplicationBootstrapper) -> None:
         mock_service_registry = Mock(spec=ServiceRegistry)
         mock_bot_application = AsyncMock()
         mock_service_registry.get_service.return_value = mock_bot_application
 
-        with patch.object(bootstrapper, "configure_services", return_value=mock_service_registry) as mock_configure, \
-             patch.object(bootstrapper, "setup_signal_handlers") as mock_signals, \
-             patch.object(bootstrapper, "_start_config_web_ui", new=AsyncMock()):
+        with (
+            patch.object(bootstrapper, "configure_services", return_value=mock_service_registry) as mock_configure,
+            patch.object(bootstrapper, "setup_signal_handlers") as mock_signals,
+            patch.object(bootstrapper, "_start_config_web_ui", new=AsyncMock()),
+        ):
+
             async def mock_start():
                 bootstrapper._running = False
 
@@ -86,9 +87,7 @@ class TestApplicationBootstrapper:
             assert bootstrapper.bot_application == mock_bot_application
 
     @pytest.mark.asyncio
-    async def test_start_application_already_running(
-        self, bootstrapper: ApplicationBootstrapper
-    ) -> None:
+    async def test_start_application_already_running(self, bootstrapper: ApplicationBootstrapper) -> None:
         bootstrapper._running = True
 
         with patch.object(bootstrapper, "configure_services") as mock_configure:
@@ -96,35 +95,33 @@ class TestApplicationBootstrapper:
             mock_configure.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_start_application_configuration_failure(
-        self, bootstrapper: ApplicationBootstrapper
-    ) -> None:
-        with patch.object(bootstrapper, "configure_services", side_effect=Exception("Config failed")), \
-             patch.object(bootstrapper, "shutdown_application", new=AsyncMock()) as mock_shutdown:
+    async def test_start_application_configuration_failure(self, bootstrapper: ApplicationBootstrapper) -> None:
+        with (
+            patch.object(bootstrapper, "configure_services", side_effect=Exception("Config failed")),
+            patch.object(bootstrapper, "shutdown_application", new=AsyncMock()) as mock_shutdown,
+        ):
             with pytest.raises(RuntimeError, match="Application startup failed"):
                 await bootstrapper.start_application()
             mock_shutdown.assert_called_once()
 
     @pytest.mark.asyncio
-    async def test_start_application_initialization_failure(
-        self, bootstrapper: ApplicationBootstrapper
-    ) -> None:
+    async def test_start_application_initialization_failure(self, bootstrapper: ApplicationBootstrapper) -> None:
         mock_service_registry = Mock(spec=ServiceRegistry)
         mock_bot_application = AsyncMock()
         mock_bot_application.initialize.side_effect = Exception("Init failed")
         mock_service_registry.get_service.return_value = mock_bot_application
 
-        with patch.object(bootstrapper, "configure_services", return_value=mock_service_registry), \
-             patch.object(bootstrapper, "setup_signal_handlers"), \
-             patch.object(bootstrapper, "shutdown_application", new=AsyncMock()) as mock_shutdown:
+        with (
+            patch.object(bootstrapper, "configure_services", return_value=mock_service_registry),
+            patch.object(bootstrapper, "setup_signal_handlers"),
+            patch.object(bootstrapper, "shutdown_application", new=AsyncMock()) as mock_shutdown,
+        ):
             with pytest.raises(RuntimeError, match="Application startup failed"):
                 await bootstrapper.start_application()
             mock_shutdown.assert_called_once()
 
     @pytest.mark.asyncio
-    async def test_setup_signal_handlers(
-        self, bootstrapper: ApplicationBootstrapper
-    ) -> None:
+    async def test_setup_signal_handlers(self, bootstrapper: ApplicationBootstrapper) -> None:
         with patch("signal.signal") as mock_signal:
             bootstrapper.setup_signal_handlers()
 
@@ -135,9 +132,7 @@ class TestApplicationBootstrapper:
             assert hasattr(bootstrapper, "_signal_handler_func")
 
     @pytest.mark.asyncio
-    async def test_shutdown_application_success(
-        self, bootstrapper: ApplicationBootstrapper
-    ) -> None:
+    async def test_shutdown_application_success(self, bootstrapper: ApplicationBootstrapper) -> None:
         bootstrapper._running = True
         mock_bot_application = AsyncMock()
         mock_service_registry = Mock(spec=ServiceRegistry)
@@ -158,17 +153,13 @@ class TestApplicationBootstrapper:
         assert not bootstrapper.is_running
 
     @pytest.mark.asyncio
-    async def test_shutdown_application_not_running(
-        self, bootstrapper: ApplicationBootstrapper
-    ) -> None:
+    async def test_shutdown_application_not_running(self, bootstrapper: ApplicationBootstrapper) -> None:
         assert not bootstrapper._running
         await bootstrapper.shutdown_application()
         assert not bootstrapper.is_running
 
     @pytest.mark.asyncio
-    async def test_shutdown_application_bot_failure(
-        self, bootstrapper: ApplicationBootstrapper
-    ) -> None:
+    async def test_shutdown_application_bot_failure(self, bootstrapper: ApplicationBootstrapper) -> None:
         bootstrapper._running = True
         mock_bot_application = AsyncMock()
         mock_bot_application.shutdown.side_effect = Exception("Shutdown failed")
@@ -186,15 +177,11 @@ class TestApplicationBootstrapper:
         assert not bootstrapper.is_running
 
     @pytest.mark.asyncio
-    async def test_shutdown_application_registry_failure(
-        self, bootstrapper: ApplicationBootstrapper
-    ) -> None:
+    async def test_shutdown_application_registry_failure(self, bootstrapper: ApplicationBootstrapper) -> None:
         bootstrapper._running = True
         mock_bot_application = AsyncMock()
         mock_service_registry = Mock(spec=ServiceRegistry)
-        mock_service_registry.shutdown_services = AsyncMock(
-            side_effect=Exception("Registry shutdown failed")
-        )
+        mock_service_registry.shutdown_services = AsyncMock(side_effect=Exception("Registry shutdown failed"))
         mock_service_registry.is_registered.return_value = False
         bootstrapper.bot_application = mock_bot_application
         bootstrapper.service_registry = mock_service_registry

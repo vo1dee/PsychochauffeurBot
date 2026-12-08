@@ -12,7 +12,7 @@ from unittest.mock import Mock, patch
 
 import pytest
 
-from modules.const import Config, KYIV_TZ
+from modules.const import KYIV_TZ, Config
 from modules.utils import ScreenshotManager
 
 
@@ -43,9 +43,11 @@ class TestScreenshotManager:
         assert screenshot_manager.FRESHNESS_THRESHOLD_HOURS == 6
 
     def test_check_wkhtmltoimage_availability_success(self, screenshot_manager):
-        with patch("os.path.exists", return_value=True), \
-             patch("os.access", return_value=True), \
-             patch("subprocess.run") as mock_run:
+        with (
+            patch("os.path.exists", return_value=True),
+            patch("os.access", return_value=True),
+            patch("subprocess.run") as mock_run,
+        ):
             mock_run.return_value.returncode = 0
             mock_run.return_value.stdout = "wkhtmltoimage 0.12.6"
             assert screenshot_manager._check_wkhtmltoimage_availability() is True
@@ -55,8 +57,7 @@ class TestScreenshotManager:
         with patch("os.path.exists", return_value=False):
             assert screenshot_manager._check_wkhtmltoimage_availability() is False
 
-        with patch("os.path.exists", return_value=True), \
-             patch("os.access", return_value=False):
+        with patch("os.path.exists", return_value=True), patch("os.access", return_value=False):
             assert screenshot_manager._check_wkhtmltoimage_availability() is False
 
         for exc in (
@@ -64,9 +65,11 @@ class TestScreenshotManager:
             subprocess.CalledProcessError(1, "cmd", stderr="error"),
             subprocess.TimeoutExpired("cmd", 10),
         ):
-            with patch("os.path.exists", return_value=True), \
-                 patch("os.access", return_value=True), \
-                 patch("subprocess.run", side_effect=exc):
+            with (
+                patch("os.path.exists", return_value=True),
+                patch("os.access", return_value=True),
+                patch("subprocess.run", side_effect=exc),
+            ):
                 assert screenshot_manager._check_wkhtmltoimage_availability() is False
 
     @pytest.mark.asyncio
@@ -104,11 +107,13 @@ class TestScreenshotManager:
     async def test_take_screenshot_simple_success(self, screenshot_manager):
         output_path = os.path.join(Config.SCREENSHOT_DIR, "test_screenshot.png")
         screenshot_manager.config = Mock()
-        with patch("imgkit.from_url") as mock_imgkit, \
-             patch("os.path.exists", return_value=True), \
-             patch("os.path.getsize", return_value=5000), \
-             patch("os.rename"), \
-             patch("modules.utils.asyncio.sleep", return_value=None):
+        with (
+            patch("imgkit.from_url") as mock_imgkit,
+            patch("os.path.exists", return_value=True),
+            patch("os.path.getsize", return_value=5000),
+            patch("os.rename"),
+            patch("modules.utils.asyncio.sleep", return_value=None),
+        ):
             result = await screenshot_manager.take_screenshot_simple("https://example.com", output_path)
             assert result == output_path
             mock_imgkit.assert_called_once()
@@ -129,10 +134,12 @@ class TestScreenshotManager:
     @pytest.mark.asyncio
     async def test_take_screenshot_success(self, screenshot_manager):
         output_path = os.path.join(Config.SCREENSHOT_DIR, "test_screenshot.png")
-        with patch.object(screenshot_manager, "_check_wkhtmltoimage_availability", return_value=True), \
-             patch.object(screenshot_manager, "ensure_screenshot_directory", return_value=True), \
-             patch.object(screenshot_manager, "take_screenshot_simple", return_value=output_path), \
-             patch.object(screenshot_manager, "_validate_screenshot_content", return_value=True):
+        with (
+            patch.object(screenshot_manager, "_check_wkhtmltoimage_availability", return_value=True),
+            patch.object(screenshot_manager, "ensure_screenshot_directory", return_value=True),
+            patch.object(screenshot_manager, "take_screenshot_simple", return_value=output_path),
+            patch.object(screenshot_manager, "_validate_screenshot_content", return_value=True),
+        ):
             assert await screenshot_manager.take_screenshot("https://example.com", output_path) == output_path
 
     @pytest.mark.asyncio
@@ -149,8 +156,10 @@ class TestScreenshotManager:
 
     @pytest.mark.asyncio
     async def test_take_screenshot_directory_creation_fails(self, screenshot_manager):
-        with patch.object(screenshot_manager, "_check_wkhtmltoimage_availability", return_value=True), \
-             patch.object(screenshot_manager, "ensure_screenshot_directory", return_value=False):
+        with (
+            patch.object(screenshot_manager, "_check_wkhtmltoimage_availability", return_value=True),
+            patch.object(screenshot_manager, "ensure_screenshot_directory", return_value=False),
+        ):
             assert await screenshot_manager.take_screenshot("https://example.com", "out.png") is None
 
     def test_validate_screenshot_content_rejects_corrupted_and_small(self, screenshot_manager):
@@ -167,7 +176,5 @@ class TestScreenshotManager:
 
     @pytest.mark.asyncio
     async def test_concurrent_directory_creation(self, screenshot_manager):
-        results = await asyncio.gather(
-            *(screenshot_manager.ensure_screenshot_directory() for _ in range(5))
-        )
+        results = await asyncio.gather(*(screenshot_manager.ensure_screenshot_directory() for _ in range(5)))
         assert all(results)

@@ -1,12 +1,13 @@
-import pytest
 from unittest.mock import AsyncMock, MagicMock
 
+import pytest
+
 from modules.url_processor import (
+    contains_aliexpress_url,
     extract_urls,
     is_aliexpress_url,
-    contains_aliexpress_url,
-    send_aliexpress_sticker_if_needed,
     modify_url,
+    send_aliexpress_sticker_if_needed,
 )
 
 

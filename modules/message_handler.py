@@ -46,7 +46,7 @@ async def handle_message_logging(update: Update, context: ContextTypes.DEFAULT_T
 
 def setup_message_handlers(application: Application[Any, Any, Any, Any, Any, Any]) -> None:
     """Register the group -1 non-blocking message logging handler."""
-    if hasattr(application, '_message_logging_handler_set'):
+    if application.bot_data.get("_message_logging_handler_set"):
         logger.warning("Message logging handler already registered, skipping duplicate registration")
         return
 
@@ -54,7 +54,7 @@ def setup_message_handlers(application: Application[Any, Any, Any, Any, Any, Any
         MessageHandler(filters.ALL, handle_message_logging, block=False),
         group=-1,
     )
-    application._message_logging_handler_set = True
+    application.bot_data["_message_logging_handler_set"] = True
 
 
 async def _maybe_react_to_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -66,16 +66,16 @@ async def _maybe_react_to_message(update: Update, context: ContextTypes.DEFAULT_
     chat_type = update.effective_chat.type
 
     service_registry = None
-    if hasattr(context, 'application') and context.application and hasattr(context.application, 'bot_data'):
+    if hasattr(context, "application") and context.application and hasattr(context.application, "bot_data"):
         app: Any = context.application
-        if hasattr(app, 'bot_data'):
-            service_registry = app.bot_data.get('service_registry')
+        if hasattr(app, "bot_data"):
+            service_registry = app.bot_data.get("service_registry")
 
     if not service_registry:
         return
 
     try:
-        config_manager = service_registry.get_service('config_manager')
+        config_manager = service_registry.get_service("config_manager")
         chat_title = update.effective_chat.title if update.effective_chat else None
         config = await config_manager.get_config(chat_id, chat_type, chat_name=chat_title)
         reactions_config = config.get("config_modules", {}).get("reactions", {})
@@ -94,9 +94,7 @@ async def _maybe_react_to_message(update: Update, context: ContextTypes.DEFAULT_
 
     from_user = update.message.from_user
     username_match = (
-        from_user is not None
-        and from_user.username is not None
-        and from_user.username.lower() in target_usernames
+        from_user is not None and from_user.username is not None and from_user.username.lower() in target_usernames
     )
 
     keyword_match = False

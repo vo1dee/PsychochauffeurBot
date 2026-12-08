@@ -24,10 +24,12 @@ class TestFindUrls:
         assert urls == ["https://example.com/a", "https://news.site/b"]
 
     def test_same_tweet_on_different_mirrors_counts_once(self):
-        urls = link_reader.find_urls([
-            "https://x.com/IntCyberDigest/status/2129580872013844522?a=ynG&s=20",
-            "@vo1dee хотів відправити:\nhttps://fixupx.com/IntCyberDigest/status/2129580872013844522",
-        ])
+        urls = link_reader.find_urls(
+            [
+                "https://x.com/IntCyberDigest/status/2129580872013844522?a=ynG&s=20",
+                "@vo1dee хотів відправити:\nhttps://fixupx.com/IntCyberDigest/status/2129580872013844522",
+            ]
+        )
         assert urls == ["https://x.com/IntCyberDigest/status/2129580872013844522?a=ynG&s=20"]
 
     def test_limit(self):
@@ -121,10 +123,19 @@ class TestFormatTweets:
 
 class TestPublicUrls:
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("url", [
-        "http://127.0.0.1/admin", "http://localhost:8080/", "http://10.0.0.5/", "http://192.168.1.1/",
-        "http://169.254.169.254/latest/meta-data/", "http://[::1]/", "ftp://example.com/", "http://printer.local/",
-    ])
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "http://127.0.0.1/admin",
+            "http://localhost:8080/",
+            "http://10.0.0.5/",
+            "http://192.168.1.1/",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://[::1]/",
+            "ftp://example.com/",
+            "http://printer.local/",
+        ],
+    )
     async def test_refuses_private_hosts(self, url):
         assert not await link_reader.is_public_url(url)
 
@@ -143,8 +154,10 @@ class TestFetchHtml:
         def handler(request):
             return httpx.Response(200, headers={"content-type": "text/html"}, text="<p>hi</p>")
 
-        with patch.object(link_reader.httpx, "AsyncClient", _mock_client(handler)), \
-                patch.object(link_reader, "is_public_url", AsyncMock(return_value=True)):
+        with (
+            patch.object(link_reader.httpx, "AsyncClient", _mock_client(handler)),
+            patch.object(link_reader, "is_public_url", AsyncMock(return_value=True)),
+        ):
             assert await link_reader.fetch_html("https://example.com/") == "<p>hi</p>"
 
     @pytest.mark.asyncio
@@ -158,8 +171,10 @@ class TestFetchHtml:
         async def public(url):
             return "127.0.0.1" not in url
 
-        with patch.object(link_reader.httpx, "AsyncClient", _mock_client(handler)), \
-                patch.object(link_reader, "is_public_url", public):
+        with (
+            patch.object(link_reader.httpx, "AsyncClient", _mock_client(handler)),
+            patch.object(link_reader, "is_public_url", public),
+        ):
             assert await link_reader.fetch_html("https://example.com/go") is None
         assert requested == ["https://example.com/go"]
 
@@ -168,8 +183,10 @@ class TestFetchHtml:
         def handler(request):
             return httpx.Response(200, headers={"content-type": "image/png"}, content=b"\x89PNG")
 
-        with patch.object(link_reader.httpx, "AsyncClient", _mock_client(handler)), \
-                patch.object(link_reader, "is_public_url", AsyncMock(return_value=True)):
+        with (
+            patch.object(link_reader.httpx, "AsyncClient", _mock_client(handler)),
+            patch.object(link_reader, "is_public_url", AsyncMock(return_value=True)),
+        ):
             assert await link_reader.fetch_html("https://example.com/pic") is None
 
 
@@ -180,11 +197,15 @@ class TestLinkedContentContext:
 
     @pytest.mark.asyncio
     async def test_routes_tweets_and_pages(self):
-        with patch.object(link_reader, "fetch_x_post_text", AsyncMock(return_value="Text: tweet body")), \
-                patch.object(link_reader, "fetch_url_text", AsyncMock(return_value="Title: Article")):
-            message = await link_reader.linked_content_context([
-                "https://fixupx.com/a/status/1 and https://news.example/story",
-            ])
+        with (
+            patch.object(link_reader, "fetch_x_post_text", AsyncMock(return_value="Text: tweet body")),
+            patch.object(link_reader, "fetch_url_text", AsyncMock(return_value="Title: Article")),
+        ):
+            message = await link_reader.linked_content_context(
+                [
+                    "https://fixupx.com/a/status/1 and https://news.example/story",
+                ]
+            )
         assert message["role"] == "system"
         assert "Text: tweet body" in message["content"]
         assert "Title: Article" in message["content"]
@@ -213,12 +234,17 @@ async def test_gpt_reads_link_from_replied_bot_message():
     """The chat case: '@bot нам пізда?' in reply to the bot's fixupx repost."""
     reply = SimpleNamespace(
         text="@vo1dee хотів відправити:\nhttps://fixupx.com/IntCyberDigest/status/2129580872013844522",
-        caption=None, entities=None, caption_entities=None,
+        caption=None,
+        entities=None,
+        caption_entities=None,
     )
     update = MagicMock()
     update.message = SimpleNamespace(
-        text="@psychochauffeur_bot нам пізда?", caption=None, entities=None,
-        caption_entities=None, reply_to_message=reply,
+        text="@psychochauffeur_bot нам пізда?",
+        caption=None,
+        entities=None,
+        caption_entities=None,
+        reply_to_message=reply,
     )
     context_messages = [
         {"role": "system", "content": "Recent messages: https://unrelated.example/x"},
@@ -297,9 +323,11 @@ async def test_reddit_uses_oauth_api_when_configured(monkeypatch, reset_reddit_t
 async def test_reddit_skipped_without_credentials(monkeypatch, reset_reddit_token):
     monkeypatch.delenv("REDDIT_CLIENT_ID", raising=False)
     monkeypatch.delenv("REDDIT_CLIENT_SECRET", raising=False)
-    with patch.object(link_reader.httpx, "AsyncClient") as client, \
-         patch.object(link_reader, "fetch_html", new=AsyncMock()) as fetch_html, \
-         patch.object(link_reader.error_logger, "error") as log_error:
+    with (
+        patch.object(link_reader.httpx, "AsyncClient") as client,
+        patch.object(link_reader, "fetch_html", new=AsyncMock()) as fetch_html,
+        patch.object(link_reader.error_logger, "error") as log_error,
+    ):
         assert await link_reader.fetch_url_text(REDDIT_URL) is None
         assert await link_reader.fetch_url_text("https://www.reddit.com/r/ArcRaiders/") is None
     client.assert_not_called()

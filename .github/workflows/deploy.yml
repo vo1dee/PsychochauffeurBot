@@ -35,17 +35,26 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: astral-sh/setup-uv@v5
         with:
+          enable-cache: true
           python-version: "3.11"
-          cache: pip
-      - run: pip install -r requirements.txt -r requirements-dev.txt
+      - run: uv sync --frozen
       - name: Syntax check
-        run: python -m compileall -q main.py modules config_v2 scripts
-      - name: Fatal lint errors
-        run: flake8 --count --select=E9,F63,F7,F82 --show-source main.py modules config_v2 scripts
+        run: uv run python -m compileall -q main.py modules config_v2 scripts
+      - name: Lint (ruff)
+        run: uv run ruff check main.py modules config_v2 scripts tests
+      - name: Format check (ruff)
+        run: uv run ruff format --check main.py modules config_v2 scripts tests
+      - name: Type check (ty)
+        run: uv run ty check
       - name: Import smoke test
-        run: python -c "import main"
+        run: uv run python -c "import main"
+      - name: Secret scan (gitleaks)
+        run: |
+          curl -fsSL https://github.com/gitleaks/gitleaks/releases/download/v8.24.3/gitleaks_8.24.3_linux_x64.tar.gz \
+            | tar -xz -C "$RUNNER_TEMP" gitleaks
+          "$RUNNER_TEMP/gitleaks" dir --no-banner --redact .
 
   tests:
     name: Test suite
@@ -54,16 +63,16 @@ jobs:
     # A manual redeploy of an existing image builds nothing, so it needs no tests.
     if: github.event_name != 'workflow_dispatch' || inputs.image_tag == ''
     runs-on: ubuntu-latest
-    # The suite takes ~5 minutes; anything far longer is a hang.
+    # The suite takes ~30 seconds; anything far longer is a hang.
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: astral-sh/setup-uv@v5
         with:
+          enable-cache: true
           python-version: "3.11"
-          cache: pip
-      - run: pip install -r requirements.txt -r requirements-dev.txt
-      - run: pytest -c pytest.ini -q -o addopts=""
+      - run: uv sync --frozen
+      - run: uv run pytest -q
 
   changes:
     name: Detect changes

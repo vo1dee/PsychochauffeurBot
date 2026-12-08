@@ -13,9 +13,7 @@ async def test_timeout_error_names_exception_type_and_path() -> None:
         raise httpx.ReadTimeout("", request=request)
 
     client = D1ApiClient("https://d1.example", "token")
-    client._client = httpx.AsyncClient(
-        base_url="https://d1.example", transport=httpx.MockTransport(handler)
-    )
+    client._client = httpx.AsyncClient(base_url="https://d1.example", transport=httpx.MockTransport(handler))
     try:
         with pytest.raises(D1ApiError) as info:
             await client.save_message({"message_id": 1})

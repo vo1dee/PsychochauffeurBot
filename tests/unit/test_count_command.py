@@ -1,16 +1,21 @@
+from typing import Any
+from unittest.mock import AsyncMock, MagicMock, patch
+
 import pytest
-from unittest.mock import AsyncMock, patch, MagicMock
+
 from modules.count_command import count_command, missing_command
-import typing
-from typing import Any, Dict, List, Optional, Generator, Tuple
+
 
 class AsyncContextManagerMock:
     def __init__(self, value: Any) -> None:
         self.value = value
+
     async def __aenter__(self) -> None:
         return self.value
+
     async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
         return None
+
 
 @pytest.mark.asyncio
 async def test_count_command_missing_args() -> None:
@@ -23,6 +28,7 @@ async def test_count_command_missing_args() -> None:
     update.message.reply_text.assert_awaited_once()
     assert "вкажіть одне слово" in update.message.reply_text.await_args[0][0]
 
+
 @pytest.mark.asyncio
 async def test_count_command_nonalpha_word() -> None:
     update = MagicMock()
@@ -33,6 +39,7 @@ async def test_count_command_nonalpha_word() -> None:
     await count_command(update, context)
     update.message.reply_text.assert_awaited_once()
     assert "лише літери" in update.message.reply_text.await_args[0][0]
+
 
 @pytest.mark.asyncio
 async def test_count_command_db_error() -> None:
@@ -48,12 +55,9 @@ async def test_count_command_db_error() -> None:
             mock_log.assert_called()
             assert "помилка" in update.message.reply_text.await_args[0][0]
 
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize("count,expected", [
-    (0, "не зустрічалося"),
-    (1, "зустрілося 1 раз"),
-    (5, "зустрілося 5 разів")
-])
+@pytest.mark.parametrize("count,expected", [(0, "не зустрічалося"), (1, "зустрілося 1 раз"), (5, "зустрілося 5 разів")])
 async def test_count_command_valid(count: int, expected: str) -> None:
     update = MagicMock()
     update.effective_chat.id = 1
@@ -70,6 +74,7 @@ async def test_count_command_valid(count: int, expected: str) -> None:
             update.message.reply_text.assert_awaited()
             assert expected in update.message.reply_text.await_args[0][0]
 
+
 @pytest.mark.asyncio
 async def test_missing_command_missing_args() -> None:
     update = MagicMock()
@@ -81,6 +86,7 @@ async def test_missing_command_missing_args() -> None:
     update.message.reply_text.assert_awaited_once()
     assert "вкажіть username" in update.message.reply_text.await_args[0][0]
 
+
 @pytest.mark.asyncio
 async def test_missing_command_user_not_found_and_no_similar() -> None:
     update = MagicMock()
@@ -91,12 +97,13 @@ async def test_missing_command_user_not_found_and_no_similar() -> None:
     pool = MagicMock()
     conn = AsyncMock()
     pool.acquire = lambda: AsyncContextManagerMock(conn)
-    conn.fetch = AsyncMock(side_effect=[[ ], [ ]])  # user_rows empty, similar_users empty
+    conn.fetch = AsyncMock(side_effect=[[], []])  # user_rows empty, similar_users empty
     with patch("modules.database.Database.get_pool", new=AsyncMock(return_value=pool)):
         with patch("modules.chat_analysis.get_last_message_for_user_in_chat", new=AsyncMock(return_value=None)):
             await missing_command(update, context)
             update.message.reply_text.assert_awaited()
             assert "не знайдено в базі даних" in update.message.reply_text.await_args[0][0]
+
 
 @pytest.mark.asyncio
 async def test_missing_command_user_not_found_but_similar() -> None:
@@ -108,12 +115,13 @@ async def test_missing_command_user_not_found_but_similar() -> None:
     pool = MagicMock()
     conn = AsyncMock()
     pool.acquire = lambda: AsyncContextManagerMock(conn)
-    conn.fetch = AsyncMock(side_effect=[[ ], [{"username": "user1"}, {"username": "user2"}]])
+    conn.fetch = AsyncMock(side_effect=[[], [{"username": "user1"}, {"username": "user2"}]])
     with patch("modules.database.Database.get_pool", new=AsyncMock(return_value=pool)):
         with patch("modules.chat_analysis.get_last_message_for_user_in_chat", new=AsyncMock(return_value=None)):
             await missing_command(update, context)
             update.message.reply_text.assert_awaited()
             assert "ви мали на увазі" in update.message.reply_text.await_args[0][0]
+
 
 @pytest.mark.asyncio
 async def test_missing_command_user_with_messages_in_other_chats() -> None:
@@ -134,6 +142,7 @@ async def test_missing_command_user_with_messages_in_other_chats() -> None:
             update.message.reply_text.assert_awaited()
             assert "інших чатах" in update.message.reply_text.await_args[0][0]
 
+
 @pytest.mark.asyncio
 async def test_missing_command_user_with_no_messages_anywhere() -> None:
     update = MagicMock()
@@ -153,6 +162,7 @@ async def test_missing_command_user_with_no_messages_anywhere() -> None:
             update.message.reply_text.assert_awaited()
             assert "жодному чаті" in update.message.reply_text.await_args[0][0]
 
+
 @pytest.mark.asyncio
 async def test_missing_command_valid_last_message() -> None:
     update = MagicMock()
@@ -166,15 +176,13 @@ async def test_missing_command_valid_last_message() -> None:
     pool.acquire = lambda: AsyncContextManagerMock(conn)
     conn.fetch = AsyncMock(side_effect=[[{"user_id": 1, "username": "user", "first_name": "A", "last_name": "B"}]])
     from datetime import datetime, timedelta
+
     import pytz
+
     now = datetime.now(pytz.UTC)
-    last_message = {
-        'timestamp': now - timedelta(hours=1),
-        'username': "user", 
-        'text': "hello"
-    }
+    last_message = {"timestamp": now - timedelta(hours=1), "username": "user", "text": "hello"}
     with patch("modules.database.Database.get_pool", new=AsyncMock(return_value=pool)):
         with patch("modules.chat_analysis.get_last_message_for_user_in_chat", new=AsyncMock(return_value=last_message)):
             await missing_command(update, context)
             update.message.reply_text.assert_awaited()
-            assert "востаннє писав" in update.message.reply_text.await_args[0][0] 
+            assert "востаннє писав" in update.message.reply_text.await_args[0][0]

@@ -3,9 +3,9 @@
 import json
 import logging
 import os
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Dict, Literal, Optional, TypedDict
+from typing import Literal, TypedDict
 from urllib.parse import parse_qs, urlparse
 
 logger = logging.getLogger(__name__)
@@ -23,7 +23,7 @@ _HOST_ALIASES = {
 
 class VideoCacheEntry(TypedDict):
     file_id: str
-    title: Optional[str]
+    title: str | None
     media_kind: MediaKind
     stored_at: str
 
@@ -48,11 +48,7 @@ def normalize_url(url: str) -> str:
                 return f"https://youtube.com/watch?v={video_id}"
         if host == "youtu.be":
             parts = [part for part in path.split("/") if part]
-            video_id = (
-                parts[1]
-                if len(parts) > 1 and parts[0] == "shorts"
-                else (parts[0] if parts else "")
-            )
+            video_id = parts[1] if len(parts) > 1 and parts[0] == "shorts" else (parts[0] if parts else "")
             if video_id:
                 return f"https://youtube.com/watch?v={video_id}"
         return f"https://{host}{path}" if host else raw
@@ -65,7 +61,7 @@ class VideoCache:
 
     def __init__(self, path: str) -> None:
         self._path = Path(path)
-        self._data: Dict[str, VideoCacheEntry] = {}
+        self._data: dict[str, VideoCacheEntry] = {}
         self._load()
 
     def _load(self) -> None:
@@ -91,7 +87,7 @@ class VideoCache:
         except Exception as error:
             logger.warning("VideoCache: save failed: %s", error)
 
-    def get(self, url: str) -> Optional[VideoCacheEntry]:
+    def get(self, url: str) -> VideoCacheEntry | None:
         try:
             entry = self._data.get(normalize_url(url))
             if not isinstance(entry, dict):
@@ -101,10 +97,7 @@ class VideoCache:
                 or not entry["file_id"]
                 or entry.get("media_kind") not in ("video", "photo")
                 or not isinstance(entry.get("stored_at"), str)
-                or (
-                    entry.get("title") is not None
-                    and not isinstance(entry["title"], str)
-                )
+                or (entry.get("title") is not None and not isinstance(entry["title"], str))
             ):
                 return None
             return entry
@@ -112,26 +105,18 @@ class VideoCache:
             logger.warning("VideoCache: get failed: %s", error)
             return None
 
-    def set(
-        self, url: str, file_id: str, title: Optional[str], media_kind: MediaKind
-    ) -> None:
-        if (
-            not isinstance(file_id, str)
-            or not file_id
-            or media_kind not in ("video", "photo")
-        ):
+    def set(self, url: str, file_id: str, title: str | None, media_kind: MediaKind) -> None:
+        if not isinstance(file_id, str) or not file_id or media_kind not in ("video", "photo"):
             return
         try:
             self._data[normalize_url(url)] = {
                 "file_id": file_id,
                 "title": title,
                 "media_kind": media_kind,
-                "stored_at": datetime.utcnow().isoformat(),
+                "stored_at": datetime.now(UTC).isoformat(),
             }
             if len(self._data) > _CAP:
-                oldest = sorted(
-                    self._data.items(), key=lambda item: item[1].get("stored_at", "")
-                )
+                oldest = sorted(self._data.items(), key=lambda item: item[1].get("stored_at", ""))
                 for old_url, _ in oldest[: len(self._data) - _CAP]:
                     del self._data[old_url]
             self._save()

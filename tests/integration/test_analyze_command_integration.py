@@ -1,7 +1,9 @@
 """Integration tests for the analyze command."""
-import pytest
-from datetime import datetime, date
+
+from datetime import date, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
 
 from modules.gpt import analyze_command
 
@@ -35,14 +37,15 @@ async def test_analyze_command_date(update_fixture, context_fixture):
     config_manager = MagicMock()
     config_manager.get_analysis_cache_config.return_value = {"enabled": False, "ttl": 0}
 
-    with patch("modules.gpt.Database.health_check", new=AsyncMock(return_value=True)), \
-            patch("modules.gpt.get_shared_config_manager", return_value=config_manager), \
-            patch("modules.gpt.get_messages_for_chat_single_date",
-                  new=AsyncMock(return_value=mock_messages)) as mock_get_messages, \
-            patch("modules.gpt.gpt_response",
-                  new=AsyncMock(return_value="Test analysis result")) as mock_analyze, \
-            patch("modules.gpt._reply_markdown_or_plain", new=AsyncMock()) as mock_reply:
-
+    with (
+        patch("modules.gpt.Database.health_check", new=AsyncMock(return_value=True)),
+        patch("modules.gpt.get_shared_config_manager", return_value=config_manager),
+        patch(
+            "modules.gpt.get_messages_for_chat_single_date", new=AsyncMock(return_value=mock_messages)
+        ) as mock_get_messages,
+        patch("modules.gpt.gpt_response", new=AsyncMock(return_value="Test analysis result")) as mock_analyze,
+        patch("modules.gpt._reply_markdown_or_plain", new=AsyncMock()) as mock_reply,
+    ):
         await analyze_command(update_fixture, context_fixture)
 
         mock_get_messages.assert_awaited_once_with(-10012345678, date(2025, 8, 20))

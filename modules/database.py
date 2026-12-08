@@ -1,18 +1,19 @@
-import os
-import json
-import time
 import asyncio
 import functools
+import json
 import logging
+import os
+import time
 from collections import OrderedDict
-from typing import Optional, List, Dict, Any, Tuple, Callable, Awaitable
-from datetime import datetime, date, timedelta
+from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
+from datetime import date, datetime, timedelta
+from typing import Any
 
 import asyncpg
-from telegram import Chat, User, Message
-from dotenv import load_dotenv
 import pytz
+from dotenv import load_dotenv
+from telegram import Chat, Message, User
 
 from modules.d1_api_client import close_d1_api_client, get_d1_api_client, serialize_datetime
 
@@ -31,7 +32,7 @@ class _BoundedTTLCache:
     def __init__(self, default_ttl: int = DEFAULT_CACHE_TTL, maxsize: int = DEFAULT_CACHE_MAXSIZE) -> None:
         self.default_ttl = default_ttl
         self._maxsize = max(1, maxsize)
-        self._cache: OrderedDict[str, Tuple[Any, Optional[float]]] = OrderedDict()
+        self._cache: OrderedDict[str, tuple[Any, float | None]] = OrderedDict()
 
     def get(self, key: str) -> Any:
         entry = self._cache.get(key)
@@ -44,7 +45,7 @@ class _BoundedTTLCache:
         self._cache.move_to_end(key)
         return value
 
-    def set(self, key: str, value: Any, ttl: Optional[int] = None) -> None:
+    def set(self, key: str, value: Any, ttl: int | None = None) -> None:
         effective_ttl = self.default_ttl if ttl is None else ttl
         expires_at = time.monotonic() + effective_ttl if effective_ttl > 0 else None
         self._cache[key] = (value, expires_at)
@@ -73,6 +74,7 @@ def database_operation(
     fallback_value: Any = None,
 ) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
     """Retry transient DB failures and log errors cleanly."""
+
     def decorator(func: Callable[..., Any]) -> Callable[..., Any]:
         @functools.wraps(func)
         async def wrapper(*args: Any, **kwargs: Any) -> Any:
@@ -84,21 +86,30 @@ def database_operation(
                     if is_transient and attempt < retry_count:
                         logger.warning(
                             "Database %s failed (attempt %d/%d), retrying: %s",
-                            operation_name, attempt + 1, retry_count + 1, e,
+                            operation_name,
+                            attempt + 1,
+                            retry_count + 1,
+                            e,
                         )
                         await asyncio.sleep(0.5 * (attempt + 1))
                         continue
                     logger.error(
                         "Database %s failed in %s (attempt %d): %s",
-                        operation_name, func.__name__, attempt + 1, e,
+                        operation_name,
+                        getattr(func, "__name__", repr(func)),
+                        attempt + 1,
+                        e,
                         exc_info=True,
                     )
                     if raise_exception:
                         raise
                     return fallback_value
             return fallback_value
+
         return wrapper
+
     return decorator
+
 
 class _D1MirrorState:
     """Circuit breaker for the D1 dual-write so one outage does not spam errors.
@@ -113,7 +124,7 @@ class _D1MirrorState:
     FAILURE_PAUSE = timedelta(minutes=5)
 
     def __init__(self) -> None:
-        self.paused_until: Optional[datetime] = None
+        self.paused_until: datetime | None = None
         self.pause_reason: str = ""
         self.consecutive_failures = 0
         self.skipped = 0
@@ -124,7 +135,8 @@ class _D1MirrorState:
         if datetime.now(pytz.utc) >= self.paused_until:
             logger.info(
                 "D1 dual-write resuming after pause (%s); %d writes were skipped",
-                self.pause_reason, self.skipped,
+                self.pause_reason,
+                self.skipped,
             )
             self.paused_until = None
             self.skipped = 0
@@ -149,8 +161,10 @@ def _is_d1_quota_error(error: Exception) -> bool:
 
 def _is_d1_transient_error(error: Exception) -> bool:
     text = str(error)
-    return isinstance(error.__cause__, Exception) or "request failed" in text or any(
-        f"returned {code}" in text for code in (500, 502, 503, 504, 520, 522, 524)
+    return (
+        isinstance(error.__cause__, Exception)
+        or "request failed" in text
+        or any(f"returned {code}" in text for code in (500, 502, 503, 504, 520, 522, 524))
     )
 
 
@@ -178,7 +192,9 @@ async def _mirror_d1(operation: str, action: Callable[[], Awaitable[None]]) -> N
                 _d1_state.pause(reset, "D1 quota exhausted")
                 logger.error(
                     "D1 quota exhausted (%s); pausing dual-write until %s UTC. Postgres writes continue. %s",
-                    operation, reset.strftime("%Y-%m-%d %H:%M"), error,
+                    operation,
+                    reset.strftime("%Y-%m-%d %H:%M"),
+                    error,
                 )
                 if required:
                     raise
@@ -192,7 +208,9 @@ async def _mirror_d1(operation: str, action: Callable[[], Awaitable[None]]) -> N
                 _d1_state.pause(until, f"{_d1_state.consecutive_failures} consecutive failures")
                 logger.error(
                     "D1 dual-write failing repeatedly (last: %s: %s); pausing for %d minutes",
-                    operation, error, int(_D1MirrorState.FAILURE_PAUSE.total_seconds() // 60),
+                    operation,
+                    error,
+                    int(_D1MirrorState.FAILURE_PAUSE.total_seconds() // 60),
                     exc_info=not _is_d1_transient_error(error),
                 )
             else:
@@ -201,25 +219,26 @@ async def _mirror_d1(operation: str, action: Callable[[], Awaitable[None]]) -> N
                 raise
             return
 
+
 # Database connection parameters
-DB_HOST = os.getenv('DB_HOST', 'localhost')
-DB_PORT = os.getenv('DB_PORT', '5432')
-DB_NAME = os.getenv('DB_NAME', 'telegram_bot')
-DB_USER = os.getenv('DB_USER', 'postgres')
-DB_PASSWORD = os.getenv('DB_PASSWORD', '')  # This should be set in production
+DB_HOST = os.getenv("DB_HOST", "localhost")
+DB_PORT = os.getenv("DB_PORT", "5432")
+DB_NAME = os.getenv("DB_NAME", "telegram_bot")
+DB_USER = os.getenv("DB_USER", "postgres")
+DB_PASSWORD = os.getenv("DB_PASSWORD", "")  # This should be set in production
 
 # Log the database connection details (without password)
 logger.info(f"Connecting to database: postgresql://{DB_USER}@{DB_HOST}:{DB_PORT}/{DB_NAME}")
 
 # Check for required environment variables
-if not DB_PASSWORD and not os.getenv('DATABASE_URL'):
+if not DB_PASSWORD and not os.getenv("DATABASE_URL"):
     logger.warning("DB_PASSWORD environment variable is not set. This may cause connection issues.")
 
 # Connection pool configuration (sized for 1 GB VM defaults)
-POOL_MIN_SIZE: int = int(os.getenv('DB_POOL_MIN_SIZE', '2'))
-POOL_MAX_SIZE: int = int(os.getenv('DB_POOL_MAX_SIZE', '8'))
-CONNECTION_TIMEOUT: int = int(os.getenv('DB_CONNECTION_TIMEOUT', '30'))
-QUERY_TIMEOUT: int = int(os.getenv('DB_QUERY_TIMEOUT', '30'))
+POOL_MIN_SIZE: int = int(os.getenv("DB_POOL_MIN_SIZE", "2"))
+POOL_MAX_SIZE: int = int(os.getenv("DB_POOL_MAX_SIZE", "8"))
+CONNECTION_TIMEOUT: int = int(os.getenv("DB_CONNECTION_TIMEOUT", "30"))
+QUERY_TIMEOUT: int = int(os.getenv("DB_QUERY_TIMEOUT", "30"))
 
 # SQL for creating tables
 CREATE_TABLES_SQL = """
@@ -318,44 +337,47 @@ CREATE INDEX IF NOT EXISTS idx_bot_events_type_chat_ts ON bot_events(event_type,
 CREATE INDEX IF NOT EXISTS idx_bot_events_user_chat ON bot_events(user_id, chat_id);
 """
 
+
 class DatabaseConnectionManager:
     """Enhanced database connection manager with optimized pooling."""
-    
+
     def __init__(self) -> None:
-        self._pool: Optional[asyncpg.Pool] = None
+        self._pool: asyncpg.Pool | None = None
         self._pool_lock: asyncio.Lock = asyncio.Lock()
         self._cache_manager: _BoundedTTLCache = _BoundedTTLCache(
             default_ttl=DEFAULT_CACHE_TTL, maxsize=DEFAULT_CACHE_MAXSIZE
         )
-        self._connection_stats: Dict[str, int] = {
-            'total_connections': 0,
-            'active_connections': 0,
-            'failed_connections': 0,
-            'queries_executed': 0,
-            'cache_hits': 0,
-            'cache_misses': 0,
-            'connection_retries': 0,
-            'health_checks': 0,
-            'health_check_failures': 0
+        self._connection_stats: dict[str, int] = {
+            "total_connections": 0,
+            "active_connections": 0,
+            "failed_connections": 0,
+            "queries_executed": 0,
+            "cache_hits": 0,
+            "cache_misses": 0,
+            "connection_retries": 0,
+            "health_checks": 0,
+            "health_check_failures": 0,
         }
-        self._last_health_check: Optional[datetime] = None
+        self._last_health_check: datetime | None = None
         self._health_check_result: bool = False
-    
+
     async def get_pool(self) -> asyncpg.Pool:
         """Get database connection pool with enhanced configuration and retry logic."""
         if self._pool is None:
             async with self._pool_lock:
                 if self._pool is None:
                     await self._create_pool_with_retry()
+        if self._pool is None:
+            raise RuntimeError("Database pool could not be initialized")
         return self._pool
-    
+
     async def _create_pool_with_retry(self) -> None:
         """Create database pool with retry logic and exponential backoff."""
         server_settings = {
-            'application_name': 'PsychochauffeurBot',
-            'search_path': 'public',
+            "application_name": "PsychochauffeurBot",
+            "search_path": "public",
         }
-        last_error: Optional[Exception] = None
+        last_error: Exception | None = None
 
         for attempt in range(DATABASE_RETRY_ATTEMPTS + 1):
             try:
@@ -372,10 +394,10 @@ class DatabaseConnectionManager:
                     max_inactive_connection_lifetime=300.0,
                     command_timeout=QUERY_TIMEOUT,
                     server_settings=server_settings,
-                    init=self._init_connection
+                    init=self._init_connection,
                 )
 
-                self._connection_stats['total_connections'] += 1
+                self._connection_stats["total_connections"] += 1
                 logger.info(f"Database pool created successfully with {POOL_MIN_SIZE}-{POOL_MAX_SIZE} connections")
 
                 # Perform initial health check
@@ -384,108 +406,111 @@ class DatabaseConnectionManager:
 
             except Exception as e:
                 last_error = e
-                self._connection_stats['failed_connections'] += 1
+                self._connection_stats["failed_connections"] += 1
                 logger.error(f"Failed to create database pool: {e}")
-                logger.error(f"Connection details - Host: {DB_HOST}, Port: {DB_PORT}, Database: {DB_NAME}, User: {DB_USER}")
+                logger.error(
+                    f"Connection details - Host: {DB_HOST}, Port: {DB_PORT}, Database: {DB_NAME}, User: {DB_USER}"
+                )
                 if attempt < DATABASE_RETRY_ATTEMPTS:
-                    delay = min(1.0 * (2.0 ** attempt), 60.0)
+                    delay = min(1.0 * (2.0**attempt), 60.0)
                     logger.warning(f"Attempt {attempt + 1} failed, retrying in {delay}s: {e}")
                     await asyncio.sleep(delay)
 
         logger.critical(f"Failed to create database pool after {DATABASE_RETRY_ATTEMPTS} attempts: {last_error}")
         assert last_error is not None
         raise last_error
-    
+
     async def _init_connection(self, conn: asyncpg.Connection) -> None:
         """Initialize connection with optimizations."""
         # Set connection-level optimizations
         await conn.execute("SET synchronous_commit = off")  # Faster writes for non-critical data
-    
+
     @asynccontextmanager
     async def get_connection(self) -> Any:
         """Context manager for database connections with slow-query logging and error handling."""
         start_time = time.monotonic()
         connection_acquired = False
-        
+
         try:
             pool = await self.get_pool_with_retry()
-            
+
             async with pool.acquire() as conn:
                 connection_acquired = True
-                self._connection_stats['active_connections'] += 1
+                self._connection_stats["active_connections"] += 1
                 logger.debug(f"Database connection acquired (active: {self._connection_stats['active_connections']})")
                 yield conn
-                
+
         except asyncpg.PostgresError as e:
-            self._connection_stats['failed_connections'] += 1
+            self._connection_stats["failed_connections"] += 1
             logger.error(f"PostgreSQL error in connection context: {e}")
-            logger.error(f"Error code: {e.sqlstate}, Severity: {getattr(e, 'severity', 'unknown')}")
+            logger.error(
+                f"Error code: {getattr(e, 'sqlstate', 'unknown')}, Severity: {getattr(e, 'severity', 'unknown')}"
+            )
             raise
-        except asyncio.TimeoutError as e:
-            self._connection_stats['failed_connections'] += 1
+        except TimeoutError as e:
+            self._connection_stats["failed_connections"] += 1
             logger.error(f"Database connection timeout: {e}")
             raise
         except Exception as e:
-            self._connection_stats['failed_connections'] += 1
+            self._connection_stats["failed_connections"] += 1
             logger.error(f"Unexpected error in database connection context: {e}")
             raise
         finally:
             if connection_acquired:
-                self._connection_stats['active_connections'] -= 1
+                self._connection_stats["active_connections"] -= 1
                 logger.debug(f"Database connection released (active: {self._connection_stats['active_connections']})")
-            
+
             duration = time.monotonic() - start_time
             if duration > 1.0:
                 logger.warning(f"Slow database connection: {duration:.3f}s")
-    
-    def get_stats(self) -> Dict[str, Any]:
+
+    def get_stats(self) -> dict[str, Any]:
         """Get connection statistics."""
         return {
             **self._connection_stats,
-            'pool_size': self._pool.get_size() if self._pool else 0,
-            'pool_free_size': self._pool.get_idle_size() if self._pool else 0,
-            'cache_size': len(self._cache_manager._cache)
+            "pool_size": self._pool.get_size() if self._pool else 0,
+            "pool_free_size": self._pool.get_idle_size() if self._pool else 0,
+            "cache_size": len(self._cache_manager._cache),
         }
-    
+
     async def _perform_health_check(self) -> bool:
         """Perform database health check."""
         if not self._pool:
             return False
-        
+
         try:
             async with self._pool.acquire() as conn:
                 # Simple query to test connection
                 await conn.fetchval("SELECT 1")
                 self._health_check_result = True
                 self._last_health_check = datetime.now(pytz.utc)
-                self._connection_stats['health_checks'] += 1
+                self._connection_stats["health_checks"] += 1
                 logger.debug("Database health check passed")
                 return True
         except Exception as e:
             self._health_check_result = False
-            self._connection_stats['health_check_failures'] += 1
+            self._connection_stats["health_check_failures"] += 1
             logger.warning(f"Database health check failed: {e}")
             return False
-    
+
     async def health_check(self) -> bool:
         """Check database connectivity with caching."""
         # Return cached result if recent (within 30 seconds)
-        if (self._last_health_check and 
-            (datetime.now(pytz.utc) - self._last_health_check).total_seconds() < 30):
+        if self._last_health_check and (datetime.now(pytz.utc) - self._last_health_check).total_seconds() < 30:
             return self._health_check_result
-        
+
         return await self._perform_health_check()
-    
+
     async def get_pool_with_retry(self, max_retries: int = 3) -> asyncpg.Pool:
         """Get database pool with retry logic for connection failures."""
-        last_error: Optional[Exception] = None
+        last_error: Exception | None = None
         for attempt in range(max_retries + 1):
             try:
                 pool = await self.get_pool()
 
                 # Verify pool health (cached for 30s)
                 if not await self.health_check():
-                    self._connection_stats['connection_retries'] += 1
+                    self._connection_stats["connection_retries"] += 1
                     logger.warning("Database pool health check failed, attempting recovery")
 
                     if self._pool:
@@ -505,41 +530,41 @@ class DatabaseConnectionManager:
             except Exception as e:
                 last_error = e
                 if attempt < max_retries:
-                    delay = min(1.0 * (2.0 ** attempt), 10.0)
+                    delay = min(1.0 * (2.0**attempt), 10.0)
                     logger.warning(f"Pool acquisition attempt {attempt + 1} failed, retrying in {delay}s: {e}")
                     await asyncio.sleep(delay)
 
         logger.error(f"Failed to get healthy database pool after {max_retries} retries: {last_error}")
         assert last_error is not None
         raise last_error
-    
-    def get_detailed_stats(self) -> Dict[str, Any]:
+
+    def get_detailed_stats(self) -> dict[str, Any]:
         """Get detailed connection statistics and diagnostics."""
         pool_stats = {}
         if self._pool:
             pool_stats = {
-                'pool_size': self._pool.get_size(),
-                'pool_free_size': self._pool.get_idle_size(),
-                'pool_max_size': POOL_MAX_SIZE,
-                'pool_min_size': POOL_MIN_SIZE,
+                "pool_size": self._pool.get_size(),
+                "pool_free_size": self._pool.get_idle_size(),
+                "pool_max_size": POOL_MAX_SIZE,
+                "pool_min_size": POOL_MIN_SIZE,
             }
-        
+
         return {
             **self._connection_stats,
             **pool_stats,
-            'cache_size': len(self._cache_manager._cache),
-            'last_health_check': self._last_health_check.isoformat() if self._last_health_check else None,
-            'health_check_result': self._health_check_result,
-            'connection_config': {
-                'host': DB_HOST,
-                'port': DB_PORT,
-                'database': DB_NAME,
-                'user': DB_USER,
-                'connection_timeout': CONNECTION_TIMEOUT,
-                'query_timeout': QUERY_TIMEOUT,
+            "cache_size": len(self._cache_manager._cache),
+            "last_health_check": self._last_health_check.isoformat() if self._last_health_check else None,
+            "health_check_result": self._health_check_result,
+            "connection_config": {
+                "host": DB_HOST,
+                "port": DB_PORT,
+                "database": DB_NAME,
+                "user": DB_USER,
+                "connection_timeout": CONNECTION_TIMEOUT,
+                "query_timeout": QUERY_TIMEOUT,
             },
         }
-    
+
     async def close(self) -> None:
         """Close the database connection pool."""
         if self._pool:
@@ -556,23 +581,23 @@ class DatabaseConnectionManager:
 
 class Database:
     """Enhanced database class with optimizations and caching."""
-    
-    _connection_manager: Optional[DatabaseConnectionManager] = None
+
+    _connection_manager: DatabaseConnectionManager | None = None
     _privacy_table_ensured: bool = False
-    
+
     @classmethod
     def get_connection_manager(cls) -> DatabaseConnectionManager:
         """Get the database connection manager singleton."""
         if cls._connection_manager is None:
             cls._connection_manager = DatabaseConnectionManager()
         return cls._connection_manager
-    
+
     @classmethod
     async def get_pool(cls) -> asyncpg.Pool:
         """Get database connection pool."""
         manager = cls.get_connection_manager()
         return await manager.get_pool()
-    
+
     @classmethod
     async def health_check(cls) -> bool:
         """Check database connectivity."""
@@ -582,7 +607,7 @@ class Database:
         except Exception as e:
             logger.error(f"Database health check failed: {e}")
             return False
-    
+
     @classmethod
     async def get_pool_with_retry(cls, max_retries: int = 3) -> asyncpg.Pool:
         """Get database pool with retry logic for connection failures."""
@@ -605,33 +630,36 @@ class Database:
         """Save or update chat information with caching."""
         manager = cls.get_connection_manager()
         cache_key = f"chat:{chat.id}"
-        
+
         # Check cache first
         cached_chat = manager._cache_manager.get(cache_key)
         d1_client = await get_d1_api_client()
         # Unchanged chats were already written to Postgres (and mirrored to D1) within
         # the cache TTL; re-upserting on every message wasted D1 row reads/writes.
-        if cached_chat and cached_chat.get('title') == chat.title:
-            manager._connection_stats['cache_hits'] += 1
+        if cached_chat and cached_chat.get("title") == chat.title:
+            manager._connection_stats["cache_hits"] += 1
             return
-        
-        manager._connection_stats['cache_misses'] += 1
+
+        manager._connection_stats["cache_misses"] += 1
         async with manager.get_connection() as conn:
-            await conn.execute("""
+            await conn.execute(
+                """
                 INSERT INTO chats (chat_id, chat_type, title)
                 VALUES ($1, $2, $3)
                 ON CONFLICT (chat_id) DO UPDATE
                 SET chat_type = $2, title = $3
-            """, chat.id, chat.type, chat.title)
-            
+            """,
+                chat.id,
+                chat.type,
+                chat.title,
+            )
+
             # Cache the chat info
-            manager._cache_manager.set(cache_key, {
-                'id': chat.id,
-                'type': chat.type,
-                'title': chat.title
-            }, ttl=3600)  # Cache for 1 hour
-            
-            manager._connection_stats['queries_executed'] += 1
+            manager._cache_manager.set(
+                cache_key, {"id": chat.id, "type": chat.type, "title": chat.title}, ttl=3600
+            )  # Cache for 1 hour
+
+            manager._connection_stats["queries_executed"] += 1
         if d1_client:
             await _mirror_d1("save_chat_info", lambda: d1_client.save_chat(chat.id, chat.type, chat.title))
 
@@ -641,51 +669,62 @@ class Database:
         """Save or update user information with caching."""
         manager = cls.get_connection_manager()
         cache_key = f"user:{user.id}"
-        
+
         # Check cache first
         cached_user = manager._cache_manager.get(cache_key)
         d1_client = await get_d1_api_client()
-        if (cached_user and 
-            cached_user.get('username') == user.username and
-            cached_user.get('first_name') == user.first_name):
-            manager._connection_stats['cache_hits'] += 1
+        if (
+            cached_user
+            and cached_user.get("username") == user.username
+            and cached_user.get("first_name") == user.first_name
+        ):
+            manager._connection_stats["cache_hits"] += 1
             return
-        
-        manager._connection_stats['cache_misses'] += 1
+
+        manager._connection_stats["cache_misses"] += 1
         async with manager.get_connection() as conn:
-            await conn.execute("""
+            await conn.execute(
+                """
                 INSERT INTO users (user_id, first_name, last_name, username, is_bot)
                 VALUES ($1, $2, $3, $4, $5)
                 ON CONFLICT (user_id) DO UPDATE
                 SET first_name = $2, last_name = $3, username = $4, is_bot = $5
-            """, user.id, user.first_name, user.last_name, user.username, user.is_bot)
-            
+            """,
+                user.id,
+                user.first_name,
+                user.last_name,
+                user.username,
+                user.is_bot,
+            )
+
             # Cache the user info
-            manager._cache_manager.set(cache_key, {
-                'id': user.id,
-                'first_name': user.first_name,
-                'last_name': user.last_name,
-                'username': user.username,
-                'is_bot': user.is_bot
-            }, ttl=3600)  # Cache for 1 hour
-            
-            manager._connection_stats['queries_executed'] += 1
+            manager._cache_manager.set(
+                cache_key,
+                {
+                    "id": user.id,
+                    "first_name": user.first_name,
+                    "last_name": user.last_name,
+                    "username": user.username,
+                    "is_bot": user.is_bot,
+                },
+                ttl=3600,
+            )  # Cache for 1 hour
+
+            manager._connection_stats["queries_executed"] += 1
         if d1_client:
-            await _mirror_d1("save_user_info", lambda: d1_client.save_user(
-                user.id, user.first_name, user.last_name, user.username, user.is_bot
-            ))
+            await _mirror_d1(
+                "save_user_info",
+                lambda: d1_client.save_user(user.id, user.first_name, user.last_name, user.username, user.is_bot),
+            )
 
     @classmethod
     @database_operation("save_message")
     async def save_message(
-        cls,
-        message: Message,
-        is_gpt_reply: bool = False,
-        gpt_context_message_ids: Optional[List[int]] = None
+        cls, message: Message, is_gpt_reply: bool = False, gpt_context_message_ids: list[int] | None = None
     ) -> None:
         """Save a message and its associated chat and user information with optimizations."""
         manager = cls.get_connection_manager()
-        
+
         try:
             # First save chat and user info (these methods now have caching)
             await cls.save_chat_info(message.chat)
@@ -693,19 +732,22 @@ class Database:
                 await cls.save_user_info(message.from_user)
 
             # Extract command information
-            is_command: bool = bool(message.text and message.text.startswith('/'))
-            command_name: Optional[str] = message.text.split()[0][1:] if (message.text and message.text.startswith('/')) else None
+            is_command: bool = bool(message.text and message.text.startswith("/"))
+            command_name: str | None = (
+                message.text.split()[0][1:] if (message.text and message.text.startswith("/")) else None
+            )
 
             # Get reply information
-            replied_to_message_id: Optional[int] = (
+            replied_to_message_id: int | None = (
                 message.reply_to_message.message_id if (message.reply_to_message is not None) else None
             )
 
             # Convert the entire message object to JSON
-            raw_message: Dict[str, Any] = message.to_dict()
+            raw_message: dict[str, Any] = message.to_dict()
 
             async with manager.get_connection() as conn:
-                await conn.execute("""
+                await conn.execute(
+                    """
                     INSERT INTO messages (
                         message_id, chat_id, user_id, timestamp, text,
                         is_command, command_name, is_gpt_reply,
@@ -725,79 +767,80 @@ class Database:
                     is_gpt_reply,
                     replied_to_message_id,
                     json.dumps(gpt_context_message_ids) if gpt_context_message_ids else None,
-                    json.dumps(raw_message)
+                    json.dumps(raw_message),
                 )
-                manager._connection_stats['queries_executed'] += 1
+                manager._connection_stats["queries_executed"] += 1
                 logger.debug(f"Message saved successfully: chat_id={message.chat.id}, message_id={message.message_id}")
             d1_client = await get_d1_api_client()
             if d1_client:
-                await _mirror_d1("save_message", lambda: d1_client.save_message({
-                    "message_id": message.message_id,
-                    "chat_id": message.chat.id,
-                    "user_id": message.from_user.id if message.from_user else None,
-                    "timestamp": serialize_datetime(message.date),
-                    "text": message.text,
-                    "is_command": is_command,
-                    "command_name": command_name,
-                    "is_gpt_reply": is_gpt_reply,
-                    "replied_to_message_id": replied_to_message_id,
-                    "gpt_context_message_ids": json.dumps(gpt_context_message_ids) if gpt_context_message_ids else None,
-                    "raw_telegram_message": json.dumps(raw_message),
-                }))
-                
+                await _mirror_d1(
+                    "save_message",
+                    lambda: d1_client.save_message(
+                        {
+                            "message_id": message.message_id,
+                            "chat_id": message.chat.id,
+                            "user_id": message.from_user.id if message.from_user else None,
+                            "timestamp": serialize_datetime(message.date),
+                            "text": message.text,
+                            "is_command": is_command,
+                            "command_name": command_name,
+                            "is_gpt_reply": is_gpt_reply,
+                            "replied_to_message_id": replied_to_message_id,
+                            "gpt_context_message_ids": json.dumps(gpt_context_message_ids)
+                            if gpt_context_message_ids
+                            else None,
+                            "raw_telegram_message": json.dumps(raw_message),
+                        }
+                    ),
+                )
+
         except Exception as e:
-            logger.error(f"Failed to save message: chat_id={message.chat.id}, message_id={message.message_id}, error={e}")
+            logger.error(
+                f"Failed to save message: chat_id={message.chat.id}, message_id={message.message_id}, error={e}"
+            )
             raise
 
     @classmethod
     @database_operation("get_analysis_cache")
     async def get_analysis_cache(
-        cls, 
-        chat_id: int, 
-        time_period: str, 
-        message_content_hash: str, 
-        ttl_seconds: int
-    ) -> Optional[str]:
+        cls, chat_id: int, time_period: str, message_content_hash: str, ttl_seconds: int
+    ) -> str | None:
         """Fetch cached analysis result if not expired with enhanced caching."""
         manager = cls.get_connection_manager()
-        
+
         # Check in-memory cache first
         cache_key = f"analysis:{chat_id}:{time_period}:{message_content_hash}"
         cached_result = manager._cache_manager.get(cache_key)
         if cached_result is not None:
-            manager._connection_stats['cache_hits'] += 1
+            manager._connection_stats["cache_hits"] += 1
             return str(cached_result)
-        
-        manager._connection_stats['cache_misses'] += 1
+
+        manager._connection_stats["cache_misses"] += 1
         async with manager.get_connection() as conn:
             row = await conn.fetchrow(
                 """
                 SELECT result, created_at FROM analysis_cache
                 WHERE chat_id = $1 AND time_period = $2 AND message_content_hash = $3
                 """,
-                chat_id, time_period, message_content_hash
+                chat_id,
+                time_period,
+                message_content_hash,
             )
             if row:
                 now = datetime.now(pytz.utc)
                 if (now - row["created_at"]).total_seconds() < ttl_seconds:
                     remaining_ttl = ttl_seconds - int((now - row["created_at"]).total_seconds())
                     manager._cache_manager.set(cache_key, row["result"], ttl=remaining_ttl)
-                    manager._connection_stats['queries_executed'] += 1
+                    manager._connection_stats["queries_executed"] += 1
                     return str(row["result"])
         return None
 
     @classmethod
     @database_operation("set_analysis_cache")
-    async def set_analysis_cache(
-        cls, 
-        chat_id: int, 
-        time_period: str, 
-        message_content_hash: str, 
-        result: str
-    ) -> None:
+    async def set_analysis_cache(cls, chat_id: int, time_period: str, message_content_hash: str, result: str) -> None:
         """Store analysis result in cache with dual-layer caching."""
         manager = cls.get_connection_manager()
-        
+
         async with manager.get_connection() as conn:
             await conn.execute(
                 """
@@ -806,31 +849,37 @@ class Database:
                 ON CONFLICT (chat_id, time_period, message_content_hash)
                 DO UPDATE SET result = EXCLUDED.result, created_at = EXCLUDED.created_at
                 """,
-                chat_id, time_period, message_content_hash, result
+                chat_id,
+                time_period,
+                message_content_hash,
+                result,
             )
-            
+
             # Also cache in memory
             cache_key = f"analysis:{chat_id}:{time_period}:{message_content_hash}"
             manager._cache_manager.set(cache_key, result, ttl=DEFAULT_CACHE_TTL)
-            manager._connection_stats['queries_executed'] += 1
+            manager._connection_stats["queries_executed"] += 1
 
         d1_client = await get_d1_api_client()
         if d1_client:
-            await _mirror_d1("set_analysis_cache", lambda: d1_client.set_analysis_cache(
-                chat_id, time_period, message_content_hash, result
-            ))
+            await _mirror_d1(
+                "set_analysis_cache",
+                lambda: d1_client.set_analysis_cache(chat_id, time_period, message_content_hash, result),
+            )
 
     @classmethod
     @database_operation("record_bot_event")
-    async def record_bot_event(cls, event_type: str, chat_id: int, user_id: Optional[int] = None) -> None:
+    async def record_bot_event(cls, event_type: str, chat_id: int, user_id: int | None = None) -> None:
         """Record an event and mirror it to D1 during the migration window."""
         manager = cls.get_connection_manager()
         async with manager.get_connection() as conn:
             await conn.execute(
                 "INSERT INTO bot_events (event_type, chat_id, user_id) VALUES ($1, $2, $3)",
-                event_type, chat_id, user_id
+                event_type,
+                chat_id,
+                user_id,
             )
-            manager._connection_stats['queries_executed'] += 1
+            manager._connection_stats["queries_executed"] += 1
 
         d1_client = await get_d1_api_client()
         if d1_client:
@@ -838,51 +887,41 @@ class Database:
 
     @classmethod
     @database_operation("invalidate_analysis_cache")
-    async def invalidate_analysis_cache(
-        cls, 
-        chat_id: int, 
-        time_period: Optional[str] = None
-    ) -> None:
+    async def invalidate_analysis_cache(cls, chat_id: int, time_period: str | None = None) -> None:
         """Invalidate cache for a chat (optionally for a specific period)."""
         manager = cls.get_connection_manager()
-        
+
         async with manager.get_connection() as conn:
             if time_period:
                 await conn.execute(
-                    "DELETE FROM analysis_cache WHERE chat_id = $1 AND time_period = $2",
-                    chat_id, time_period
+                    "DELETE FROM analysis_cache WHERE chat_id = $1 AND time_period = $2", chat_id, time_period
                 )
                 # Clear specific in-memory cache entries
                 cache_pattern = f"analysis:{chat_id}:{time_period}:"
-                keys_to_delete = [k for k in manager._cache_manager._cache.keys() 
-                                if k.startswith(cache_pattern)]
+                keys_to_delete = [k for k in manager._cache_manager._cache.keys() if k.startswith(cache_pattern)]
                 for key in keys_to_delete:
                     manager._cache_manager.delete(key)
             else:
-                await conn.execute(
-                    "DELETE FROM analysis_cache WHERE chat_id = $1",
-                    chat_id
-                )
+                await conn.execute("DELETE FROM analysis_cache WHERE chat_id = $1", chat_id)
                 # Clear all analysis cache entries for this chat
                 cache_pattern = f"analysis:{chat_id}:"
-                keys_to_delete = [k for k in manager._cache_manager._cache.keys() 
-                                if k.startswith(cache_pattern)]
+                keys_to_delete = [k for k in manager._cache_manager._cache.keys() if k.startswith(cache_pattern)]
                 for key in keys_to_delete:
                     manager._cache_manager.delete(key)
-            
-            manager._connection_stats['queries_executed'] += 1
+
+            manager._connection_stats["queries_executed"] += 1
 
         d1_client = await get_d1_api_client()
         if d1_client:
-            await _mirror_d1("invalidate_analysis_cache", lambda: d1_client.invalidate_analysis_cache(
-                chat_id, time_period
-            ))
+            await _mirror_d1(
+                "invalidate_analysis_cache", lambda: d1_client.invalidate_analysis_cache(chat_id, time_period)
+            )
 
     # --- Daily chat recap settings ---
 
     @classmethod
     @database_operation("get_recap_settings")
-    async def get_recap_settings(cls, chat_id: int) -> Optional[Dict[str, Any]]:
+    async def get_recap_settings(cls, chat_id: int) -> dict[str, Any] | None:
         """Fetch a chat's recap settings, or None if it was never configured."""
         pool = await cls.get_pool()
         async with pool.acquire() as conn:
@@ -892,25 +931,22 @@ class Database:
                 FROM chat_recap_settings
                 WHERE chat_id = $1
                 """,
-                chat_id
+                chat_id,
             )
             if row is None:
                 return None
             return {
-                'chat_id': row['chat_id'],
-                'enabled': row['enabled'],
-                'send_time': row['send_time'],
-                'last_sent_date': row['last_sent_date'],
-                'last_pinned_message_id': row['last_pinned_message_id'],
+                "chat_id": row["chat_id"],
+                "enabled": row["enabled"],
+                "send_time": row["send_time"],
+                "last_sent_date": row["last_sent_date"],
+                "last_pinned_message_id": row["last_pinned_message_id"],
             }
 
     @classmethod
     @database_operation("upsert_recap_settings")
     async def upsert_recap_settings(
-        cls,
-        chat_id: int,
-        enabled: Optional[bool] = None,
-        send_time: Optional[str] = None
+        cls, chat_id: int, enabled: bool | None = None, send_time: str | None = None
     ) -> None:
         """
         Create or update a chat's recap settings. Fields left as None are
@@ -928,13 +964,15 @@ class Database:
                     updated_at = NOW()
                 RETURNING chat_id, enabled, send_time, last_sent_date, last_pinned_message_id, updated_at
                 """,
-                chat_id, enabled, send_time
+                chat_id,
+                enabled,
+                send_time,
             )
         await cls._mirror_recap_settings("upsert_recap_settings", row)
 
     @classmethod
     @database_operation("get_enabled_recap_chats")
-    async def get_enabled_recap_chats(cls) -> List[Dict[str, Any]]:
+    async def get_enabled_recap_chats(cls) -> list[dict[str, Any]]:
         """Return settings rows for every chat that has the daily recap enabled."""
         pool = await cls.get_pool()
         async with pool.acquire() as conn:
@@ -947,9 +985,9 @@ class Database:
             )
             return [
                 {
-                    'chat_id': row['chat_id'],
-                    'send_time': row['send_time'],
-                    'last_sent_date': row['last_sent_date'],
+                    "chat_id": row["chat_id"],
+                    "send_time": row["send_time"],
+                    "last_sent_date": row["last_sent_date"],
                 }
                 for row in rows
             ]
@@ -976,7 +1014,8 @@ class Database:
                   AND (last_sent_date IS NULL OR last_sent_date < $2)
                 RETURNING chat_id, enabled, send_time, last_sent_date, last_pinned_message_id, updated_at
                 """,
-                chat_id, sent_date
+                chat_id,
+                sent_date,
             )
         if row is None:
             return False
@@ -997,14 +1036,15 @@ class Database:
                   AND last_sent_date = $2
                 RETURNING chat_id, enabled, send_time, last_sent_date, last_pinned_message_id, updated_at
                 """,
-                chat_id, sent_date
+                chat_id,
+                sent_date,
             )
         if row is not None:
             await cls._mirror_recap_settings("release_recap_claim", row)
 
     @classmethod
     @database_operation("set_recap_pinned_message")
-    async def set_recap_pinned_message(cls, chat_id: int, message_id: Optional[int]) -> None:
+    async def set_recap_pinned_message(cls, chat_id: int, message_id: int | None) -> None:
         """Record which message is currently pinned as the chat's recap (or clear it with None)."""
         pool = await cls.get_pool()
         async with pool.acquire() as conn:
@@ -1017,12 +1057,13 @@ class Database:
                     updated_at = NOW()
                 RETURNING chat_id, enabled, send_time, last_sent_date, last_pinned_message_id, updated_at
                 """,
-                chat_id, message_id
+                chat_id,
+                message_id,
             )
         await cls._mirror_recap_settings("set_recap_pinned_message", row)
 
     @classmethod
-    async def _mirror_recap_settings(cls, operation: str, row: Optional[Any]) -> None:
+    async def _mirror_recap_settings(cls, operation: str, row: Any | None) -> None:
         """Copy the chat's full recap settings row to D1 after a PostgreSQL write."""
         d1_client = await get_d1_api_client()
         if d1_client and row is not None:
@@ -1046,14 +1087,12 @@ class Database:
 
     @classmethod
     @database_operation("get_privacy_settings", raise_exception=True)
-    async def get_privacy_settings(cls) -> List[Dict[str, Any]]:
+    async def get_privacy_settings(cls) -> list[dict[str, Any]]:
         """All private mode settings (ensures the table once if initialize() hasn't run)."""
         pool = await cls.get_pool()
         async with pool.acquire() as conn:
             await cls._ensure_privacy_table(conn)
-            rows = await conn.fetch(
-                "SELECT scope, target_id, enabled FROM privacy_settings"
-            )
+            rows = await conn.fetch("SELECT scope, target_id, enabled FROM privacy_settings")
         return [dict(row) for row in rows]
 
     @classmethod
@@ -1074,7 +1113,9 @@ class Database:
                     updated_at = NOW()
                 RETURNING scope, target_id, enabled, updated_at
                 """,
-                scope, target_id, enabled
+                scope,
+                target_id,
+                enabled,
             )
         d1_client = await get_d1_api_client()
         if d1_client and row is not None:
@@ -1082,106 +1123,96 @@ class Database:
 
     @classmethod
     @database_operation("get_chat_info")
-    async def get_chat_info(cls, chat_id: int) -> Optional[Dict[str, str]]:
+    async def get_chat_info(cls, chat_id: int) -> dict[str, str] | None:
         """Return the stored {'title', 'chat_type'} for a chat, or None if unknown."""
         pool = await cls.get_pool()
         async with pool.acquire() as conn:
-            row = await conn.fetchrow(
-                "SELECT title, chat_type FROM chats WHERE chat_id = $1",
-                chat_id
-            )
+            row = await conn.fetchrow("SELECT title, chat_type FROM chats WHERE chat_id = $1", chat_id)
             if row is None:
                 return None
-            return {'title': row['title'], 'chat_type': row['chat_type']}
+            return {"title": row["title"], "chat_type": row["chat_type"]}
 
     # New optimized query methods
     @classmethod
     @database_operation("get_recent_messages")
     async def get_recent_messages(
-        cls,
-        chat_id: int,
-        limit: int = 50,
-        include_commands: bool = True
-    ) -> List[Dict[str, Any]]:
+        cls, chat_id: int, limit: int = 50, include_commands: bool = True
+    ) -> list[dict[str, Any]]:
         """Get recent messages for a chat with optimized query."""
         manager = cls.get_connection_manager()
-        
+
         cache_key = f"recent_messages:{chat_id}:{limit}:{include_commands}"
         cached_messages = manager._cache_manager.get(cache_key)
         if cached_messages is not None:
-            manager._connection_stats['cache_hits'] += 1
+            manager._connection_stats["cache_hits"] += 1
             return list(cached_messages)
-        
-        manager._connection_stats['cache_misses'] += 1
+
+        manager._connection_stats["cache_misses"] += 1
         async with manager.get_connection() as conn:
             query = """
                 SELECT message_id, user_id, timestamp, text, is_command, command_name, is_gpt_reply
-                FROM messages 
+                FROM messages
                 WHERE chat_id = $1
             """
             params = [chat_id]
-            
+
             if not include_commands:
                 query += " AND is_command = FALSE"
-            
+
             query += " ORDER BY timestamp DESC LIMIT $2"
             params.append(limit)
-            
+
             rows = await conn.fetch(query, *params)
             messages = [dict(row) for row in rows]
-            
+
             # Cache for 5 minutes
             manager._cache_manager.set(cache_key, messages, ttl=300)
-            manager._connection_stats['queries_executed'] += 1
-            
+            manager._connection_stats["queries_executed"] += 1
+
             return messages
 
     @classmethod
     @database_operation("get_message_count")
     async def get_message_count(
-        cls,
-        chat_id: int,
-        user_id: Optional[int] = None,
-        since: Optional[datetime] = None,
-        text_filter: Optional[str] = None
+        cls, chat_id: int, user_id: int | None = None, since: datetime | None = None, text_filter: str | None = None
     ) -> int:
         """Get message count with various filters and caching."""
         manager = cls.get_connection_manager()
-        
+
         cache_key = f"msg_count:{chat_id}:{user_id}:{since}:{text_filter}"
         cached_count = manager._cache_manager.get(cache_key)
         if cached_count is not None:
-            manager._connection_stats['cache_hits'] += 1
+            manager._connection_stats["cache_hits"] += 1
             return int(cached_count)
-        
-        manager._connection_stats['cache_misses'] += 1
+
+        manager._connection_stats["cache_misses"] += 1
         async with manager.get_connection() as conn:
             query = "SELECT COUNT(*) FROM messages WHERE chat_id = $1"
-            params: List[Any] = [chat_id]
+            params: list[Any] = [chat_id]
             param_count = 1
-            
+
             if user_id:
                 param_count += 1
                 query += f" AND user_id = ${param_count}"
                 params.append(user_id)
-            
+
             if since:
                 param_count += 1
                 query += f" AND timestamp >= ${param_count}"
                 params.append(since)  # datetime is acceptable for asyncpg
-            
+
             if text_filter:
                 param_count += 1
                 # Use GIN index for text search
                 query += f" AND text ILIKE ${param_count}"
                 params.append(f"%{text_filter}%")  # string is acceptable for asyncpg
-            
+
             count = await conn.fetchval(query, *params)
-            
+
             # Cache for 2 minutes
             manager._cache_manager.set(cache_key, count, ttl=120)
-            manager._connection_stats['queries_executed'] += 1
-            
+            manager._connection_stats["queries_executed"] += 1
+
             return int(count)
 
     @classmethod
@@ -1189,165 +1220,147 @@ class Database:
     async def cleanup_old_cache(cls, days_old: int = 7) -> int:
         """Clean up old cache entries and return count of deleted rows."""
         manager = cls.get_connection_manager()
-        
+
         async with manager.get_connection() as conn:
             cutoff_date = datetime.now(pytz.utc) - timedelta(days=days_old)
-            
+
             deleted_count = await conn.fetchval(
-                "DELETE FROM analysis_cache WHERE created_at < $1 RETURNING COUNT(*)",
-                cutoff_date
+                "DELETE FROM analysis_cache WHERE created_at < $1 RETURNING COUNT(*)", cutoff_date
             )
-            
+
             # Also cleanup in-memory cache
             manager._cache_manager.cleanup_expired()
-            
-            manager._connection_stats['queries_executed'] += 1
+
+            manager._connection_stats["queries_executed"] += 1
             logger.info(f"Cleaned up {deleted_count} old cache entries")
-            
+
             return int(deleted_count)
 
     @classmethod
-    async def get_database_stats(cls) -> Dict[str, Any]:
+    async def get_database_stats(cls) -> dict[str, Any]:
         """Get comprehensive database statistics with enhanced diagnostics."""
         manager = cls.get_connection_manager()
-        
+
         try:
             # Get detailed connection stats first
             detailed_stats = manager.get_detailed_stats()
-            
+
             # Try to get database-specific stats
             database_stats = {}
             try:
                 async with manager.get_connection() as conn:
                     # Get table sizes and statistics
                     table_stats = await conn.fetch("""
-                        SELECT 
+                        SELECT
                             schemaname,
                             tablename,
                             attname,
                             n_distinct,
                             correlation
-                        FROM pg_stats 
-                        WHERE schemaname = 'public' 
+                        FROM pg_stats
+                        WHERE schemaname = 'public'
                         AND tablename IN ('messages', 'chats', 'users', 'analysis_cache')
                     """)
-                    
+
                     # Get database size information
                     db_size_info = await conn.fetchrow("""
-                        SELECT 
+                        SELECT
                             pg_database_size(current_database()) as database_size,
                             current_database() as database_name
                     """)
-                    
+
                     # Get active connections count
                     active_connections = await conn.fetchval("""
-                        SELECT count(*) 
-                        FROM pg_stat_activity 
+                        SELECT count(*)
+                        FROM pg_stat_activity
                         WHERE datname = current_database()
                     """)
-                    
+
                     database_stats = {
-                        'table_stats': [dict(row) for row in table_stats],
-                        'database_size': dict(db_size_info) if db_size_info else {},
-                        'active_db_connections': active_connections
+                        "table_stats": [dict(row) for row in table_stats],
+                        "database_size": dict(db_size_info) if db_size_info else {},
+                        "active_db_connections": active_connections,
                     }
-                    
+
             except Exception as e:
                 logger.warning(f"Could not retrieve database-specific stats: {e}")
-                database_stats = {'error': str(e)}
-            
+                database_stats = {"error": str(e)}
+
             return {
-                'connection_diagnostics': detailed_stats,
-                'database_stats': database_stats,
-                'health_status': await cls.health_check()
+                "connection_diagnostics": detailed_stats,
+                "database_stats": database_stats,
+                "health_status": await cls.health_check(),
             }
-            
+
         except Exception as e:
             logger.error(f"Error getting database statistics: {e}")
             return {
-                'error': str(e),
-                'health_status': False,
-                'connection_diagnostics': manager.get_detailed_stats() if manager else {}
+                "error": str(e),
+                "health_status": False,
+                "connection_diagnostics": manager.get_detailed_stats() if manager else {},
             }
 
     @classmethod
-    async def diagnose_connection_issues(cls) -> Dict[str, Any]:
+    async def diagnose_connection_issues(cls) -> dict[str, Any]:
         """Diagnose database connection issues and provide troubleshooting information."""
-        diagnostics: Dict[str, Any] = {
-            'timestamp': datetime.now(pytz.utc).isoformat(),
-            'connection_config': {
-                'host': DB_HOST,
-                'port': DB_PORT,
-                'database': DB_NAME,
-                'user': DB_USER,
-                'pool_min_size': POOL_MIN_SIZE,
-                'pool_max_size': POOL_MAX_SIZE,
-                'connection_timeout': CONNECTION_TIMEOUT,
-                'query_timeout': QUERY_TIMEOUT,
+        diagnostics: dict[str, Any] = {
+            "timestamp": datetime.now(pytz.utc).isoformat(),
+            "connection_config": {
+                "host": DB_HOST,
+                "port": DB_PORT,
+                "database": DB_NAME,
+                "user": DB_USER,
+                "pool_min_size": POOL_MIN_SIZE,
+                "pool_max_size": POOL_MAX_SIZE,
+                "connection_timeout": CONNECTION_TIMEOUT,
+                "query_timeout": QUERY_TIMEOUT,
             },
-            'tests': {}
+            "tests": {},
         }
-        
+
         # Test 1: Basic connectivity
         try:
             import socket
+
             sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             sock.settimeout(5)
             result = sock.connect_ex((DB_HOST, int(DB_PORT)))
             sock.close()
-            diagnostics['tests']['network_connectivity'] = {
-                'status': 'success' if result == 0 else 'failed',
-                'details': f"Connection to {DB_HOST}:{DB_PORT} {'successful' if result == 0 else 'failed'}"
+            diagnostics["tests"]["network_connectivity"] = {
+                "status": "success" if result == 0 else "failed",
+                "details": f"Connection to {DB_HOST}:{DB_PORT} {'successful' if result == 0 else 'failed'}",
             }
         except Exception as e:
-            diagnostics['tests']['network_connectivity'] = {
-                'status': 'error',
-                'details': f"Network test error: {e}"
-            }
-        
+            diagnostics["tests"]["network_connectivity"] = {"status": "error", "details": f"Network test error: {e}"}
+
         # Test 2: Database pool health
         try:
             health_status = await cls.health_check()
-            diagnostics['tests']['database_health'] = {
-                'status': 'success' if health_status else 'failed',
-                'details': f"Database health check {'passed' if health_status else 'failed'}"
+            diagnostics["tests"]["database_health"] = {
+                "status": "success" if health_status else "failed",
+                "details": f"Database health check {'passed' if health_status else 'failed'}",
             }
         except Exception as e:
-            diagnostics['tests']['database_health'] = {
-                'status': 'error',
-                'details': f"Health check error: {e}"
-            }
-        
+            diagnostics["tests"]["database_health"] = {"status": "error", "details": f"Health check error: {e}"}
+
         # Test 3: Connection statistics
         try:
             manager = cls.get_connection_manager()
             stats = manager.get_detailed_stats()
-            diagnostics['tests']['connection_stats'] = {
-                'status': 'success',
-                'details': stats
-            }
+            diagnostics["tests"]["connection_stats"] = {"status": "success", "details": stats}
         except Exception as e:
-            diagnostics['tests']['connection_stats'] = {
-                'status': 'error',
-                'details': f"Stats collection error: {e}"
-            }
-        
+            diagnostics["tests"]["connection_stats"] = {"status": "error", "details": f"Stats collection error: {e}"}
+
         # Test 4: Simple query test
         try:
             async with cls.get_connection_manager().get_connection() as conn:
                 result = await conn.fetchval("SELECT version()")
-                diagnostics['tests']['query_test'] = {
-                    'status': 'success',
-                    'details': f"PostgreSQL version: {result}"
-                }
+                diagnostics["tests"]["query_test"] = {"status": "success", "details": f"PostgreSQL version: {result}"}
         except Exception as e:
-            diagnostics['tests']['query_test'] = {
-                'status': 'error',
-                'details': f"Query test error: {e}"
-            }
-        
+            diagnostics["tests"]["query_test"] = {"status": "error", "details": f"Query test error: {e}"}
+
         return diagnostics
-    
+
     @classmethod
     async def close(cls) -> None:
         """Close the database connection pool."""
