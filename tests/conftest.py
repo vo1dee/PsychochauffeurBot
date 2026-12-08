@@ -14,6 +14,12 @@ import json
 import os
 from typing import Dict, Any, Optional, Generator, AsyncGenerator, Callable
 
+# Tests that build the real ConfigManager (e.g. the bootstrapper tests) get a throwaway
+# SQLite file instead of data/config.db. Set before anything imports config_v2, which
+# reads CONFIG_DB_PATH at import time.
+_TEST_CONFIG_DIR = tempfile.mkdtemp(prefix="psychochauffeur-test-config-")
+os.environ.setdefault("CONFIG_DB_PATH", os.path.join(_TEST_CONFIG_DIR, "config.db"))
+
 # Telegram imports
 from telegram import Update, Message, User, Chat, CallbackQuery, Bot
 from telegram.ext import CallbackContext, Application
@@ -1374,3 +1380,21 @@ def chat_types(request):
 def error_types(request):
     """Parametrized fixture for different error types."""
     return request.param
+
+
+def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
+    """Close the config DB connection a test may have opened.
+
+    aiosqlite runs each connection on a non-daemon thread, so one left open keeps the
+    interpreter from exiting after the run (the suite would print its summary and hang).
+    """
+    import config_v2.manager as config_manager_module
+
+    manager = config_manager_module._instance
+    if manager is not None:
+        try:
+            asyncio.run(manager.db.close())
+        except Exception as e:  # pragma: no cover - best effort cleanup
+            logging.getLogger(__name__).warning(f"Closing the test config DB failed: {e}")
+        config_manager_module._instance = None
+    shutil.rmtree(_TEST_CONFIG_DIR, ignore_errors=True)

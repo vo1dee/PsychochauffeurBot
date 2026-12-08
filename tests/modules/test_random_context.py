@@ -14,7 +14,8 @@ from typing import Any, Dict, List, Optional, Generator
 @pytest.fixture
 def mock_config_manager() -> typing.Generator[typing.Any, None, None]:
     """Mock config manager for testing."""
-    with patch('modules.gpt.config_manager') as mock_cm:
+    mock_cm = MagicMock()
+    with patch('modules.gpt.get_shared_config_manager', return_value=mock_cm):
         # Mock the async get_config method
         mock_cm.get_config = AsyncMock()
         
@@ -107,35 +108,20 @@ async def test_command_response_context_count(
     mock_context: typing.Any,
     mock_chat_history_manager: typing.Any
 ) -> None:
-    """Test that command responses use GPT module context count."""
+    """Commands (/ask) don't use chat history as context, whatever the configured count."""
     
-    # Mock chat config with GPT module context count
     mock_config_manager.get_config.return_value = {
         "config_modules": {
             "gpt": {
                 "context_messages_count": 2
-            },
-            "chat_behavior": {
-                "enabled": True,
-                "overrides": {
-                    "random_response_settings": {
-                        "enabled": True,
-                        "context_messages_count": 5
-                    }
-                }
             }
         }
     }
+    mock_update.message.reply_to_message = None
     
-    # Get context messages for command response
     messages = await get_context_messages(mock_update, mock_context, "command")
     
-    # Should include 2 previous messages (current message is added later in gpt_response)
-    assert len(messages) == 2
-    
-    # Check that we got the most recent messages
-    assert messages[0]["content"] == "Message 5"  # Oldest
-    assert messages[1]["content"] == "Message 6"  # Newest previous
+    assert messages == []
 
 @pytest.mark.asyncio
 async def test_fallback_to_global_config(

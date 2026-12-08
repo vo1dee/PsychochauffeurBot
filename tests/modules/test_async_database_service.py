@@ -650,7 +650,9 @@ class TestAsyncDatabaseService:
     @pytest.mark.asyncio
     async def test_get_user_stats_async_no_data(self, db_service: AsyncDatabaseService) -> None:
         """Test get_user_stats_async with no data."""
-        with patch('modules.async_database_service.async_timeout'):
+        # COUNT queries still return one row (of zeros) when nothing matches
+        empty_row = {"total_messages": 0, "chats_participated": 0, "commands_used": 0, "first_message": None, "last_message": None}
+        with patch.object(db_service, 'execute_query', new=AsyncMock(return_value=[empty_row])):
             result = await db_service.get_user_stats_async(999)
         
         # The function returns a dict with keys even when no data is found
@@ -673,7 +675,9 @@ class TestAsyncDatabaseService:
     @pytest.mark.asyncio
     async def test_get_chat_stats_async_no_data(self, db_service: AsyncDatabaseService) -> None:
         """Test get_chat_stats_async with no data."""
-        with patch('modules.async_database_service.async_timeout'):
+        # COUNT queries still return one row (of zeros) when nothing matches
+        empty_row = {"total_messages": 0, "unique_users": 0, "command_count": 0, "gpt_replies": 0, "first_message": None, "last_message": None}
+        with patch.object(db_service, 'execute_query', new=AsyncMock(return_value=[empty_row])):
             result = await db_service.get_chat_stats_async(999)
         
         # The function returns a dict with keys even when no data is found

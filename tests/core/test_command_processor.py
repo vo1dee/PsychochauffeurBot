@@ -287,7 +287,7 @@ class TestTextCommandHandler:
         with patch.object(handler, 'can_execute', return_value=False):
             await handler.handle(mock_update, mock_context)
             mock_update.message.reply_text.assert_called_once_with(
-                "❌ You don't have permission to use this command."
+                "❌ Недостатньо прав для цієї команди."
             )
 
 
@@ -550,6 +550,9 @@ class TestCommandProcessorIntegration:
         )
         update = Update(update_id=1, message=message)
         context = Mock(spec=CallbackContext)
+        # Commands show a "typing" indicator while they run
+        context.bot = Mock()
+        context.bot.send_chat_action = AsyncMock()
         
         # Get the handler and execute it
         telegram_handlers = processor.get_telegram_handlers()

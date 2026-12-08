@@ -39,16 +39,12 @@ class TestSafetyManager:
     
     @pytest.mark.asyncio
     async def test_initialize_success(self, safety_manager):
-        """Test successful initialization."""
-        with patch.object(safety_manager.config_manager, 'initialize', new_callable=AsyncMock) as mock_init:
-            mock_init.return_value = True
+        """Test successful initialization (it has nothing to set up beyond logging)."""
+        with patch('modules.safety.general_logger') as mock_logger:
+            result = await safety_manager.initialize()
             
-            with patch('modules.safety.general_logger') as mock_logger:
-                result = await safety_manager.initialize()
-                
-                assert result is True
-                mock_init.assert_called_once()
-                mock_logger.info.assert_called_once_with("Safety manager initialized successfully")
+            assert result is True
+            mock_logger.info.assert_called_once_with("Safety manager initialized successfully")
     
     @pytest.mark.asyncio
     async def test_stop_success(self, safety_manager):

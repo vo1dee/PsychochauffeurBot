@@ -528,6 +528,8 @@ def _needs_privacy_rule(update: Update, messages: List[Dict[str, Any]]) -> bool:
 
 # Maximum number of reply-chain messages followed back from the current message
 MAX_THREAD_DEPTH = 12
+# An /ask sent as a reply also sees this many chat messages from before the replied-to one
+ASK_REPLY_BACKGROUND_SIZE = 5
 # A bare /ask (no question, no reply) answers what the chat was just talking about:
 # the model sees this many recent messages at once and can page further back with a tool
 ASK_CHAT_PAGE_SIZE = 10
@@ -724,6 +726,61 @@ def _build_reply_thread(update: Update, chat_history: List[Dict[str, Any]], bot_
     return thread
 
 
+def _ask_reply_context(
+    update: Update, context: CallbackContext[Any, Any, Any, Any], reply_text: str
+) -> List[Dict[str, str]]:
+    """Context for an /ask sent as a reply: the replied-to message together with the reply
+    chain leading to it, plus the chat messages just before it as background, so that a
+    reply like "when is the update?" can be understood from what it answers."""
+    from modules.utils import chat_history_manager
+    chat_id = update.effective_chat.id if update.effective_chat else None
+    chat_history = chat_history_manager.get_history(chat_id) if chat_id is not None else []
+    bot = getattr(context, "bot", None)
+    bot_username = getattr(bot, "username", None) if bot else None
+    bot_id = getattr(bot, "id", None) if bot else None
+
+    thread = [entry for entry in _build_reply_thread(update, chat_history, bot_id) if entry.get("text")]
+
+    def as_line(entry: Dict[str, Any]) -> str:
+        formatted = _format_history_entry(entry, bot_username, chat_id)
+        return f"You: {formatted['content']}" if formatted["role"] == "assistant" else formatted["content"]
+
+    messages: List[Dict[str, str]] = []
+
+    # Chat messages right before the replied-to one, minus those already in the thread
+    reply_id = update.message.reply_to_message.message_id if update.message and update.message.reply_to_message else None
+    reply_index = next(
+        (i for i, entry in enumerate(chat_history) if reply_id is not None and entry.get("message_id") == reply_id),
+        None,
+    )
+    if reply_index is not None:
+        thread_ids = {entry.get("message_id") for entry in thread}
+        background = [
+            entry for entry in chat_history[:reply_index]
+            if entry.get("text") and entry.get("message_id") not in thread_ids
+        ][-ASK_REPLY_BACKGROUND_SIZE:]
+        if background:
+            messages.append({
+                "role": "system",
+                "content": (
+                    "Chat messages just before the message the question refers to, for background "
+                    "(oldest first, \"You\" is you):\n" + "\n".join(as_line(entry) for entry in background)
+                ),
+            })
+
+    if len(thread) > 1:
+        messages.append({
+            "role": "user",
+            "content": (
+                "The question refers to the last message of this reply thread "
+                "(oldest first, \"You\" is you):\n" + "\n".join(as_line(entry) for entry in thread)
+            ),
+        })
+    else:
+        messages.append({"role": "user", "content": f"The question refers to this message:\n{reply_text}"})
+    return messages
+
+
 async def _link_context_message(
     update: Update, current_message: str, context_messages: List[Dict[str, Any]]
 ) -> Optional[Dict[str, str]]:
@@ -753,8 +810,9 @@ async def get_context_messages(
     """
     Get context messages for GPT response.
 
-    - "command" (/ask): no chat history, only the message the command replies to (if any),
-      so answers stay short and focused on the question. With recent_chat (a bare /ask),
+    - "command" (/ask): no general chat history; when it replies to a message, that message
+      with the reply chain leading to it and the few chat messages before it, so answers stay
+      short and focused on the question. With recent_chat (a bare /ask),
       the latest chat messages instead, so the model can find the question there.
     - "mention"/"private": a conversation - recent chat messages as background plus the
       reply thread leading to the current message as proper user/assistant turns.
@@ -789,10 +847,7 @@ async def get_context_messages(
             reply = update.message.reply_to_message
             reply_text = (reply.text or reply.caption) if reply else None
             if reply_text:
-                messages.append({
-                    "role": "user",
-                    "content": f"The question refers to this message:\n{reply_text}"
-                })
+                messages.extend(_ask_reply_context(update, context, reply_text))
                 quote = _quoted_text(update)
                 if quote:
                     messages.append(_quote_context_message(quote))

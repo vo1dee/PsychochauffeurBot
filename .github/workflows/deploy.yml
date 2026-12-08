@@ -49,14 +49,14 @@ jobs:
         run: python -c "import main"
 
   tests:
-    # Report-only until the pre-existing test failures are fixed; then drop
-    # continue-on-error and add this job to `build.needs`.
-    name: Test suite (non-blocking)
-    # Already ran on the PR; re-running on the merge push adds nothing.
-    if: github.event_name != 'push'
+    name: Test suite
+    # Runs on PRs and again on the push to main: main has no required checks, so a PR
+    # with failing tests can still be merged, and this keeps it from deploying.
+    # A manual redeploy of an existing image builds nothing, so it needs no tests.
+    if: github.event_name != 'workflow_dispatch' || inputs.image_tag == ''
     runs-on: ubuntu-latest
-    continue-on-error: true
-    timeout-minutes: 45
+    # The suite takes ~5 minutes; anything far longer is a hang.
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -85,7 +85,7 @@ jobs:
 
   build:
     name: Build image
-    needs: checks
+    needs: [checks, tests]
     if: github.event_name != 'workflow_dispatch' || inputs.image_tag == ''
     runs-on: ubuntu-latest
     permissions:

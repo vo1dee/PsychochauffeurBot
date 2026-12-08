@@ -2,6 +2,8 @@
 """
 Test script for Instagram video downloads
 Usage: python test_instagram.py <instagram_url>
+
+A manual check against the live download service, not a pytest test.
 """
 
 import sys
@@ -9,7 +11,7 @@ import os
 import asyncio
 from modules.video_downloader import VideoDownloader
 
-async def test_instagram_download(url):
+async def run_instagram_download(url):
     """Test Instagram video download functionality"""
     print(f"🔄 Testing Instagram download for: {url}")
     print(f"   Service URL: {os.getenv('YTDL_SERVICE_URL', 'https://ytdl.vo1dee.com')}")
@@ -66,7 +68,7 @@ def main():
 
     # Run test
     try:
-        result = asyncio.run(test_instagram_download(url))
+        result = asyncio.run(run_instagram_download(url))
         sys.exit(0 if result else 1)
     except KeyboardInterrupt:
         print("\n🛑 Test interrupted by user")

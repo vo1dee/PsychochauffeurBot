@@ -5,13 +5,23 @@ Integration tests for weather service functionality.
 import pytest
 import asyncio
 import time
-from unittest.mock import Mock, AsyncMock, patch
+from unittest.mock import Mock, AsyncMock, MagicMock, patch
 from telegram import Update, Message, Chat, User
 from telegram.ext import CallbackContext
 import typing
 
 from modules.weather import WeatherAPI, WeatherCommandHandler, WeatherData, WeatherCommand
 from modules.error_handler import ErrorHandler
+
+
+@pytest.fixture(autouse=True)
+def empty_weather_config():
+    """No chat config store in tests: weather helpers fall back to the constants in modules.const."""
+    manager = MagicMock()
+    manager.get_config = AsyncMock(return_value={})
+    with patch('modules.utils.get_shared_config_manager', return_value=manager), \
+            patch('modules.weather.get_shared_config_manager', return_value=manager):
+        yield manager
 
 
 class TestWeatherServiceIntegration:
@@ -78,6 +88,9 @@ class TestWeatherServiceIntegration:
             temperature=20.5,
             feels_like=22.0,
             humidity=65,
+            pressure=1013,
+            lat=51.5,
+            lon=-0.13,
             timezone_offset=0,
             local_time=int(time.time())
         )
@@ -149,6 +162,9 @@ class TestWeatherServiceIntegration:
             temperature=20.5,
             feels_like=22.0,
             humidity=65,
+            pressure=1013,
+            lat=51.5,
+            lon=-0.13,
             timezone_offset=0,
             local_time=int(time.time())
         )

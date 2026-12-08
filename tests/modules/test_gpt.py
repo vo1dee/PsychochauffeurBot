@@ -7,6 +7,7 @@ import pytest
 import asyncio
 import json
 import base64
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from unittest.mock import Mock, AsyncMock, patch, MagicMock
 from typing import Dict, Any, List, Optional
@@ -38,6 +39,14 @@ from tests.fixtures.shared_fixtures import (
     sample_config_data,
     sample_api_response_data
 )
+
+
+@contextmanager
+def patch_config_manager():
+    """Patch the shared config manager modules.gpt reads its config from; yields the manager."""
+    manager = MagicMock()
+    with patch('modules.gpt.get_shared_config_manager', return_value=manager):
+        yield manager
 
 
 class TestOpenAIAsyncClient:
@@ -135,6 +144,7 @@ class TestGPTResponse:
         """Create a mock Telegram update."""
         update = Mock(spec=Update)
         update.message = Mock(spec=Message)
+        update.message.reply_to_message = None
         update.message.text = "Test message"
         update.message.from_user = Mock(spec=User)
         update.message.from_user.id = sample_user_data["user_id"]
@@ -173,7 +183,7 @@ class TestGPTResponse:
             ]
         }
         
-        with patch('modules.gpt.config_manager') as mock_config_manager, \
+        with patch_config_manager() as mock_config_manager, \
              patch('modules.gpt.client') as mock_client, \
              patch('modules.utils.chat_history_manager') as mock_history:
             
@@ -207,7 +217,7 @@ class TestGPTResponse:
             ]
         }
         
-        with patch('modules.gpt.config_manager') as mock_config_manager, \
+        with patch_config_manager() as mock_config_manager, \
              patch('modules.gpt.client') as mock_client, \
              patch('modules.utils.chat_history_manager') as mock_history:
             
@@ -230,7 +240,7 @@ class TestGPTResponse:
             assert user_message is not None
             assert user_message["content"] == "Custom prompt"
             
-            mock_update.message.reply_text.assert_called_once_with("Override response")
+            mock_update.message.reply_text.assert_called_once_with("Override response", parse_mode="HTML")
     
     @pytest.mark.asyncio
     async def test_gpt_response_long_message_truncation(self, mock_update, mock_context, sample_config_data):
@@ -247,7 +257,7 @@ class TestGPTResponse:
             ]
         }
         
-        with patch('modules.gpt.config_manager') as mock_config_manager, \
+        with patch_config_manager() as mock_config_manager, \
              patch('modules.gpt.client') as mock_client, \
              patch('modules.utils.chat_history_manager') as mock_history:
             
@@ -276,7 +286,7 @@ class TestGPTResponse:
             }
         }
         
-        with patch('modules.gpt.config_manager') as mock_config_manager:
+        with patch_config_manager() as mock_config_manager:
             mock_config_manager.get_config = AsyncMock(return_value=disabled_config)
             
             result = await gpt_response(
@@ -302,7 +312,7 @@ class TestGPTResponse:
             ]
         }
         
-        with patch('modules.gpt.config_manager') as mock_config_manager, \
+        with patch_config_manager() as mock_config_manager, \
              patch('modules.gpt.client') as mock_client, \
              patch('modules.utils.chat_history_manager') as mock_history:
             
@@ -375,7 +385,7 @@ class TestImageAnalysis:
             ]
         }
         
-        with patch('modules.gpt.config_manager') as mock_config_manager, \
+        with patch_config_manager() as mock_config_manager, \
              patch('modules.gpt.client') as mock_client, \
              patch('modules.gpt.optimize_image') as mock_optimize:
             
@@ -403,6 +413,7 @@ class TestImageAnalysis:
         """Test image analysis with update object for logging."""
         mock_update = Mock(spec=Update)
         mock_update.message = Mock(spec=Message)
+        mock_update.message.reply_to_message = None
         mock_update.message.from_user = Mock(spec=User)
         mock_update.message.from_user.id = 12345
         mock_update.message.from_user.username = "testuser"
@@ -423,7 +434,7 @@ class TestImageAnalysis:
             ]
         }
         
-        with patch('modules.gpt.config_manager') as mock_config_manager, \
+        with patch_config_manager() as mock_config_manager, \
              patch('modules.gpt.client') as mock_client, \
              patch('modules.gpt.chat_logger') as mock_chat_logger, \
              patch('modules.gpt.optimize_image') as mock_optimize:
@@ -452,7 +463,7 @@ class TestSystemPrompts:
     @pytest.mark.asyncio
     async def test_get_system_prompt_default(self):
         """Test getting default system prompt when no config exists."""
-        with patch('modules.gpt.config_manager') as mock_config_manager:
+        with patch_config_manager() as mock_config_manager:
             mock_config_manager.get_config = AsyncMock(return_value={})
             
             prompt = await get_system_prompt("command", {})
@@ -466,7 +477,7 @@ class TestSystemPrompts:
         chat_config["chat_metadata"]["custom_config_enabled"] = True
         chat_config["config_modules"]["gpt"]["overrides"]["command"]["system_prompt"] = "Custom prompt"
         
-        with patch('modules.gpt.config_manager') as mock_config_manager:
+        with patch_config_manager() as mock_config_manager:
             mock_config_manager.get_config = AsyncMock(return_value={})  # Global config
             
             prompt = await get_system_prompt("command", chat_config)
@@ -480,7 +491,7 @@ class TestSystemPrompts:
         chat_config["chat_metadata"]["custom_config_enabled"] = False
         chat_config["config_modules"]["gpt"]["overrides"]["command"]["system_prompt"] = "Custom prompt"
         
-        with patch('modules.gpt.config_manager') as mock_config_manager:
+        with patch_config_manager() as mock_config_manager:
             mock_config_manager.get_config = AsyncMock(return_value={})
             
             prompt = await get_system_prompt("command", chat_config)
@@ -494,7 +505,7 @@ class TestSystemPrompts:
         chat_config["chat_metadata"]["custom_config_enabled"] = True
         chat_config["config_modules"]["gpt"]["overrides"]["command"]["system_prompt"] = "Hi"  # Too short
         
-        with patch('modules.gpt.config_manager') as mock_config_manager:
+        with patch_config_manager() as mock_config_manager:
             mock_config_manager.get_config = AsyncMock(return_value={})
             
             prompt = await get_system_prompt("command", chat_config)
@@ -509,7 +520,7 @@ class TestSystemPrompts:
         chat_config["chat_metadata"]["custom_config_enabled"] = True
         chat_config["config_modules"]["gpt"]["overrides"]["command"]["system_prompt"] = 123  # Invalid type
         
-        with patch('modules.gpt.config_manager') as mock_config_manager:
+        with patch_config_manager() as mock_config_manager:
             mock_config_manager.get_config = AsyncMock(return_value={})
             
             prompt = await get_system_prompt("command", chat_config)
@@ -526,6 +537,7 @@ class TestContextMessages:
         """Create a mock update with chat history."""
         update = Mock(spec=Update)
         update.message = Mock(spec=Message)
+        update.message.reply_to_message = None
         update.message.text = "Current message"
         update.message.from_user = Mock(spec=User)
         update.message.from_user.id = sample_user_data["user_id"]
@@ -538,7 +550,7 @@ class TestContextMessages:
     
     @pytest.mark.asyncio
     async def test_get_context_messages_with_history(self, mock_update_with_history, sample_config_data):
-        """Test getting context messages with chat history."""
+        """Random replies get the latest chat messages as context."""
         mock_context = Mock(spec=CallbackContext)
         
         # Mock chat history
@@ -548,7 +560,7 @@ class TestContextMessages:
             {"text": "Previous message 2", "is_user": True},
         ]
         
-        with patch('modules.gpt.config_manager') as mock_config_manager, \
+        with patch_config_manager() as mock_config_manager, \
              patch('modules.utils.chat_history_manager') as mock_history:
             
             mock_config_manager.get_config = AsyncMock(return_value=sample_config_data)
@@ -557,7 +569,7 @@ class TestContextMessages:
             messages = await get_context_messages(
                 update=mock_update_with_history,
                 context=mock_context,
-                response_type="command"
+                response_type="random"
             )
             
             assert len(messages) == 3
@@ -590,7 +602,7 @@ class TestContextMessages:
             {"text": f"Message {i}", "is_user": True} for i in range(10)
         ]
         
-        with patch('modules.gpt.config_manager') as mock_config_manager, \
+        with patch_config_manager() as mock_config_manager, \
              patch('modules.utils.chat_history_manager') as mock_history:
             
             mock_config_manager.get_config = AsyncMock(return_value=config_with_random)
@@ -610,7 +622,7 @@ class TestContextMessages:
         """Test getting context messages when no history exists."""
         mock_context = Mock(spec=CallbackContext)
         
-        with patch('modules.gpt.config_manager') as mock_config_manager, \
+        with patch_config_manager() as mock_config_manager, \
              patch('modules.utils.chat_history_manager') as mock_history:
             
             mock_config_manager.get_config = AsyncMock(return_value=sample_config_data)
@@ -633,6 +645,7 @@ class TestCommandHandlers:
         """Test ask GPT command with provided prompt."""
         mock_update = Mock(spec=Update)
         mock_update.message = Mock(spec=Message)
+        mock_update.message.reply_to_message = None
         mock_update.message.text = "/ask What is the weather like?"
         mock_update.message.from_user = Mock(spec=User)
         mock_update.message.from_user.id = 12345
@@ -657,7 +670,7 @@ class TestCommandHandlers:
             ]
         }
         
-        with patch('modules.gpt.config_manager') as mock_config_manager, \
+        with patch_config_manager() as mock_config_manager, \
              patch('modules.gpt.client') as mock_client, \
              patch('modules.utils.chat_history_manager') as mock_history:
             
@@ -668,13 +681,14 @@ class TestCommandHandlers:
             
             await ask_gpt_command(mock_update, mock_context)
             
-            mock_update.message.reply_text.assert_called_once_with("The weather is sunny today.")
+            mock_update.message.reply_text.assert_called_once_with("The weather is sunny today.", parse_mode="HTML")
     
     @pytest.mark.asyncio
     async def test_ask_gpt_command_no_prompt(self, sample_config_data):
         """Test ask GPT command without prompt (uses default)."""
         mock_update = Mock(spec=Update)
         mock_update.message = Mock(spec=Message)
+        mock_update.message.reply_to_message = None
         mock_update.message.text = "/ask"  # No prompt provided
         mock_update.message.from_user = Mock(spec=User)
         mock_update.message.from_user.id = 12345
@@ -699,7 +713,7 @@ class TestCommandHandlers:
             ]
         }
         
-        with patch('modules.gpt.config_manager') as mock_config_manager, \
+        with patch_config_manager() as mock_config_manager, \
              patch('modules.gpt.client') as mock_client, \
              patch('modules.utils.chat_history_manager') as mock_history:
             
@@ -722,6 +736,7 @@ class TestCommandHandlers:
         """Test answer_from_gpt function with proper context."""
         mock_update = Mock(spec=Update)
         mock_update.message = Mock(spec=Message)
+        mock_update.message.reply_to_message = None
         mock_update.message.text = "Test prompt"
         mock_update.message.from_user = Mock(spec=User)
         mock_update.message.from_user.id = 12345
@@ -746,7 +761,7 @@ class TestCommandHandlers:
             ]
         }
         
-        with patch('modules.gpt.config_manager') as mock_config_manager, \
+        with patch_config_manager() as mock_config_manager, \
              patch('modules.gpt.client') as mock_client, \
              patch('modules.utils.chat_history_manager') as mock_history:
             
@@ -919,6 +934,7 @@ class TestResponseTypeHandling:
         """Test that 'analyze' response type maps to 'summary' system prompt."""
         mock_update = Mock(spec=Update)
         mock_update.message = Mock(spec=Message)
+        mock_update.message.reply_to_message = None
         mock_update.message.text = "Analyze this text"
         mock_update.message.from_user = Mock(spec=User)
         mock_update.message.from_user.id = 12345
@@ -949,7 +965,7 @@ class TestResponseTypeHandling:
             "system_prompt": "You are an analysis assistant."
         }
         
-        with patch('modules.gpt.config_manager') as mock_config_manager, \
+        with patch_config_manager() as mock_config_manager, \
              patch('modules.gpt.client') as mock_client, \
              patch('modules.utils.chat_history_manager') as mock_history, \
              patch('modules.gpt.get_system_prompt') as mock_get_prompt:
@@ -991,6 +1007,7 @@ class TestPromptEngineering:
         """Test that system prompts are properly injected into message context."""
         mock_update = Mock(spec=Update)
         mock_update.message = Mock(spec=Message)
+        mock_update.message.reply_to_message = None
         mock_update.message.text = "Test message"
         mock_update.message.from_user = Mock(spec=User)
         mock_update.message.from_user.id = 12345
@@ -1017,7 +1034,7 @@ class TestPromptEngineering:
         
         custom_system_prompt = "You are a specialized assistant for testing."
         
-        with patch('modules.gpt.config_manager') as mock_config_manager, \
+        with patch_config_manager() as mock_config_manager, \
              patch('modules.gpt.client') as mock_client, \
              patch('modules.utils.chat_history_manager') as mock_history, \
              patch('modules.gpt.get_system_prompt') as mock_get_prompt:
@@ -1048,6 +1065,7 @@ class TestPromptEngineering:
         """Test that context messages are properly ordered in the conversation."""
         mock_update = Mock(spec=Update)
         mock_update.message = Mock(spec=Message)
+        mock_update.message.reply_to_message = None
         mock_update.message.text = "Current message"
         mock_update.message.from_user = Mock(spec=User)
         mock_update.message.from_user.id = 12345
@@ -1080,7 +1098,7 @@ class TestPromptEngineering:
             ]
         }
         
-        with patch('modules.gpt.config_manager') as mock_config_manager, \
+        with patch_config_manager() as mock_config_manager, \
              patch('modules.gpt.client') as mock_client, \
              patch('modules.utils.chat_history_manager') as mock_history:
             
@@ -1091,7 +1109,7 @@ class TestPromptEngineering:
             await gpt_response(
                 update=mock_update,
                 context=mock_context,
-                response_type="command",
+                response_type="random",
                 return_text=False
             )
             
@@ -1115,6 +1133,7 @@ class TestPromptEngineering:
         """Test that temperature and max_tokens are properly configured."""
         mock_update = Mock(spec=Update)
         mock_update.message = Mock(spec=Message)
+        mock_update.message.reply_to_message = None
         mock_update.message.text = "Test message"
         mock_update.message.from_user = Mock(spec=User)
         mock_update.message.from_user.id = 12345
@@ -1144,7 +1163,7 @@ class TestPromptEngineering:
             ]
         }
         
-        with patch('modules.gpt.config_manager') as mock_config_manager, \
+        with patch_config_manager() as mock_config_manager, \
              patch('modules.gpt.client') as mock_client, \
              patch('modules.utils.chat_history_manager') as mock_history:
             
@@ -1169,6 +1188,7 @@ class TestPromptEngineering:
         """Test that function parameters override config parameters."""
         mock_update = Mock(spec=Update)
         mock_update.message = Mock(spec=Message)
+        mock_update.message.reply_to_message = None
         mock_update.message.text = "Test message"
         mock_update.message.from_user = Mock(spec=User)
         mock_update.message.from_user.id = 12345
@@ -1193,7 +1213,7 @@ class TestPromptEngineering:
             ]
         }
         
-        with patch('modules.gpt.config_manager') as mock_config_manager, \
+        with patch_config_manager() as mock_config_manager, \
              patch('modules.gpt.client') as mock_client, \
              patch('modules.utils.chat_history_manager') as mock_history:
             
@@ -1243,7 +1263,7 @@ class TestImageProcessing:
             ]
         }
         
-        with patch('modules.gpt.config_manager') as mock_config_manager, \
+        with patch_config_manager() as mock_config_manager, \
              patch('modules.gpt.client') as mock_client:
             
             mock_config_manager.get_config = AsyncMock(return_value=sample_config_data)
@@ -1320,7 +1340,7 @@ class TestImageProcessing:
             ]
         }
         
-        with patch('modules.gpt.config_manager') as mock_config_manager, \
+        with patch_config_manager() as mock_config_manager, \
              patch('modules.gpt.client') as mock_client, \
              patch('modules.gpt.get_system_prompt') as mock_get_prompt:
             
@@ -1363,6 +1383,7 @@ class TestErrorScenarios:
         """Test GPT response when message text is empty."""
         mock_update = Mock(spec=Update)
         mock_update.message = Mock(spec=Message)
+        mock_update.message.reply_to_message = None
         mock_update.message.text = ""  # Empty text
         
         mock_context = Mock()
@@ -1395,6 +1416,7 @@ class TestErrorScenarios:
         """Test context message retrieval error handling."""
         mock_update = Mock(spec=Update)
         mock_update.message = Mock(spec=Message)
+        mock_update.message.reply_to_message = None
         mock_update.message.text = "Test message"
         mock_update.effective_chat = Mock(spec=Chat)
         mock_update.effective_chat.id = 12345
@@ -1402,7 +1424,7 @@ class TestErrorScenarios:
         
         mock_context = Mock()
         
-        with patch('modules.gpt.config_manager') as mock_config_manager, \
+        with patch_config_manager() as mock_config_manager, \
              patch('modules.utils.chat_history_manager') as mock_history:
             
             mock_config_manager.get_config.side_effect = Exception("Config error")
@@ -1420,7 +1442,7 @@ class TestErrorScenarios:
     @pytest.mark.asyncio
     async def test_system_prompt_error_fallback(self):
         """Test system prompt fallback when config fails."""
-        with patch('modules.gpt.config_manager') as mock_config_manager:
+        with patch_config_manager() as mock_config_manager:
             mock_config_manager.get_config.side_effect = Exception("Config error")
             
             prompt = await get_system_prompt("command", {})
@@ -1439,6 +1461,7 @@ class TestGPTIntegration:
         # Create comprehensive mock update
         mock_update = Mock(spec=Update)
         mock_update.message = Mock(spec=Message)
+        mock_update.message.reply_to_message = None
         mock_update.message.text = "/ask What is artificial intelligence?"
         mock_update.message.from_user = Mock(spec=User)
         mock_update.message.from_user.id = sample_user_data["user_id"]
@@ -1481,7 +1504,7 @@ class TestGPTIntegration:
             {"text": "Previous AI response about technology", "is_user": False}
         ]
         
-        with patch('modules.gpt.config_manager') as mock_config_manager, \
+        with patch_config_manager() as mock_config_manager, \
              patch('modules.gpt.client') as mock_client, \
              patch('modules.utils.chat_history_manager') as mock_history, \
              patch('modules.gpt.chat_logger') as mock_chat_logger:
@@ -1497,8 +1520,8 @@ class TestGPTIntegration:
             # Verify all components were called correctly
             mock_config_manager.get_config.assert_called()
             mock_client.chat.completions.create.assert_called_once()
-            mock_history.get_history.assert_called_once()
-            mock_history.add_message.assert_called_once()
+            # /ask with a question stores the question and the answer
+            assert mock_history.add_message.call_count == 2
             mock_chat_logger.info.assert_called_once()
             mock_update.message.reply_text.assert_called_once()
             
@@ -1510,10 +1533,9 @@ class TestGPTIntegration:
             api_call_args = mock_client.chat.completions.create.call_args
             messages = api_call_args[1]["messages"]
             
-            # Should have system prompt, context, and user message
-            assert len(messages) >= 3
-            assert messages[0]["role"] == "system"
-            assert any(msg["role"] == "user" for msg in messages)
+            # /ask with a question: system prompt and the question, no chat history
+            assert [msg["role"] for msg in messages] == ["system", "user"]
+            assert messages[1]["content"] == "What is artificial intelligence?"
 
 # ============================================================================
 # Error Handling and Retry Logic Tests (Task 8.2)
@@ -1527,6 +1549,7 @@ class TestAPIErrorHandling:
         """Test handling of API rate limit errors."""
         mock_update = Mock(spec=Update)
         mock_update.message = Mock(spec=Message)
+        mock_update.message.reply_to_message = None
         mock_update.message.text = "Test message"
         mock_update.message.from_user = Mock(spec=User)
         mock_update.message.from_user.id = 12345
@@ -1547,7 +1570,7 @@ class TestAPIErrorHandling:
         # Mock rate limit error
         rate_limit_error = Exception("HTTP 429: Rate limit exceeded")
         
-        with patch('modules.gpt.config_manager') as mock_config_manager, \
+        with patch_config_manager() as mock_config_manager, \
              patch('modules.gpt.client') as mock_client, \
              patch('modules.utils.chat_history_manager') as mock_history, \
              patch('modules.gpt.handle_error') as mock_handle_error:
@@ -1571,6 +1594,7 @@ class TestAPIErrorHandling:
         """Test handling of API timeout errors."""
         mock_update = Mock(spec=Update)
         mock_update.message = Mock(spec=Message)
+        mock_update.message.reply_to_message = None
         mock_update.message.text = "Test message"
         mock_update.message.from_user = Mock(spec=User)
         mock_update.message.from_user.id = 12345
@@ -1590,7 +1614,7 @@ class TestAPIErrorHandling:
         # Mock timeout error
         timeout_error = Exception("Request timeout")
         
-        with patch('modules.gpt.config_manager') as mock_config_manager, \
+        with patch_config_manager() as mock_config_manager, \
              patch('modules.gpt.client') as mock_client, \
              patch('modules.utils.chat_history_manager') as mock_history, \
              patch('modules.gpt.handle_error') as mock_handle_error:
@@ -1614,6 +1638,7 @@ class TestAPIErrorHandling:
         """Test handling of invalid API responses."""
         mock_update = Mock(spec=Update)
         mock_update.message = Mock(spec=Message)
+        mock_update.message.reply_to_message = None
         mock_update.message.text = "Test message"
         mock_update.message.from_user = Mock(spec=User)
         mock_update.message.from_user.id = 12345
@@ -1633,7 +1658,7 @@ class TestAPIErrorHandling:
         # Mock invalid response (missing required fields)
         invalid_response = {"error": "Invalid request"}
         
-        with patch('modules.gpt.config_manager') as mock_config_manager, \
+        with patch_config_manager() as mock_config_manager, \
              patch('modules.gpt.client') as mock_client, \
              patch('modules.utils.chat_history_manager') as mock_history, \
              patch('modules.gpt.handle_error') as mock_handle_error:
@@ -1657,6 +1682,7 @@ class TestAPIErrorHandling:
         """Test handling of network connection errors."""
         mock_update = Mock(spec=Update)
         mock_update.message = Mock(spec=Message)
+        mock_update.message.reply_to_message = None
         mock_update.message.text = "Test message"
         mock_update.message.from_user = Mock(spec=User)
         mock_update.message.from_user.id = 12345
@@ -1676,7 +1702,7 @@ class TestAPIErrorHandling:
         # Mock network connection error
         connection_error = ConnectionError("Network connection failed")
         
-        with patch('modules.gpt.config_manager') as mock_config_manager, \
+        with patch_config_manager() as mock_config_manager, \
              patch('modules.gpt.client') as mock_client, \
              patch('modules.utils.chat_history_manager') as mock_history, \
              patch('modules.gpt.handle_error') as mock_handle_error:
@@ -1991,7 +2017,7 @@ class TestImageAnalysisErrorHandling:
         
         api_error = Exception("API call failed")
         
-        with patch('modules.gpt.config_manager') as mock_config_manager, \
+        with patch_config_manager() as mock_config_manager, \
              patch('modules.gpt.client') as mock_client, \
              patch('modules.gpt.optimize_image') as mock_optimize, \
              patch('modules.gpt.handle_error') as mock_handle_error:
@@ -2044,6 +2070,7 @@ class TestFallbackAndGracefulDegradation:
         """Test GPT response when configuration loading fails."""
         mock_update = Mock(spec=Update)
         mock_update.message = Mock(spec=Message)
+        mock_update.message.reply_to_message = None
         mock_update.message.text = "Test message"
         mock_update.message.from_user = Mock(spec=User)
         mock_update.message.from_user.id = 12345
@@ -2062,7 +2089,7 @@ class TestFallbackAndGracefulDegradation:
         
         config_error = Exception("Config loading failed")
         
-        with patch('modules.gpt.config_manager') as mock_config_manager, \
+        with patch_config_manager() as mock_config_manager, \
              patch('modules.gpt.handle_error') as mock_handle_error:
             
             mock_config_manager.get_config = AsyncMock(side_effect=config_error)
@@ -2080,7 +2107,7 @@ class TestFallbackAndGracefulDegradation:
     @pytest.mark.asyncio
     async def test_get_system_prompt_fallback_on_error(self):
         """Test system prompt fallback when configuration access fails."""
-        with patch('modules.gpt.config_manager') as mock_config_manager, \
+        with patch_config_manager() as mock_config_manager, \
              patch('modules.gpt.error_logger') as mock_error_logger:
             
             mock_config_manager.get_config = AsyncMock(side_effect=Exception("Config error"))
@@ -2096,6 +2123,7 @@ class TestFallbackAndGracefulDegradation:
         """Test context message retrieval error recovery."""
         mock_update = Mock(spec=Update)
         mock_update.message = Mock(spec=Message)
+        mock_update.message.reply_to_message = None
         mock_update.message.text = "Test message"
         mock_update.effective_chat = Mock(spec=Chat)
         mock_update.effective_chat.id = 12345
@@ -2103,7 +2131,7 @@ class TestFallbackAndGracefulDegradation:
         
         mock_context = Mock()
         
-        with patch('modules.gpt.config_manager') as mock_config_manager, \
+        with patch_config_manager() as mock_config_manager, \
              patch('modules.utils.chat_history_manager') as mock_history, \
              patch('modules.logger.error_logger') as mock_error_logger:
             
@@ -2114,7 +2142,7 @@ class TestFallbackAndGracefulDegradation:
             messages = await get_context_messages(
                 update=mock_update,
                 context=mock_context,
-                response_type="command"
+                response_type="random"
             )
             
             assert messages == []
@@ -2137,6 +2165,7 @@ class TestFallbackAndGracefulDegradation:
         """Test ask GPT command fallback when message is empty."""
         mock_update = Mock(spec=Update)
         mock_update.message = Mock(spec=Message)
+        mock_update.message.reply_to_message = None
         mock_update.message.text = "/ask"  # No prompt provided
         mock_update.message.from_user = Mock(spec=User)
         mock_update.message.from_user.id = 12345
@@ -2161,7 +2190,7 @@ class TestFallbackAndGracefulDegradation:
             ]
         }
         
-        with patch('modules.gpt.config_manager') as mock_config_manager, \
+        with patch_config_manager() as mock_config_manager, \
              patch('modules.gpt.client') as mock_client, \
              patch('modules.utils.chat_history_manager') as mock_history:
             
@@ -2420,6 +2449,7 @@ class TestReactionReplies:
     def _update(chat_type: str = "private"):
         update = Mock(spec=Update)
         update.message = Mock(spec=Message)
+        update.message.reply_to_message = None
         update.message.text = "ага, поняв"
         update.message.message_id = 7
         update.message.date = datetime.now(timezone.utc)

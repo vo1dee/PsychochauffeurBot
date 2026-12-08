@@ -64,8 +64,9 @@ class TestVideoHandlerService:
         
         # Verify setup_video_handlers was called with correct parameters
         mock_setup_video_handlers.assert_called_once_with(
-            mock_application, 
-            extract_urls_func=mock_extract_urls
+            mock_application,
+            extract_urls_func=mock_extract_urls,
+            config_manager=None
         )
 
     @pytest.mark.asyncio
@@ -85,7 +86,8 @@ class TestVideoHandlerService:
         # Verify setup_video_handlers was called
         mock_setup_video_handlers.assert_called_once_with(
             mock_application,
-            extract_urls_func=mock_extract_urls
+            extract_urls_func=mock_extract_urls,
+            config_manager=None
         )
 
     @pytest.mark.asyncio
