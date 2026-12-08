@@ -236,3 +236,93 @@ async def test_gpt_reads_link_from_replied_bot_message():
 
     assert seen == ["https://fixupx.com/IntCyberDigest/status/2129580872013844522"]
     assert "tweet body" in message["content"]
+
+
+# --- Reddit -----------------------------------------------------------------------------
+
+REDDIT_URL = "https://www.reddit.com/r/ArcRaiders/comments/1yfxlsi/some_title/"
+
+
+def _reddit_listing(title="Post title here", selftext="Body text", comments=("first", "[deleted]", "second")):
+    return [
+        {"data": {"children": [{"data": {"title": title, "selftext": selftext}}]}},
+        {"data": {"children": [{"data": {"body": c}} for c in comments]}},
+    ]
+
+
+def test_format_reddit_post():
+    text = link_reader.format_reddit_post(_reddit_listing(), 6000)
+    assert text.startswith("Post title here\n\nBody text")
+    assert "- first\n- second" in text
+    assert "[deleted]" not in text
+
+
+def test_format_reddit_post_bad_shape():
+    assert link_reader.format_reddit_post({"error": 403}, 6000) is None
+
+
+@pytest.fixture
+def reset_reddit_token():
+    link_reader._reddit_token = None
+    yield
+    link_reader._reddit_token = None
+
+
+@pytest.mark.asyncio
+async def test_reddit_uses_oauth_api_when_configured(monkeypatch, reset_reddit_token):
+    monkeypatch.setenv("REDDIT_CLIENT_ID", "id")
+    monkeypatch.setenv("REDDIT_CLIENT_SECRET", "secret")
+    requests = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        if request.url.path == "/api/v1/access_token":
+            return httpx.Response(200, json={"access_token": "tok", "expires_in": 86400})
+        assert request.url.host == "oauth.reddit.com"
+        assert request.url.path == "/comments/1yfxlsi"
+        assert request.headers["authorization"] == "bearer tok"
+        return httpx.Response(200, json=_reddit_listing())
+
+    transport = httpx.MockTransport(handler)
+    real_client = httpx.AsyncClient
+    with patch.object(link_reader.httpx, "AsyncClient", lambda **kw: real_client(transport=transport, **kw)):
+        text = await link_reader._fetch_reddit_text(REDDIT_URL, 6000, 5.0)
+        assert text.startswith("Post title here")
+        # Token is cached: the second fetch makes no new token request
+        await link_reader._fetch_reddit_text(REDDIT_URL, 6000, 5.0)
+    assert [r.url.path for r in requests].count("/api/v1/access_token") == 1
+
+
+@pytest.mark.asyncio
+async def test_reddit_falls_back_to_public_json_without_credentials(monkeypatch, reset_reddit_token):
+    monkeypatch.delenv("REDDIT_CLIENT_ID", raising=False)
+    monkeypatch.delenv("REDDIT_CLIENT_SECRET", raising=False)
+    seen = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(str(request.url))
+        return httpx.Response(200, json=_reddit_listing())
+
+    transport = httpx.MockTransport(handler)
+    real_client = httpx.AsyncClient
+    with patch.object(link_reader.httpx, "AsyncClient", lambda **kw: real_client(transport=transport, **kw)):
+        text = await link_reader._fetch_reddit_text(REDDIT_URL, 6000, 5.0)
+    assert text.startswith("Post title here")
+    assert seen == ["https://www.reddit.com/r/ArcRaiders/comments/1yfxlsi/some_title.json"]
+
+
+@pytest.mark.asyncio
+async def test_reddit_oauth_failure_falls_back_to_public_json(monkeypatch, reset_reddit_token):
+    monkeypatch.setenv("REDDIT_CLIENT_ID", "id")
+    monkeypatch.setenv("REDDIT_CLIENT_SECRET", "secret")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/v1/access_token":
+            return httpx.Response(401, json={"error": "invalid_client"})
+        return httpx.Response(200, json=_reddit_listing())
+
+    transport = httpx.MockTransport(handler)
+    real_client = httpx.AsyncClient
+    with patch.object(link_reader.httpx, "AsyncClient", lambda **kw: real_client(transport=transport, **kw)):
+        text = await link_reader._fetch_reddit_text(REDDIT_URL, 6000, 5.0)
+    assert text.startswith("Post title here")

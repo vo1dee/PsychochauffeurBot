@@ -7,7 +7,10 @@ fetched and their text goes to the model as context:
 
 * X/Twitter posts: api.fxtwitter.com (api.vxtwitter.com as a fallback), since x.com pages
   need JavaScript.
-* Reddit posts: the public JSON API (post text and top comments).
+* Reddit posts: post text and top comments from Reddit's API. With REDDIT_CLIENT_ID and
+  REDDIT_CLIENT_SECRET set (an app from reddit.com/prefs/apps), the official OAuth API
+  (oauth.reddit.com) is used; Reddit blocks anonymous requests from most server IPs.
+  Without them, the anonymous public JSON endpoint is tried.
 * Anything else: the page HTML, reduced to its title, description and main text.
 
 /tldr uses the same page fetching (fetch_url_text) with a larger size limit.
@@ -23,6 +26,7 @@ from __future__ import annotations
 import asyncio
 import html as html_lib
 import ipaddress
+import os
 import re
 import socket
 import time
@@ -50,7 +54,9 @@ CACHE_SIZE = 64
 
 URL_RE = re.compile(r"https?://[^\s<>\"'«»]+")
 REDDIT_DOMAIN_PATTERN = re.compile(r"https?://(?:www\.|old\.|new\.)?reddit\.com/", re.IGNORECASE)
-REDDIT_POST_PATTERN = re.compile(r"https?://(?:www\.|old\.|new\.)?reddit\.com/r/\w+/comments/\w+", re.IGNORECASE)
+REDDIT_POST_PATTERN = re.compile(r"https?://(?:www\.|old\.|new\.)?reddit\.com/r/\w+/comments/(\w+)", re.IGNORECASE)
+REDDIT_TOKEN_URL = "https://www.reddit.com/api/v1/access_token"
+REDDIT_OAUTH_BASE = "https://oauth.reddit.com"
 
 BROWSER_HEADERS = {
     "User-Agent": (
@@ -61,7 +67,8 @@ BROWSER_HEADERS = {
     "Accept-Language": "uk,en-US;q=0.9,en;q=0.8",
     "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
 }
-_REDDIT_HEADERS = {"User-Agent": "TLDRBot/1.0 (summarization; contact: bot@example.com)"}
+# Reddit's API rules ask for a descriptive "<platform>:<app id>:<version>" User-Agent.
+_REDDIT_HEADERS = {"User-Agent": "python:psychochauffeur-bot:1.1 (link summaries)"}
 # Content types worth reading as text; images, video, archives etc. are skipped.
 _TEXT_TYPES = ("text/html", "application/xhtml", "text/plain", "application/xml", "text/xml")
 # Hosts whose links are media the bot downloads itself; their pages hold no readable text.
@@ -71,6 +78,8 @@ _MEDIA_EXTENSIONS = (
 )
 
 _cache: Dict[str, Tuple[float, Optional[str]]] = {}
+# App-only OAuth token for Reddit: (access token, expiry as time.time()).
+_reddit_token: Optional[Tuple[str, float]] = None
 
 
 # --- URLs -------------------------------------------------------------------------------
@@ -304,39 +313,105 @@ async def fetch_html(url: str, timeout: float = 15.0) -> Optional[str]:
     return await _fetch_html_impersonated(url, timeout)
 
 
-async def _fetch_reddit_text(url: str, max_chars: int, timeout: float) -> Optional[str]:
-    """A Reddit post (title, text, top comments) via the public JSON API."""
+def format_reddit_post(data: Any, max_chars: int) -> Optional[str]:
+    """Title, text, outbound link and top comments of a Reddit post listing pair."""
     try:
-        parsed = urlparse(url)
-        clean = urlunparse(parsed._replace(query="", fragment=""))
-        async with httpx.AsyncClient(
-            timeout=httpx.Timeout(timeout), follow_redirects=True, headers=_REDDIT_HEADERS,
-        ) as http_client:
-            response = await http_client.get(clean.rstrip("/") + ".json")
-            response.raise_for_status()
-            data = response.json()
-
         post = data[0]["data"]["children"][0]["data"]
-        parts = [post.get("title", "")]
-        selftext = post.get("selftext", "").strip()
-        if selftext and selftext not in ("[removed]", "[deleted]"):
-            parts.append(selftext)
-        link = post.get("url_overridden_by_dest")
-        if isinstance(link, str) and link and "reddit.com" not in link:
-            parts.append(f"Linked URL: {link}")
+        comments = data[1]["data"]["children"]
+    except (KeyError, IndexError, TypeError):
+        return None
+    parts = [post.get("title", "")]
+    selftext = (post.get("selftext") or "").strip()
+    if selftext and selftext not in ("[removed]", "[deleted]"):
+        parts.append(selftext)
+    link = post.get("url_overridden_by_dest")
+    if isinstance(link, str) and link and "reddit.com" not in link:
+        parts.append(f"Linked URL: {link}")
 
-        comment_texts = []
-        for child in data[1]["data"]["children"][:10]:
-            body = child.get("data", {}).get("body", "").strip()
-            if body and body not in ("[removed]", "[deleted]"):
-                comment_texts.append(body)
-        if comment_texts:
-            parts.append("Top comments:\n" + "\n".join(f"- {c}" for c in comment_texts))
+    comment_texts = []
+    for child in comments[:10]:
+        body = (child.get("data", {}).get("body") or "").strip()
+        if body and body not in ("[removed]", "[deleted]"):
+            comment_texts.append(body)
+    if comment_texts:
+        parts.append("Top comments:\n" + "\n".join(f"- {c}" for c in comment_texts))
 
-        text = "\n\n".join(parts)[:max_chars]
-        return text if len(text) > 20 else None
+    text = "\n\n".join(parts)[:max_chars]
+    return text if len(text) > 20 else None
+
+
+def _reddit_credentials() -> Optional[Tuple[str, str]]:
+    client_id = os.getenv("REDDIT_CLIENT_ID", "").strip()
+    client_secret = os.getenv("REDDIT_CLIENT_SECRET", "").strip()
+    return (client_id, client_secret) if client_id and client_secret else None
+
+
+async def _get_reddit_token(http_client: httpx.AsyncClient) -> Optional[str]:
+    """App-only OAuth token (client credentials grant), cached until shortly before expiry."""
+    global _reddit_token
+    if _reddit_token and _reddit_token[1] > time.time():
+        return _reddit_token[0]
+    credentials = _reddit_credentials()
+    if not credentials:
+        return None
+    response = await http_client.post(
+        REDDIT_TOKEN_URL, auth=credentials, data={"grant_type": "client_credentials"},
+    )
+    response.raise_for_status()
+    payload = response.json()
+    token = payload.get("access_token")
+    if not token:
+        return None
+    _reddit_token = (token, time.time() + max(int(payload.get("expires_in", 3600)) - 60, 60))
+    return token
+
+
+async def _fetch_reddit_oauth(post_id: str, timeout: float) -> Any:
+    """Post and comment listings from the official API; None without credentials."""
+    async with httpx.AsyncClient(timeout=httpx.Timeout(timeout), headers=_REDDIT_HEADERS) as http_client:
+        token = await _get_reddit_token(http_client)
+        if not token:
+            return None
+        response = await http_client.get(
+            f"{REDDIT_OAUTH_BASE}/comments/{post_id}",
+            params={"raw_json": 1, "limit": 10},
+            headers={"Authorization": f"bearer {token}"},
+        )
+        if response.status_code == 401:
+            # Token revoked or expired early: forget it so the next call gets a new one
+            global _reddit_token
+            _reddit_token = None
+        response.raise_for_status()
+        return response.json()
+
+
+async def _fetch_reddit_public(url: str, timeout: float) -> Any:
+    """Post and comment listings from the anonymous .json endpoint."""
+    parsed = urlparse(url)
+    clean = urlunparse(parsed._replace(query="", fragment=""))
+    async with httpx.AsyncClient(
+        timeout=httpx.Timeout(timeout), follow_redirects=True, headers=_REDDIT_HEADERS,
+    ) as http_client:
+        response = await http_client.get(clean.rstrip("/") + ".json")
+        response.raise_for_status()
+        return response.json()
+
+
+async def _fetch_reddit_text(url: str, max_chars: int, timeout: float) -> Optional[str]:
+    """A Reddit post (title, text, top comments): official API first, then public JSON."""
+    match = REDDIT_POST_PATTERN.match(url)
+    if match and _reddit_credentials():
+        try:
+            data = await _fetch_reddit_oauth(match.group(1), timeout)
+            if data is not None:
+                return format_reddit_post(data, max_chars)
+        except Exception as e:
+            error_logger.error(f"Failed to fetch Reddit post {url} via OAuth API: {e}")
+    try:
+        return format_reddit_post(await _fetch_reddit_public(url, timeout), max_chars)
     except Exception as e:
-        error_logger.error(f"Failed to fetch Reddit URL {url}: {e}")
+        hint = "" if _reddit_credentials() else " (set REDDIT_CLIENT_ID/REDDIT_CLIENT_SECRET to use the API)"
+        error_logger.error(f"Failed to fetch Reddit URL {url}: {e}{hint}")
         return None
 
 
