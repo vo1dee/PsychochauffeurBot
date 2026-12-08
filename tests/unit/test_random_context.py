@@ -7,7 +7,6 @@ import pytest
 import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
 from modules.gpt import get_context_messages
-from config.config_manager import ConfigManager
 import typing
 from typing import Any, Dict, List, Optional, Generator
 

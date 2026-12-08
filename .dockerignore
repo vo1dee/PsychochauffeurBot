@@ -8,27 +8,26 @@
 *.env
 .dev.vars*
 cookies.txt
+cookies.txt.example
 .cookies.txt
 .reddit_cookies.txt
 data/
 logs/
 downloads/
-config/private/
-config/group/
-config/private_chats/
-config/group_chats/
-config/chat_config/
-config/backups/
-config/archive/
 config_backup_*/
 
 # Not needed at runtime
 tests/
-archive/
 worker/
 docs/
 python-web-screenshots/*
 .claude/
+CLAUDE.md
+requirements-dev.txt
+mypy.ini
+pytest.ini
+init-db.sql
+restart_bot.sh
 
 # Python
 __pycache__
@@ -51,7 +50,8 @@ coverage.xml
 .hypothesis
 
 # Virtual environments
-.venv
+.venv/
+.venv*/
 venv/
 newenv/
 ENV/

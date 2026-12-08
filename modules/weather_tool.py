@@ -59,16 +59,10 @@ WEATHER_TOOL_RULES = (
 # Response types that are user-facing conversations and should get the tool.
 WEATHER_TOOL_RESPONSE_TYPES = frozenset({"command", "mention", "private", "random"})
 
-_weather_api: Optional["WeatherAPI"] = None
-
-
 def _get_weather_api() -> "WeatherAPI":
     # Imported lazily: modules.weather imports modules.gpt, which imports this module.
-    global _weather_api
-    if _weather_api is None:
-        from modules.weather import WeatherAPI
-        _weather_api = WeatherAPI()
-    return _weather_api
+    from modules.weather import get_weather_api
+    return get_weather_api()
 
 
 async def get_weather_tool_result(city: str) -> Dict[str, Any]:

@@ -16,6 +16,11 @@ from modules.const import Config
 
 class TestBotApplication:
     """Test cases for BotApplication."""
+
+    @pytest.fixture(autouse=True)
+    def stub_privacy_load(self):
+        with patch('modules.privacy.load_privacy_settings', new_callable=AsyncMock, return_value=True):
+            yield
     
     @pytest.fixture
     def mock_service_registry(self):
@@ -25,6 +30,7 @@ class TestBotApplication:
         registry.initialize_services = AsyncMock()
         registry.shutdown_services = AsyncMock()
         registry.get_service = Mock()
+        registry.get_registered_services = Mock(return_value=[])
         return registry
     
     @pytest.fixture
@@ -131,16 +137,17 @@ class TestBotApplication:
         bot_app.telegram_app = mock_app
         bot_app.bot = mock_app.bot
         
-        with patch.object(bot_app, '_send_startup_notification', new_callable=AsyncMock) as mock_startup:
-            with patch.object(bot_app, '_setup_signal_handlers') as mock_signals:
-                await bot_app.start()
-                
-                mock_startup.assert_called_once()
-                mock_signals.assert_called_once()
-                mock_app.initialize.assert_called_once()
-                mock_app.start.assert_called_once()
-                mock_updater.start_polling.assert_called_once()
-                assert bot_app.is_running is False  # Set to False after polling completes
+        with patch.object(bot_app, '_send_startup_notification', new_callable=AsyncMock) as mock_startup, \
+             patch('modules.bot_commands_menu.publish_command_menu', new_callable=AsyncMock):
+            mock_app.bot.delete_webhook = AsyncMock()
+            mock_app.job_queue = None
+            await bot_app.start()
+
+            mock_startup.assert_called_once()
+            mock_app.initialize.assert_called_once()
+            mock_app.start.assert_called_once()
+            mock_updater.start_polling.assert_called_once()
+            assert bot_app.is_running is True
     
     @pytest.mark.asyncio
     async def test_start_already_running(self, bot_app):
@@ -167,12 +174,16 @@ class TestBotApplication:
         bot_app.bot = Mock()
         bot_app._max_recovery_attempts = 1  # Reduce attempts for faster test
         
-        with patch.object(bot_app, '_send_startup_notification', new_callable=AsyncMock):
-            with patch.object(bot_app, '_setup_signal_handlers'):
-                with pytest.raises(RuntimeError, match="Maximum recovery attempts exceeded"):
-                    await bot_app.start()
-                
-                assert bot_app.is_running is False
+        with patch.object(bot_app, '_send_startup_notification', new_callable=AsyncMock), \
+             patch('modules.bot_commands_menu.publish_command_menu', new_callable=AsyncMock), \
+             patch('modules.bot_application.asyncio.sleep', new_callable=AsyncMock):
+            mock_app.bot = Mock(spec=Bot)
+            mock_app.bot.delete_webhook = AsyncMock()
+            mock_app.job_queue = None
+            with pytest.raises(RuntimeError, match="Maximum recovery attempts exceeded"):
+                await bot_app.start()
+
+            assert bot_app.is_running is False
     
     @pytest.mark.asyncio
     async def test_shutdown_success(self, bot_app, mock_service_registry):
@@ -199,7 +210,6 @@ class TestBotApplication:
             # shuts the registry down; doing it here would recurse.
             mock_service_registry.shutdown_services.assert_not_called()
             mock_shutdown.assert_called_once()
-            assert bot_app.telegram_app is None
             assert bot_app.is_running is False
     
     @pytest.mark.asyncio
@@ -214,16 +224,18 @@ class TestBotApplication:
     @pytest.mark.asyncio
     async def test_shutdown_with_error(self, bot_app, mock_service_registry):
         """Test shutdown with error during process."""
-        mock_service_registry.shutdown_services.side_effect = RuntimeError("Shutdown error")
         bot_app._running = True
         bot_app.telegram_app = Mock()
-        bot_app.telegram_app.stop = AsyncMock()
+        bot_app.telegram_app.running = True
+        bot_app.telegram_app.updater = None
+        bot_app.telegram_app.stop = AsyncMock(side_effect=RuntimeError("Shutdown error"))
+        bot_app.telegram_app.shutdown = AsyncMock()
         bot_app.bot = Mock()
-        
+
         with patch('modules.bot_application.logger') as mock_logger:
             with patch.object(bot_app, '_send_shutdown_notification', new_callable=AsyncMock):
                 await bot_app.shutdown()
-                
+
                 mock_logger.error.assert_called()
     
     @pytest.mark.asyncio
@@ -234,6 +246,7 @@ class TestBotApplication:
         bot_app.bot = mock_bot
         
         with patch.object(Config, 'ERROR_CHANNEL_ID', '-123456'):
+            bot_app._error_channel_available = True
             await bot_app._send_startup_notification()
             
             mock_bot.send_message.assert_called_once()
@@ -250,6 +263,7 @@ class TestBotApplication:
         bot_app.bot = mock_bot
         
         with patch.object(Config, 'ERROR_CHANNEL_ID', '-123456:789'):
+            bot_app._error_channel_available = True
             await bot_app._send_startup_notification()
             
             mock_bot.send_message.assert_called_once()
@@ -274,6 +288,7 @@ class TestBotApplication:
         bot_app.bot = mock_bot
         
         with patch.object(Config, 'ERROR_CHANNEL_ID', '-123456'):
+            bot_app._error_channel_available = True
             with patch('modules.bot_application.logger') as mock_logger:
                 await bot_app._send_startup_notification()
                 mock_logger.error.assert_called()
@@ -286,6 +301,7 @@ class TestBotApplication:
         bot_app.bot = mock_bot
         
         with patch.object(Config, 'ERROR_CHANNEL_ID', '-123456'):
+            bot_app._error_channel_available = True
             await bot_app._send_shutdown_notification()
             
             mock_bot.send_message.assert_called_once()
@@ -299,52 +315,34 @@ class TestBotApplication:
         bot_app.bot = None
         
         with patch.object(Config, 'ERROR_CHANNEL_ID', '-123456'):
+            bot_app._error_channel_available = True
             await bot_app._send_shutdown_notification()
             # Should not raise any exceptions
-    
-    def test_setup_signal_handlers(self, bot_app):
-        """Test signal handler setup."""
-        with patch('modules.bot_application.logger') as mock_logger:
-            bot_app._setup_signal_handlers()
-            
-            # Verify that the method logs that signal handlers are managed by ApplicationBootstrapper
-            mock_logger.info.assert_called_with("Signal handlers are managed by ApplicationBootstrapper - skipping local setup")
-    
-    def test_signal_handler_functionality(self, bot_app):
-        """Test signal handler functionality."""
-        # Test that signal handler setup works (now just logs)
-        with patch('modules.bot_application.logger') as mock_logger:
-            bot_app._setup_signal_handlers()
-            
-            # Verify that the method logs appropriately
-            mock_logger.info.assert_called_with("Signal handlers are managed by ApplicationBootstrapper - skipping local setup")
-            
-            # Test the shutdown event can be set
-            bot_app._shutdown_event.set()
-            assert bot_app._shutdown_event.is_set()
     
     def test_is_running_property(self, bot_app):
         """Test is_running property."""
         assert bot_app.is_running is False
-        
+
         bot_app._running = True
         assert bot_app.is_running is True
-        
+
         bot_app._running = False
         assert bot_app.is_running is False
-    
+
     @pytest.mark.asyncio
     async def test_register_handlers(self, bot_app, mock_service_registry):
         """Test handler registration."""
         mock_handler_registry = Mock()
         mock_handler_registry.register_all_handlers = AsyncMock()
         mock_service_registry.get_service.return_value = mock_handler_registry
-        
+
         mock_app = Mock()
+        mock_app.job_queue = None
         bot_app.telegram_app = mock_app
-        
-        await bot_app._register_handlers()
-        
+
+        with patch('modules.privacy.load_privacy_settings', new_callable=AsyncMock, return_value=True):
+            await bot_app._register_specialized_handlers()
+
         mock_service_registry.get_service.assert_called_once_with('handler_registry')
         mock_handler_registry.register_all_handlers.assert_called_once_with(mock_app)
 

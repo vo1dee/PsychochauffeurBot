@@ -8,7 +8,7 @@ from unittest.mock import Mock, AsyncMock
 from typing import List
 
 from modules.service_registry import (
-    ServiceRegistry, ServiceScope, ServiceDescriptor, ServiceInterface, inject
+    ServiceRegistry, ServiceDescriptor, ServiceInterface
 )
 
 
@@ -132,22 +132,6 @@ class TestServiceRegistry:
         assert registry.is_registered('test_service')
         assert 'test_service' in registry.get_registered_services()
     
-    def test_register_transient(self, registry) -> None:
-        """Test transient service registration."""
-        registry.register_transient('test_service', MockService)
-        
-        assert registry.is_registered('test_service')
-        service_descriptor = registry._services['test_service']
-        assert service_descriptor.scope == ServiceScope.TRANSIENT
-    
-    def test_register_scoped(self, registry) -> None:
-        """Test scoped service registration."""
-        registry.register_scoped('test_service', MockService)
-        
-        assert registry.is_registered('test_service')
-        service_descriptor = registry._services['test_service']
-        assert service_descriptor.scope == ServiceScope.SCOPED
-    
     def test_register_instance(self, registry) -> None:
         """Test instance registration."""
         instance = MockService("test_instance")
@@ -177,17 +161,6 @@ class TestServiceRegistry:
         service2 = registry.get_service('test_service')
         
         assert service1 is service2
-    
-    def test_transient_scope_behavior(self, registry) -> None:
-        """Test that transient services return new instances."""
-        registry.register_transient('test_service', MockService)
-        
-        service1 = registry.get_service('test_service')
-        service2 = registry.get_service('test_service')
-        
-        assert service1 is not service2
-        assert isinstance(service1, MockService)
-        assert isinstance(service2, MockService)
     
     def test_dependency_injection(self, registry) -> None:
         """Test dependency injection between services."""
@@ -220,16 +193,6 @@ class TestServiceRegistry:
         
         with pytest.raises(ValueError, match="Circular dependency detected"):
             registry._calculate_initialization_order()
-    
-    def test_get_services_by_type(self, registry) -> None:
-        """Test getting services by type."""
-        registry.register_singleton('service1', MockService)
-        registry.register_singleton('service2', MockService)
-        registry.register_singleton('service3', str)  # Different type
-        
-        mock_services = registry.get_services_by_type(MockService)
-        assert len(mock_services) == 2
-        assert all(isinstance(s, MockService) for s in mock_services)
     
     def test_service_not_found(self, registry) -> None:
         """Test error when requesting non-existent service."""
@@ -352,13 +315,11 @@ class TestServiceDescriptor:
         descriptor = ServiceDescriptor(
             service_type=MockService,
             implementation=MockService,
-            scope=ServiceScope.SINGLETON,
             dependencies=['dep1', 'dep2']
         )
         
         assert descriptor.service_type == MockService
         assert descriptor.implementation == MockService
-        assert descriptor.scope == ServiceScope.SINGLETON
         assert descriptor.dependencies == ['dep1', 'dep2']
     
     def test_service_descriptor_defaults(self) -> None:
@@ -368,48 +329,8 @@ class TestServiceDescriptor:
             implementation=MockService
         )
         
-        assert descriptor.scope == ServiceScope.SINGLETON
         assert descriptor.dependencies == []
         assert descriptor.factory is None
-
-
-class TestDependencyInjectionDecorator:
-    """Test cases for the @inject decorator."""
-    
-    @pytest.fixture
-    def registry_with_services(self):
-        """Create a registry with test services."""
-        registry = ServiceRegistry()
-        registry.register_instance('service1', MockService("service1"))
-        registry.register_instance('service2', MockService("service2"))
-        return registry
-    
-    def test_inject_decorator(self, registry_with_services, monkeypatch) -> None:
-        """Test the @inject decorator."""
-        # Mock the global service registry
-        import modules.service_registry
-        monkeypatch.setattr(modules.service_registry, 'service_registry', registry_with_services)
-        
-        @inject('service1', 'service2')
-        def test_function(arg1, service1=None, service2=None) -> None:
-            return arg1, service1.name, service2.name
-        
-        result = test_function("test_arg")
-        assert result == ("test_arg", "service1", "service2")
-    
-    def test_inject_decorator_with_existing_kwargs(self, registry_with_services, monkeypatch) -> None:
-        """Test @inject decorator when kwargs are already provided."""
-        import modules.service_registry
-        monkeypatch.setattr(modules.service_registry, 'service_registry', registry_with_services)
-        
-        @inject('service1')
-        def test_function(service1=None) -> None:
-            return service1.name
-        
-        # Provide service1 explicitly
-        custom_service = MockService("custom")
-        result = test_function(service1=custom_service)
-        assert result == "custom"
 
 
 class TestServiceInterface:

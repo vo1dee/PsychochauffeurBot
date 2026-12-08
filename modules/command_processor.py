@@ -5,18 +5,15 @@ This module provides standardized command processing and handler management
 for the PsychoChauffeur bot.
 """
 
-import asyncio
 import logging
 from abc import ABC, abstractmethod
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from enum import Enum
-from typing import Any, Callable, Dict, List, Optional, Union
+from typing import Any, Callable, Dict, List, Optional
 
 from telegram import Update
 from telegram.constants import ChatAction
-from telegram.ext import CallbackContext
-from telegram.ext import CallbackContext, CommandHandler, MessageHandler, filters
-from typing import Any
+from telegram.ext import CallbackContext, CommandHandler, MessageHandler
 
 from modules.service_registry import ServiceInterface
 from modules.error_handler import handle_errors
@@ -186,6 +183,7 @@ class CommandProcessor(ServiceInterface):
     def __init__(self) -> None:
         self._handlers: Dict[str, BaseCommandHandler] = {}
         self._telegram_handlers: List[Any] = []
+        self._handler_to_telegram: Dict[str, Any] = {}
         self._rate_limiter: Dict[str, Dict[int, float]] = {}
     
     async def initialize(self) -> None:
@@ -196,9 +194,19 @@ class CommandProcessor(ServiceInterface):
         """Shutdown the command processor."""
         self._handlers.clear()
         self._telegram_handlers.clear()
+        self._handler_to_telegram.clear()
         self._rate_limiter.clear()
         logger.info("Command Processor shutdown")
     
+    def _store_telegram_handler(self, key: str, telegram_handler: Any) -> None:
+        """Store or replace a Telegram handler keyed by command/handler name."""
+        old_handler = self._handler_to_telegram.get(key)
+        if old_handler is not None and old_handler in self._telegram_handlers:
+            logger.warning(f"Handler '{key}' already registered, replacing previous handler")
+            self._telegram_handlers.remove(old_handler)
+        self._handler_to_telegram[key] = telegram_handler
+        self._telegram_handlers.append(telegram_handler)
+
     def register_text_command(
         self,
         command: str,
@@ -210,7 +218,7 @@ class CommandProcessor(ServiceInterface):
         rate_limit: Optional[int] = None,
         chat_action: Optional[ChatAction] = ChatAction.TYPING,
     ) -> 'CommandProcessor':
-        """Register a text command handler."""
+        """Register a text command handler (replaces any existing handler for the same command)."""
         metadata = CommandMetadata(
             name=command,
             description=description,
@@ -225,9 +233,9 @@ class CommandProcessor(ServiceInterface):
         handler = TextCommandHandler(metadata, handler_func)
         self._handlers[command] = handler
         
-        # Create Telegram handler
+        # Create Telegram handler (deduplicated by command name)
         telegram_handler = CommandHandler(command, handler.handle)
-        self._telegram_handlers.append(telegram_handler)
+        self._store_telegram_handler(f"cmd:{command}", telegram_handler)
         
         logger.info(f"Registered text command: /{command}")
         return self
@@ -259,7 +267,7 @@ class CommandProcessor(ServiceInterface):
             telegram_handler = TelegramCallbackHandler(handler.handle, pattern=pattern)
         else:
             telegram_handler = TelegramCallbackHandler(handler.handle)
-        self._telegram_handlers.append(telegram_handler)
+        self._store_telegram_handler(f"cb:{name}", telegram_handler)
         
         logger.info(f"Registered callback handler: {name}")
         return self
@@ -291,7 +299,7 @@ class CommandProcessor(ServiceInterface):
         
         # Create Telegram handler
         telegram_handler = MessageHandler(message_filter, handler.handle)
-        self._telegram_handlers.append(telegram_handler)
+        self._store_telegram_handler(f"msg:{name}", telegram_handler)
         
         logger.info(f"Registered message handler: {name}")
         return self

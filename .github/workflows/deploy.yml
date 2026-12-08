@@ -8,7 +8,6 @@ on:
     paths-ignore:
       - '**.md'
       - 'docs/**'
-      - 'archive/**'
       - 'tests/**'
       - '.claude/**'
   pull_request:
@@ -40,11 +39,11 @@ jobs:
         with:
           python-version: "3.11"
           cache: pip
-      - run: pip install -r requirements.txt
+      - run: pip install -r requirements.txt -r requirements-dev.txt
       - name: Syntax check
-        run: python -m compileall -q main.py modules config config_v2 scripts
+        run: python -m compileall -q main.py modules config_v2 scripts
       - name: Fatal lint errors
-        run: flake8 --count --select=E9,F63,F7,F82 --show-source main.py modules config config_v2 scripts
+        run: flake8 --count --select=E9,F63,F7,F82 --show-source main.py modules config_v2 scripts
       - name: Import smoke test
         run: python -c "import main"
 
@@ -63,8 +62,8 @@ jobs:
         with:
           python-version: "3.11"
           cache: pip
-      - run: pip install -r requirements.txt
-      - run: pytest -c pytest-ci.ini -q -o addopts="" --continue-on-collection-errors
+      - run: pip install -r requirements.txt -r requirements-dev.txt
+      - run: pytest -c pytest.ini -q -o addopts=""
 
   changes:
     name: Detect changes

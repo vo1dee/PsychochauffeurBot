@@ -231,9 +231,6 @@ class ErrorHandler:
         Raises:
             Exception: The original exception if propagate is True
         """
-        # Import error analytics (imported here to avoid circular imports)
-        from modules.error_analytics import track_error
-
         # Convert to StandardError if it's not already
         if not isinstance(error, StandardError):
             # Determine error category based on exception type
@@ -269,12 +266,6 @@ class ErrorHandler:
         # Log the error
         error_message = ErrorHandler.format_error_message(std_error, update)
         error_logger.error(error_message)
-
-        # Track the error for analytics
-        try:
-            track_error(std_error)
-        except Exception as e:
-            error_logger.error(f"Failed to track error for analytics: {e}")
 
         # Provide user feedback if requested
         if update and hasattr(update, 'effective_message') and update.effective_message:
@@ -328,9 +319,6 @@ class ErrorHandler:
 
 
 # Common error handling decorators
-
-
-from typing import Callable, TypeVar, Awaitable
 
 F = TypeVar('F', bound=Callable[..., Awaitable[Any]])
 

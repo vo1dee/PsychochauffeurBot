@@ -78,6 +78,8 @@ _SERVICE_HEALTH_TIMEOUT = 10
 _SERVICE_DOWNLOAD_BUDGET = float(os.getenv("SERVICE_DOWNLOAD_BUDGET", "45"))
 # Overall wall-clock limit for one video request (service + direct fallbacks).
 _VIDEO_DOWNLOAD_TIMEOUT = float(os.getenv("VIDEO_DOWNLOAD_TIMEOUT", "240"))
+# Concurrency cap for video/audio downloads (default 2 for 1 GB VM safety).
+MAX_CONCURRENT_DOWNLOADS = max(1, int(os.getenv("MAX_CONCURRENT_DOWNLOADS", "2")))
 
 
 class DownloadStrategy(TypedDict):
@@ -237,8 +239,6 @@ class VideoDownloader:
             error_logger.error("extract_urls_func is not provided or not callable.")
             raise ValueError("extract_urls_func must be a callable function.")
 
-        self._video_work_semaphore = asyncio.Semaphore(3)
-
         self.yt_dlp_path = self._get_yt_dlp_path()
         # Lazily probed: whether yt-dlp can impersonate browsers (needs curl_cffi)
         self._impersonation_available: Optional[bool] = None
@@ -257,7 +257,7 @@ class VideoDownloader:
 
         self._init_download_path()
         self._verify_yt_dlp()
-        self._download_semaphore = Semaphore(3)  # Allow up to 3 concurrent downloads
+        self._download_semaphore = Semaphore(MAX_CONCURRENT_DOWNLOADS)
         self.last_download: Dict[str, Any] = {}
 
         # Song file_id cache (persists across restarts)
@@ -395,7 +395,6 @@ class VideoDownloader:
                     health_url,
                     headers=headers,
                     timeout=_SERVICE_HEALTH_TIMEOUT,
-                    ssl=False,
                 ) as response:
                     if response.status == 200:
                         try:
@@ -491,7 +490,6 @@ class VideoDownloader:
                             json=payload,
                             headers=headers,
                             timeout=120,
-                            ssl=False,
                         ) as response:
                             error_logger.info(f"   Response status: {response.status}")
 
@@ -1289,7 +1287,6 @@ class VideoDownloader:
                     urljoin(self.service_url, "health"),
                     headers={"X-API-Key": self.api_key},
                     timeout=aiohttp.ClientTimeout(total=8),
-                    ssl=False,
                 ) as response:
                     if response.status == 200:
                         data = await response.json(content_type=None)
@@ -1331,7 +1328,6 @@ class VideoDownloader:
                         json={"url": url_or_query, "audio_only": True},
                         headers=headers,
                         timeout=aiohttp.ClientTimeout(total=150),
-                        ssl=False,
                     ) as response:
                         if response.status != 200:
                             general_logger.warning(
@@ -1372,7 +1368,6 @@ class VideoDownloader:
                     urljoin(self.service_url, f"files/{service_file}"),
                     headers=headers,
                     timeout=aiohttp.ClientTimeout(total=120),
-                    ssl=False,
                 ) as file_response:
                     if file_response.status != 200:
                         general_logger.warning(
@@ -1425,6 +1420,14 @@ class VideoDownloader:
         Returns:
             (filename, display_title, performer, webpage_url, video_id) or (None, None, None, None, None)
         """
+        async with self._download_semaphore:
+            return await self._download_youtube_music_impl(url)
+
+    async def _download_youtube_music_impl(
+        self, url: str
+    ) -> Tuple[
+        Optional[str], Optional[str], Optional[str], Optional[str], Optional[str]
+    ]:
         error_logger.info(f"🎵 Starting YouTube Music download for: {url}")
 
         filename, display_title, performer, webpage_url, video_id = (
@@ -3838,60 +3841,59 @@ class VideoDownloader:
                     "⏳ Processing your request..."
                 )
 
-            async with self._video_work_semaphore:
-                for url in urls:
-                    is_youtube_music = "music.youtube.com" in url.lower()
-                    if not is_youtube_music:
-                        cached = self.video_cache.get(url)
-                        if cached and await self._send_cached_media(
-                            update, context, cached, source_url=url
-                        ):
-                            continue
-                    if not is_youtube_music and (
-                        self._get_platform(url) == Platform.TIKTOK
-                        or social_images.is_x_url(url)
+            for url in urls:
+                is_youtube_music = "music.youtube.com" in url.lower()
+                if not is_youtube_music:
+                    cached = self.video_cache.get(url)
+                    if cached and await self._send_cached_media(
+                        update, context, cached, source_url=url
                     ):
-                        if await self._try_send_image_post(update, context, url):
-                            continue
-                    async with _chat_action(update, context, ChatAction.UPLOAD_VIDEO):
-                        if is_youtube_music:
-                            # Handle YouTube Music - download as MP3
-                            filename, title, performer, youtube_url, video_id = (
-                                await asyncio.wait_for(
-                                    self.download_youtube_music(url), timeout=60
-                                )
-                            )
-                        else:
-                            # Handle regular video platforms
-                            filename, title = await asyncio.wait_for(
-                                self.download_video(url, chat_id, chat_type),
-                                timeout=_VIDEO_DOWNLOAD_TIMEOUT,
-                            )
-                    # chat_action exited — keepalive cancelled, indicator stops refreshing
+                        continue
+                if not is_youtube_music and (
+                    self._get_platform(url) == Platform.TIKTOK
+                    or social_images.is_x_url(url)
+                ):
+                    if await self._try_send_image_post(update, context, url):
+                        continue
+                async with _chat_action(update, context, ChatAction.UPLOAD_VIDEO):
                     if is_youtube_music:
-                        if filename and os.path.exists(filename):
-                            await self._send_audio(
-                                update,
-                                context,
-                                filename,
-                                title,
-                                performer=performer,
-                                youtube_url=youtube_url or url,
+                        # Handle YouTube Music - download as MP3
+                        filename, title, performer, youtube_url, video_id = (
+                            await asyncio.wait_for(
+                                self.download_youtube_music(url), timeout=60
+                            )
+                        )
+                    else:
+                        # Handle regular video platforms
+                        filename, title = await asyncio.wait_for(
+                            self.download_video(url, chat_id, chat_type),
+                            timeout=_VIDEO_DOWNLOAD_TIMEOUT,
+                        )
+                # chat_action exited — keepalive cancelled, indicator stops refreshing
+                if is_youtube_music:
+                    if filename and os.path.exists(filename):
+                        await self._send_audio(
+                            update,
+                            context,
+                            filename,
+                            title,
+                            performer=performer,
+                            youtube_url=youtube_url or url,
+                        )
+                    else:
+                        await self._handle_download_error(update, url)
+                else:
+                    if filename and os.path.exists(filename):
+                        if self._file_is_image(filename):
+                            await self._send_photo(
+                                update, context, filename, title, source_url=url
                             )
                         else:
-                            await self._handle_download_error(update, url)
+                            await self._send_video(
+                                update, context, filename, title, source_url=url
+                            )
                     else:
-                        if filename and os.path.exists(filename):
-                            if self._file_is_image(filename):
-                                await self._send_photo(
-                                    update, context, filename, title, source_url=url
-                                )
-                            else:
-                                await self._send_video(
-                                    update, context, filename, title, source_url=url
-                                )
-                        else:
-                            await self._handle_download_error(update, url)
+                        await self._handle_download_error(update, url)
 
         except Exception as e:
             await self._handle_processing_error(update, e, message_text)

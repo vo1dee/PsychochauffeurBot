@@ -285,17 +285,23 @@ async def _fetch_html_impersonated(url: str, timeout: float) -> Optional[str]:
             for _ in range(MAX_REDIRECTS + 1):
                 if not await is_public_url(url):
                     return None
-                response = await session.get(url, allow_redirects=False)
-                location = response.headers.get("location")
-                if 300 <= response.status_code < 400 and location:
-                    url = urljoin(url, location)
-                    continue
-                if response.status_code >= 400:
-                    error_logger.warning(f"HTTP {response.status_code} fetching {url} (impersonated)")
-                    return None
-                if not _is_text_type(response.headers.get("content-type", "")):
-                    return None
-                return response.text
+                async with session.stream("GET", url, allow_redirects=False) as response:
+                    location = response.headers.get("location")
+                    if 300 <= response.status_code < 400 and location:
+                        url = urljoin(url, location)
+                        continue
+                    if response.status_code >= 400:
+                        error_logger.warning(f"HTTP {response.status_code} fetching {url} (impersonated)")
+                        return None
+                    if not _is_text_type(response.headers.get("content-type", "")):
+                        return None
+                    body = bytearray()
+                    async for chunk in response.aiter_content():
+                        body.extend(chunk)
+                        if len(body) >= MAX_DOWNLOAD_BYTES:
+                            break
+                    encoding = response.encoding or "utf-8"
+                    return bytes(body[:MAX_DOWNLOAD_BYTES]).decode(encoding, errors="replace")
     except Exception as e:
         error_logger.error(f"Failed to fetch URL {url} (impersonated): {e}")
     return None

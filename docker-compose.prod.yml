@@ -5,6 +5,18 @@ name: psychochauffeur
 services:
   postgres:
     image: postgres:15
+    command:
+      - postgres
+      - -c
+      - shared_buffers=64MB
+      - -c
+      - max_connections=25
+      - -c
+      - work_mem=4MB
+      - -c
+      - maintenance_work_mem=32MB
+      - -c
+      - effective_cache_size=192MB
     environment:
       POSTGRES_DB: ${DB_NAME:-telegram_bot}
       POSTGRES_USER: ${DB_USER:-postgres}
@@ -14,6 +26,7 @@ services:
       - "127.0.0.1:5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
+    mem_limit: 256m
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-postgres} -d ${DB_NAME:-telegram_bot}"]
       interval: 5s
@@ -42,11 +55,6 @@ services:
       - ./logs:/app/logs
       - ./downloads:/app/downloads
       - ./data:/app/data
-      - ./config/global:/app/config/global
-      - ./config/private:/app/config/private
-      - ./config/group:/app/config/group
-      - ./config/backups:/app/config/backups
-      - ./config/archive:/app/config/archive
       - ./cookies.txt:/app/cookies.txt
       # Files the local Bot API server fetched for getFile; read-only, same path as in that container.
       - bot_api_data:/var/lib/telegram-bot-api:ro
@@ -54,6 +62,7 @@ services:
     # aiogram/telegram-bot-api); joining that group lets the bot read them.
     group_add:
       - "101"
+    mem_limit: 384m
     restart: unless-stopped
     logging:
       driver: json-file

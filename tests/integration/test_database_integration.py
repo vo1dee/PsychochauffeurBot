@@ -157,7 +157,8 @@ class TestDatabaseErrorHandling:
     @pytest.mark.asyncio
     async def test_connection_error_handling(self):
         """Test handling of database connection errors."""
-        with patch('modules.database.asyncpg.create_pool') as mock_pool:
+        with patch('modules.database.asyncpg.create_pool') as mock_pool, \
+             patch('modules.database.asyncio.sleep', new=AsyncMock()):
             mock_pool.side_effect = Exception("Connection failed")
             
             manager = DatabaseConnectionManager()

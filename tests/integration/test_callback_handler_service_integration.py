@@ -13,7 +13,7 @@ from telegram.ext import CallbackContext
 
 from modules.callback_handler_service import CallbackHandlerService
 from modules.speech_recognition_service import SpeechRecognitionService
-from config.config_manager import ConfigManager
+from config_v2.compat import CompatConfigManager as ConfigManager
 
 
 class TestCallbackHandlerServiceIntegration:

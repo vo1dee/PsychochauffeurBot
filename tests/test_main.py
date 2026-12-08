@@ -7,16 +7,6 @@ import sys
 import main
 
 
-@pytest.fixture
-def no_process_exit():
-    """run_bot() ends with os._exit(0) and starts a watchdog thread that calls it too;
-    stub both so the test process survives."""
-    with patch('main.os._exit') as mock_exit, \
-            patch('threading.Thread') as mock_thread, \
-            patch('time.sleep'):
-        yield mock_exit, mock_thread
-
-
 class TestMainUtilities:
     """Test utility functions in main module."""
 
@@ -97,33 +87,29 @@ class TestMainUtilities:
 
     @patch('main.asyncio.run')
     @patch('main.logger')
-    def test_run_bot_success(self, mock_logger, mock_asyncio_run, no_process_exit):
+    def test_run_bot_success(self, mock_logger, mock_asyncio_run):
         """Test that run_bot executes successfully."""
         mock_asyncio_run.return_value = None
         
         main.run_bot()
         
-        # Verify asyncio.run was called with main, and the process is told to exit
         mock_asyncio_run.assert_called_once()
-        no_process_exit[0].assert_called_once_with(0)
 
     @patch('main.asyncio.run')
     @patch('main.logger')
     @patch('main.error_logger')
-    def test_run_bot_handles_keyboard_interrupt(self, mock_error_logger, mock_logger, mock_asyncio_run, no_process_exit):
+    def test_run_bot_handles_keyboard_interrupt(self, mock_error_logger, mock_logger, mock_asyncio_run):
         """Test that run_bot handles KeyboardInterrupt."""
         mock_asyncio_run.side_effect = KeyboardInterrupt()
         
         main.run_bot()
         
-        # Verify the interrupt was logged and run finished was called
-        mock_logger.info.assert_any_call("Bot stopped by user or system signal")
-        mock_logger.info.assert_called_with("Bot run finished")
+        mock_logger.info.assert_any_call("Bot stopped by user interrupt")
 
     @patch('main.asyncio.run')
     @patch('main.logger')
     @patch('main.error_logger')
-    def test_run_bot_handles_exception(self, mock_error_logger, mock_logger, mock_asyncio_run, no_process_exit):
+    def test_run_bot_handles_exception(self, mock_error_logger, mock_logger, mock_asyncio_run):
         """Test that run_bot handles exceptions."""
         test_exception = RuntimeError("Test error")
         mock_asyncio_run.side_effect = test_exception

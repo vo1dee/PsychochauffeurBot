@@ -845,12 +845,6 @@ class TestVideoDownloader(unittest.TestCase):
         self.assertEqual(title, "Test Song")
         self.assertEqual(performer, "Test Artist")
 
-    @unittest.skip("This test requires network access")
-    def test_download_video(self):
-        """Test video download functionality."""
-        # This is a placeholder for a real test that would require network access
-        pass
-
 
 # Run the tests
 if __name__ == "__main__":

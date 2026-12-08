@@ -19,8 +19,7 @@ def empty_weather_config():
     """No chat config store in tests: weather helpers fall back to the constants in modules.const."""
     manager = MagicMock()
     manager.get_config = AsyncMock(return_value={})
-    with patch('modules.utils.get_shared_config_manager', return_value=manager), \
-            patch('modules.weather.get_shared_config_manager', return_value=manager):
+    with patch('modules.weather.get_shared_config_manager', return_value=manager):
         yield manager
 
 
@@ -286,14 +285,14 @@ class TestWeatherServicePerformance:
             return mock_response
         
         with patch.object(weather_api.client, 'get', side_effect=delayed_get_response):
-            start_time = asyncio.get_event_loop().time()
+            start_time = time.perf_counter()
             result = await weather_api.fetch_weather("London")
-            end_time = asyncio.get_event_loop().time()
+            end_time = time.perf_counter()
             
             response_time = end_time - start_time
             
             assert isinstance(result, WeatherData)
-            assert response_time >= 0.2  # Should take at least 200ms
+            assert response_time >= 0.15  # Allow Windows 15.6ms timer jitter around 200ms sleep
     
     @pytest.mark.asyncio
     async def test_weather_caching_behavior(self, weather_api: WeatherAPI) -> None:
@@ -318,7 +317,7 @@ class TestWeatherServicePerformance:
             result1 = await weather_api.fetch_weather("London")
             
             # Clear cache to test second request
-            weather_api.cache = {}
+            weather_api.cache.clear()
             
             # Set up the mock again for the second request
             mock_request.return_value = mock_response_obj

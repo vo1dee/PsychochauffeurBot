@@ -6,13 +6,13 @@
 - **Run all tests**: `pytest`
 - **Run single test file**: `pytest tests/test_filename.py`
 - **Run single test**: `pytest tests/test_filename.py::TestClass::test_method`
-- **Run with coverage**: `pytest --cov=modules --cov=config --cov-report=html`
+- **Run with coverage**: `pytest --cov=modules --cov=config_v2 --cov-report=html`
 - **Run async tests**: `pytest -m async`
 - **Run unit tests only**: `pytest -m unit`
 - **Run integration tests**: `pytest -m integration`
 
 ### Type Checking
-- **Type check**: `python -m mypy modules/ config/ --ignore-missing-imports`
+- **Type check**: `python -m mypy modules/ config_v2/ --ignore-missing-imports`
 
 ### Linting
 - **Lint (strict)**: `flake8 . --count --select=E9,F63,F7,F82 --show-source --statistics`
@@ -25,7 +25,7 @@
 ## Code Style Guidelines
 
 ### Python Version & Typing
-- Target Python 3.9+
+- Target Python 3.11+
 - Use type hints for all function parameters and return values
 - Use `typing` module imports: `from typing import Optional, Dict, List, Any`
 - Avoid `Any` when possible; use specific types
@@ -43,7 +43,7 @@ from telegram import Bot
 from telegram.ext import Application
 
 # Local imports
-from modules.database import DatabaseService
+from modules.database import Database
 from modules.const import Config
 ```
 
@@ -106,8 +106,8 @@ except Exception as e:
 ## Development Workflow
 
 1. Write code with proper type hints
-2. Run type checking: `python -m mypy modules/ config/ --ignore-missing-imports`
+2. Run type checking: `python -m mypy modules/ config_v2/ --ignore-missing-imports`
 3. Format code: `black .`
 4. Lint code: `flake8 . --max-line-length=127 --max-complexity=10`
-5. Run tests: `pytest --cov=modules --cov=config`
+5. Run tests: `pytest --cov=modules --cov=config_v2`
 6. Commit changes with descriptive messages

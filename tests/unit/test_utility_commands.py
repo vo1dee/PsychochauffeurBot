@@ -28,9 +28,3 @@ async def test_missing_command_calls_missing() -> None:
     with patch("modules.handlers.utility_commands._missing", new=AsyncMock()) as mock_missing:
         await utility_commands.missing_command(update, context)
         mock_missing.assert_awaited_once_with(update, context)
-
-@pytest.mark.asyncio
-async def test_error_report_command_calls_error_report(mock_update: typing.Any, mock_context: typing.Any) -> None:
-    with patch("modules.handlers.utility_commands._error_report", new=AsyncMock()) as mock_error_report:
-        await utility_commands.error_report_command(mock_update, mock_context)
-        mock_error_report.assert_awaited_once_with(mock_update, mock_context) 

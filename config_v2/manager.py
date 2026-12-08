@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Any, Optional, TypeVar, Type
 
@@ -76,8 +77,11 @@ async def get_config(chat_id: str | int, model_class: Type[T]) -> T:
 class ConfigManager:
     """Manages config reads/writes through SQLite."""
 
+    _MAX_SEEN_CHATS = 1024
+
     def __init__(self, db: ConfigDB) -> None:
         self.db = db
+        self._seen_chats: OrderedDict[str, tuple[str, str]] = OrderedDict()
 
     @classmethod
     async def create(cls, db_path: str | None = None) -> ConfigManager:
@@ -102,6 +106,7 @@ class ConfigManager:
         return _instance
 
     async def close(self) -> None:
+        self._seen_chats.clear()
         await self.db.close()
 
     # ------------------------------------------------------------------
@@ -297,8 +302,21 @@ class ConfigManager:
     async def ensure_chat(
         self, chat_id: str | int, chat_type: str, chat_name: str = ""
     ) -> None:
-        """Ensure a chat exists in the DB."""
-        await self.db.upsert_chat(str(chat_id), chat_type, chat_name)
+        """Ensure a chat exists in the DB without writing on every read."""
+        key = str(chat_id)
+        cached = self._seen_chats.get(key)
+        if cached is not None:
+            prev_type, prev_name = cached
+            if prev_type == chat_type and (not chat_name or prev_name == chat_name):
+                self._seen_chats.move_to_end(key)
+                return
+
+        await self.db.upsert_chat(key, chat_type, chat_name)
+        stored_name = chat_name or (cached[1] if cached is not None else "")
+        self._seen_chats[key] = (chat_type, stored_name)
+        self._seen_chats.move_to_end(key)
+        while len(self._seen_chats) > self._MAX_SEEN_CHATS:
+            self._seen_chats.popitem(last=False)
 
     # ------------------------------------------------------------------
     # Backup / restore / export
@@ -327,6 +345,7 @@ class ConfigManager:
         self, chat_id: str, data: dict[str, Any], actor: AuditActor = SYSTEM_ACTOR
     ) -> None:
         await self.db.import_chat_json(chat_id, data)
+        self._seen_chats.pop(str(chat_id), None)
         await self._audit(str(chat_id), "*", "*", None, {"imported": True}, actor)
 
     # ------------------------------------------------------------------

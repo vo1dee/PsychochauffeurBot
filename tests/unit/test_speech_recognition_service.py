@@ -18,7 +18,7 @@ from modules.speechmatics import (
     SpeechmaticsNoSpeechDetected,
     SpeechmaticsRussianDetected
 )
-from config.config_manager import ConfigManager
+from config_v2.compat import CompatConfigManager as ConfigManager
 
 
 @pytest.fixture
@@ -26,7 +26,6 @@ def mock_config_manager():
     """Create a mock ConfigManager."""
     config_manager = Mock(spec=ConfigManager)
     config_manager.get_config = AsyncMock()
-    config_manager.save_config = AsyncMock()
     return config_manager
 
 
@@ -394,34 +393,6 @@ class TestConfigurationManagement:
         result = await speech_service.is_speech_enabled("12345", "group")
         
         assert result is False
-        
-    @pytest.mark.asyncio
-    async def test_toggle_speech_recognition_enable(self, speech_service, mock_config_manager):
-        """Test enabling speech recognition."""
-        speech_service.get_speech_config = AsyncMock(return_value={"enabled": False})
-        
-        await speech_service.toggle_speech_recognition("12345", "group", True)
-        
-        mock_config_manager.save_config.assert_called_once_with(
-            config_data={"enabled": True, "overrides": {}},
-            chat_id="12345",
-            chat_type="group", 
-            module_name="speechmatics"
-        )
-        
-    @pytest.mark.asyncio
-    async def test_toggle_speech_recognition_new_config(self, speech_service, mock_config_manager):
-        """Test enabling speech recognition with new config."""
-        speech_service.get_speech_config = AsyncMock(return_value=None)
-        
-        await speech_service.toggle_speech_recognition("12345", "group", True)
-        
-        mock_config_manager.save_config.assert_called_once_with(
-            config_data={"enabled": True, "overrides": {}},
-            chat_id="12345",
-            chat_type="group",
-            module_name="speechmatics"
-        )
 
 
 class TestCallbackDataValidation:

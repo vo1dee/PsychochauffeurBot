@@ -266,10 +266,17 @@ def _normalize_image(raw: bytes) -> tuple:
         return raw, "png" if is_png else "jpg"
 
 
+def _remove_quietly(path: str) -> None:
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
 async def download_media(
     items: List[MediaItem], download_dir: str, prefix: str, referer: Optional[str] = None
 ) -> None:
-    """Download items concurrently, setting ``item.path``; failures stay None."""
+    """Stream media items concurrently to disk, setting ``item.path``; failures stay None."""
     os.makedirs(download_dir, exist_ok=True)
     headers = {"User-Agent": _BROWSER_UA}
     if referer:
@@ -278,6 +285,10 @@ async def download_media(
 
     async def fetch_one(session: aiohttp.ClientSession, index: int, item: MediaItem) -> None:
         limit = max_upload_bytes() if item.kind == "video" else MAX_PHOTO_BYTES
+        stem = os.path.join(download_dir, f"{prefix}_{uuid.uuid4().hex[:8]}_{index:02d}")
+        dest_path = f"{stem}.mp4" if item.kind == "video" else f"{stem}.tmp"
+        total_bytes = 0
+        downloaded_ok = False
         async with semaphore:
             try:
                 async with session.get(
@@ -293,23 +304,42 @@ async def download_media(
                     if (response.content_length or 0) > limit:
                         error_logger.warning(f"Media {index} too large for Telegram, skipped")
                         return
-                    raw = await response.read()
-            except (aiohttp.ClientError, asyncio.TimeoutError) as e:
+                    with open(dest_path, "wb") as f:
+                        async for chunk in response.content.iter_chunked(65536):
+                            total_bytes += len(chunk)
+                            if total_bytes > limit:
+                                error_logger.warning(
+                                    f"Media {index} too large for Telegram, skipped"
+                                )
+                                return
+                            f.write(chunk)
+                    downloaded_ok = total_bytes > 0
+            except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as e:
                 error_logger.warning(f"Media {index} download failed: {e!r}")
                 return
-        if not raw:
+            finally:
+                if not downloaded_ok:
+                    _remove_quietly(dest_path)
+
+        if item.kind == "video":
+            item.path = dest_path
             return
-        if item.kind == "photo":
+
+        try:
+            with open(dest_path, "rb") as f:
+                raw = f.read()
             raw, ext = await asyncio.to_thread(_normalize_image, raw)
-        else:
-            ext = "mp4"
-        if len(raw) > limit:
-            error_logger.warning(f"Media {index} too large for Telegram, skipped")
-            return
-        path = os.path.join(download_dir, f"{prefix}_{uuid.uuid4().hex[:8]}_{index:02d}.{ext}")
-        with open(path, "wb") as f:
-            f.write(raw)
-        item.path = path
+            if len(raw) > limit:
+                error_logger.warning(f"Media {index} too large for Telegram, skipped")
+                return
+            path = f"{stem}.{ext}"
+            with open(path, "wb") as f:
+                f.write(raw)
+            item.path = path
+        except OSError as e:
+            error_logger.warning(f"Media {index} save failed: {e!r}")
+        finally:
+            _remove_quietly(dest_path)
 
     async with aiohttp.ClientSession() as session:
         await asyncio.gather(*(fetch_one(session, i, m) for i, m in enumerate(items)))
@@ -330,7 +360,11 @@ async def download_file(url: str, path: str, timeout: float = 60) -> bool:
                 with open(path, "wb") as f:
                     async for chunk in response.content.iter_chunked(65536):
                         f.write(chunk)
-    except (aiohttp.ClientError, asyncio.TimeoutError) as e:
+    except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as e:
+        _remove_quietly(path)
         error_logger.warning(f"Download {url[:80]} failed: {e!r}")
         return False
-    return os.path.exists(path) and os.path.getsize(path) > 0
+    if os.path.exists(path) and os.path.getsize(path) > 0:
+        return True
+    _remove_quietly(path)
+    return False

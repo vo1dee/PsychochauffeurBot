@@ -7,19 +7,16 @@ import aiohttp
 import csv
 import subprocess
 import uuid
-from datetime import datetime, time as dt_time, timedelta, date
+from collections import OrderedDict, deque
+from datetime import datetime, time as dt_time, date
 from typing import Optional, Any, List, Dict, Tuple
-import logging
 
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.constants import ParseMode
-# Avoid running code at module import time
 from telegram.ext import CallbackContext
-from modules.logger import error_logger, LOG_DIR, general_logger
-from modules.const import (
-    Weather, Config, DATA_DIR, DOWNLOADS_DIR
-)
-from config_v2.compat import get_shared_config_manager
+from modules.logger import error_logger, general_logger
+from modules.const import Weather, Config
+from modules.url_processor import extract_urls  # noqa: F401 - re-exported for callers
 
 # Constants
 PLAYWRIGHT_AVAILABLE = True
@@ -253,182 +250,74 @@ class MessageCounter:
 
 
 class ChatHistoryManager:
-    """Manages chat history for context in GPT responses."""
-    chat_histories: Dict[int, List[Dict[str, Any]]]
+    """Manages bounded per-chat message history for context in GPT responses."""
+
     MAX_HISTORY = 200
+    MAX_CHATS = 500
 
     def __init__(self) -> None:
-        self.chat_histories = {}  # chat_id -> list of messages
+        self.chat_histories: OrderedDict[int, deque[Dict[str, Any]]] = OrderedDict()
 
     def add_message(self, chat_id: int, message: Dict[str, Any]) -> None:
-        """Add a message to chat history."""
-        if chat_id not in self.chat_histories:
-            self.chat_histories[chat_id] = []
-        
+        """Add a message to chat history, evicting oldest messages and chats when capped."""
+        if chat_id in self.chat_histories:
+            self.chat_histories.move_to_end(chat_id)
+        else:
+            self.chat_histories[chat_id] = deque(maxlen=self.MAX_HISTORY)
+            if len(self.chat_histories) > self.MAX_CHATS:
+                self.chat_histories.popitem(last=False)
+
         self.chat_histories[chat_id].append(message)
-        
-        # Keep only the last MAX_HISTORY messages to prevent memory issues
-        if len(self.chat_histories[chat_id]) > self.MAX_HISTORY:
-            self.chat_histories[chat_id] = self.chat_histories[chat_id][-self.MAX_HISTORY:]
 
     def get_history(self, chat_id: int) -> List[Dict[str, Any]]:
         """Get chat history for a specific chat."""
-        return self.chat_histories.get(chat_id, [])
+        history = self.chat_histories.get(chat_id)
+        return list(history) if history else []
 
     def find_message(self, chat_id: int, message_id: Optional[int]) -> Optional[Dict[str, Any]]:
         """Find a stored message by its Telegram message_id."""
         if message_id is None:
             return None
-        for message in reversed(self.chat_histories.get(chat_id, [])):
+        history = self.chat_histories.get(chat_id)
+        if not history:
+            return None
+        for message in reversed(history):
             if message.get("message_id") == message_id:
                 return message
         return None
 
     def clear_history(self, chat_id: int) -> None:
         """Clear chat history for a specific chat."""
-        if chat_id in self.chat_histories:
-            del self.chat_histories[chat_id]
+        self.chat_histories.pop(chat_id, None)
 
 
-# Global instances
-message_counter = MessageCounter()
+# Global instance
 chat_history_manager = ChatHistoryManager()
 
+
 def ensure_directory(path: str) -> None:
-    """
-    Ensure a directory exists.
-    
-    Args:
-        path: Directory path to create
-    """
+    """Ensure a directory exists."""
     os.makedirs(path, exist_ok=True)
 
-def ensure_directory_permissions(path: str) -> None:
-    """
-    Ensure a directory has proper permissions.
-    
-    Args:
-        path: Directory path to set permissions for
-    """
-    try:
-        # Get the current user's uid and gid
-        uid = os.getuid()
-        gid = os.getgid()
-        
-        # Set ownership
-        os.chown(path, uid, gid)
-        
-        # Set permissions (750 for directories)
-        os.chmod(path, 0o750)
-        
-        general_logger.info(f"Set permissions for directory: {path}")
-    except Exception as e:
-        error_logger.error(f"Error setting permissions for {path}: {e}")
-        raise
-
-def init_directories() -> None:
-    """Initialize necessary directories for the application."""
-    directories = [LOG_DIR, DATA_DIR, DOWNLOADS_DIR, Config.SCREENSHOT_DIR]
-    for directory in directories:
-        try:
-            # First ensure directory exists
-            ensure_directory(directory)
-            # Then set permissions
-            ensure_directory_permissions(directory)
-        except Exception as e:
-            error_logger.error(f"Error initializing directory {directory}: {e}")
-            raise
-
-# Text processing utilities
-def remove_links(text: str) -> str:
-    """
-    Remove all URLs from the given text.
-    
-    Args:
-        text: Text to process
-        
-    Returns:
-        str: Text with URLs removed
-    """
-    return re.sub(r'http[s]?://\S+', '', text).strip()
-
-def extract_urls(text: str) -> List[str]:
-    """
-    Extract URLs from text using regex pattern.
-    
-    Args:
-        text: Text to extract URLs from
-        
-    Returns:
-        List[str]: List of URLs found in the text
-    """
-    url_pattern = r'http[s]?://(?:[a-zA-Z0-9]|[\$\-_@.&+?=/]|[!*\(\),]|(?:%[0-9a-fA-F][0-9a-fA-F]))+'
-    return re.findall(url_pattern, text)
 
 # Weather-related utilities
 def country_code_to_emoji(country_code: str) -> str:
-    """
-    Convert country code to flag emoji.
-    
-    Args:
-        country_code: Two-letter country code
-        
-    Returns:
-        str: Flag emoji representation
-    """
+    """Convert two-letter country code to flag emoji."""
     return ''.join(chr(127397 + ord(c)) for c in country_code.upper())
 
-# Weather-related utilities (now async)
+
 async def get_weather_emoji(weather_id: int) -> str:
-    """
-    Get weather emoji based on weather ID. Use config if available, else fallback to CONDITION_EMOJIS from const.
-    """
-    weather_config = await get_shared_config_manager().get_config("weather_config", None, None)
-    config_emojis = weather_config.get("CONDITION_EMOJIS", {})
-    emojis = config_emojis if config_emojis else Weather.CONDITION_EMOJIS
-    general_logger.info(f"CONDITION_EMOJIS used: {emojis}")
-    for rng, emoji in emojis.items():
+    """Get weather emoji based on OpenWeather condition ID."""
+    for rng, emoji in Weather.CONDITION_EMOJIS.items():
         if weather_id in rng:
             return str(emoji)
     return '🌈'
 
-async def get_feels_like_emoji(feels_like: float) -> str:
-    """
-    Get emoji based on 'feels like' temperature. Use config if available, else fallback to FEELS_LIKE_EMOJIS from const.
-    """
-    weather_config = await get_shared_config_manager().get_config("weather_config", None, None)
-    config_emojis = weather_config.get("FEELS_LIKE_EMOJIS", {})
-    emojis = config_emojis if config_emojis else Weather.FEELS_LIKE_EMOJIS
-    general_logger.info(f"FEELS_LIKE_EMOJIS used: {emojis}")
-    feels_like_int = int(round(feels_like))
-    for rng, emoji in emojis.items():
-        if feels_like_int in rng:
-            return str(emoji)
-    return '🌈'
-
-async def get_humidity_emoji(humidity: int) -> str:
-    """
-    Get emoji based on humidity percentage. Use config if available, else fallback to HUMIDITY_EMOJIS from const.
-    """
-    weather_config = await get_shared_config_manager().get_config("weather_config", None, None)
-    config_emojis = weather_config.get("HUMIDITY_EMOJIS", {})
-    emojis = config_emojis if config_emojis else Weather.HUMIDITY_EMOJIS
-    general_logger.info(f"HUMIDITY_EMOJIS used: {emojis}")
-    for rng, emoji in emojis.items():
-        if humidity in rng:
-            return str(emoji)
-    return '💧'
 
 async def get_city_translation(city: str) -> str:
-    """
-    Get city translation from dictionary.
-    """
-    weather_config = await get_shared_config_manager().get_config("weather_config", None, None)
-    config_translations = weather_config.get("CITY_TRANSLATIONS", {})
-    city_translations = config_translations if config_translations else Weather.CITY_TRANSLATIONS
+    """Translate known Ukrainian city names to English."""
     normalized = city.lower().replace(" ", "")
-    result = city_translations.get(normalized, city)
-    return str(result)
+    return str(Weather.CITY_TRANSLATIONS.get(normalized, city))
 
 # get_last_used_city wrapper to use local CITY_DATA_FILE
 # Now robust to empty/invalid fields
@@ -438,6 +327,8 @@ def get_last_used_city(user_id: int, chat_id: Optional[int] = None) -> Optional[
     Retrieve the last city set by a user, preferring chat-specific entry.
     Uses CITY_DATA_FILE for data storage. Skips rows with invalid user_id/chat_id.
     """
+    if not os.path.exists(CITY_DATA_FILE):
+        return None
     try:
         with open(CITY_DATA_FILE, mode='r', newline='', encoding='utf-8') as csvfile:
             reader = csv.DictReader(csvfile)
@@ -721,103 +612,6 @@ class ScreenshotManager:
             error_logger.error(f"Error in capture_meteoagent_widget: {str(e)}", exc_info=True)
             return None
 
-    def validate_screenshot_freshness(self, screenshot_path: str) -> bool:
-        """
-        Check if screenshot is less than 6 hours old.
-        
-        Args:
-            screenshot_path: Path to the screenshot file
-            
-        Returns:
-            bool: True if screenshot is fresh (< 6 hours old), False otherwise
-        """
-        try:
-            if not os.path.exists(screenshot_path):
-                return False
-                
-            # Get file modification time
-            mod_time = datetime.fromtimestamp(os.path.getmtime(screenshot_path))
-            mod_time = mod_time.replace(tzinfo=self.timezone)
-            
-            # Get current time in Kyiv timezone
-            current_time = datetime.now(self.timezone)
-            
-            # Calculate age in hours
-            age_hours = (current_time - mod_time).total_seconds() / 3600
-            
-            is_fresh = age_hours < self.FRESHNESS_THRESHOLD_HOURS
-            general_logger.info(f"Screenshot age: {age_hours:.1f} hours, fresh: {is_fresh}")
-            
-            return is_fresh
-        except Exception as e:
-            error_logger.error(f"Error validating screenshot freshness: {e}")
-            return False
-
-    def get_latest_screenshot(self) -> Optional[str]:
-        """
-        Get the latest screenshot from the screenshot directory.
-        """
-        try:
-            if not os.path.exists(Config.SCREENSHOT_DIR):
-                general_logger.info("Screenshot directory not found.")
-                return None
-                
-            files = [os.path.join(Config.SCREENSHOT_DIR, f) 
-                    for f in os.listdir(Config.SCREENSHOT_DIR) 
-                    if f.endswith('.png')]
-            
-            if not files:
-                general_logger.info("No screenshot files found.")
-                return None
-                
-            latest_file = max(files, key=os.path.getctime)
-            return latest_file
-        except FileNotFoundError:
-            general_logger.info("Screenshot directory not found.")
-            return None
-        except Exception as e:
-            error_logger.error(f"Error getting latest screenshot: {e}")
-            return None
-
-    async def get_current_screenshot(self) -> Optional[str]:
-        """
-        Get current screenshot if fresh, otherwise generate new one.
-        
-        Returns:
-            Optional[str]: Path to current screenshot or None on failure
-        """
-        try:
-            # Ensure directory exists with proper permissions
-            if not await self.ensure_screenshot_directory():
-                error_logger.error("Failed to ensure screenshot directory exists")
-                return None
-            
-            # Check for existing fresh screenshot
-            latest_screenshot = self.get_latest_screenshot()
-            if latest_screenshot and self.validate_screenshot_freshness(latest_screenshot):
-                general_logger.info(f"Using existing fresh screenshot: {latest_screenshot}")
-                return latest_screenshot
-            
-            # Log screenshot generation attempt
-            if latest_screenshot:
-                general_logger.info(f"Existing screenshot is stale, generating new one. Old: {latest_screenshot}")
-            else:
-                general_logger.info("No existing screenshot found, generating new one")
-            
-            # Generate new screenshot if none exists or it's stale
-            new_screenshot = await self.take_screenshot(WEATHER_API_URL, self.get_screenshot_path())
-            
-            if new_screenshot:
-                general_logger.info(f"Successfully generated new screenshot: {new_screenshot}")
-            else:
-                error_logger.error("Failed to generate new screenshot")
-                
-            return new_screenshot
-            
-        except Exception as e:
-            error_logger.error(f"Error getting current screenshot: {e}")
-            return None
-
     async def take_screenshot_simple(self, url: str, output_path: str) -> Optional[str]:
         """
         Take a screenshot with minimal options that match the working direct command.
@@ -1075,185 +869,7 @@ class ScreenshotManager:
         except Exception as e:
             general_logger.warning(f"Screenshot validation failed with unexpected error: {e}")
             return False
-            
-        except Exception as e:
-            error_logger.error(f"Error validating screenshot: {e}")
-            return False
 
-    async def _test_url_accessibility(self, url: str) -> bool:
-        """
-        Test if the URL is accessible and returns valid content.
-        
-        Args:
-            url: URL to test
-            
-        Returns:
-            bool: True if URL is accessible
-        """
-        try:
-            import aiohttp
-            async with aiohttp.ClientSession() as session:
-                async with session.get(url, timeout=10) as response:
-                    if response.status == 200:
-                        content = await response.text()
-                        # Check if it contains expected content
-                        if 'solar' in content.lower() and 'forecast' in content.lower():
-                            general_logger.info("URL accessibility test passed")
-                            return True
-                        else:
-                            general_logger.warning("URL accessible but content doesn't match expected format")
-                            return False
-                    else:
-                        general_logger.warning(f"URL returned status {response.status}")
-                        return False
-        except Exception as e:
-            error_logger.error(f"Error testing URL accessibility: {e}")
-            return False
-
-    def get_screenshot_status_info(self) -> Dict[str, Any]:
-        """
-        Get comprehensive status information about screenshots.
-        
-        Returns:
-            Dict containing status information
-        """
-        try:
-            latest_screenshot = self.get_latest_screenshot()
-            
-            status_info: Dict[str, Any] = {
-                'has_screenshot': False,
-                'is_fresh': False,
-                'path': None,
-                'age_hours': None,
-                'file_size': None,
-                'next_update_hours': None,
-                'directory_exists': os.path.exists(Config.SCREENSHOT_DIR),
-                'directory_writable': os.access(Config.SCREENSHOT_DIR, os.W_OK) if os.path.exists(Config.SCREENSHOT_DIR) else False,
-                'tool_available': self._check_wkhtmltoimage_availability()
-            }
-            
-            if latest_screenshot and os.path.exists(latest_screenshot):
-                status_info['has_screenshot'] = True
-                status_info['path'] = latest_screenshot
-                status_info['is_fresh'] = self.validate_screenshot_freshness(latest_screenshot)
-                status_info['file_size'] = os.path.getsize(latest_screenshot)
-                
-                # Calculate age
-                mod_time = datetime.fromtimestamp(os.path.getmtime(latest_screenshot))
-                current_time = datetime.now()
-                age_hours = (current_time - mod_time).total_seconds() / 3600
-                status_info['age_hours'] = age_hours
-                
-                # Calculate next update time
-                if age_hours < self.FRESHNESS_THRESHOLD_HOURS:
-                    status_info['next_update_hours'] = self.FRESHNESS_THRESHOLD_HOURS - age_hours
-                else:
-                    status_info['next_update_hours'] = 0  # Update needed now
-            
-            return status_info
-            
-        except Exception as e:
-            error_logger.error(f"Error getting screenshot status info: {e}")
-            return {
-                'has_screenshot': False,
-                'is_fresh': False,
-                'path': None,
-                'age_hours': None,
-                'file_size': None,
-                'next_update_hours': None,
-                'directory_exists': False,
-                'directory_writable': False,
-                'tool_available': False,
-                'error': str(e)
-            }
-
-    def get_fallback_message(self) -> str:
-        """Get comprehensive fallback message when screenshot generation fails."""
-        # Check if we have any old screenshot as fallback
-        latest_screenshot = self.get_latest_screenshot()
-        
-        base_message = (
-            "На жаль, не вдалося згенерувати актуальний знімок сонячних спалахів.\n\n"
-            "Можливі причини:\n"
-            "• Проблеми з мережею або інтернет-з'єднанням\n"
-            "• Недоступність джерела даних (api.meteoagent.com)\n"
-            "• Технічні проблеми сервера\n"
-            "• Відсутність необхідних інструментів (wkhtmltoimage)\n"
-            "• Проблеми з правами доступу до файлової системи\n\n"
-        )
-        
-        if latest_screenshot and os.path.exists(latest_screenshot):
-            # We have an old screenshot, provide info about it
-            try:
-                mod_time = datetime.fromtimestamp(os.path.getmtime(latest_screenshot))
-                mod_time = mod_time.astimezone(self.timezone)
-                hours_old = (datetime.now(self.timezone) - mod_time).total_seconds() / 3600
-                
-                fallback_info = (
-                    f"📸 Доступний застарілий знімок від {mod_time.strftime('%H:%M %d.%m.%Y')} "
-                    f"(вік: {hours_old:.1f} годин)\n\n"
-                    "Для отримання застарілого знімку спробуйте команду ще раз.\n\n"
-                )
-            except Exception:
-                fallback_info = "📸 Доступний застарілий знімок (час невідомий)\n\n"
-        else:
-            fallback_info = "📸 Застарілих знімків також немає в наявності.\n\n"
-        
-        footer = (
-            "🔄 Спробуйте пізніше (рекомендується через 5-10 хвилин)\n"
-            "🌐 Або перевірте дані безпосередньо на сайті:\n"
-            "https://api.meteoagent.com/widgets/v1/kindex\n\n"
-            "ℹ️ Якщо проблема повторюється, зверніться до адміністратора."
-        )
-        
-        return base_message + fallback_info + footer
-
-    async def schedule_task(self) -> None:
-        """
-        Schedule a screenshot task every 6 hours.
-        
-        This is a long-running task that should be started at application startup.
-        """
-        while True:
-            try:
-                # Ensure directory exists before scheduling
-                if not await self.ensure_screenshot_directory():
-                    error_logger.error("Failed to ensure screenshot directory, retrying in 5 minutes")
-                    await asyncio.sleep(300)
-                    continue
-                
-                # Check if we need a new screenshot
-                latest_screenshot = self.get_latest_screenshot()
-                if latest_screenshot and self.validate_screenshot_freshness(latest_screenshot):
-                    # Screenshot is still fresh, calculate next update time
-                    mod_time = datetime.fromtimestamp(os.path.getmtime(latest_screenshot))
-                    mod_time = mod_time.replace(tzinfo=self.timezone)
-                    next_update = mod_time + timedelta(hours=self.FRESHNESS_THRESHOLD_HOURS)
-                    
-                    # Sleep until next update is needed
-                    kyiv_now = datetime.now(self.timezone)
-                    sleep_seconds = (next_update - kyiv_now).total_seconds()
-                    
-                    if sleep_seconds > 0:
-                        general_logger.info(f"Screenshot is fresh, next update at: {next_update}")
-                        await asyncio.sleep(sleep_seconds)
-                        continue
-                
-                # Generate new screenshot
-                general_logger.info("Generating scheduled screenshot")
-                screenshot_path = await self.take_screenshot(WEATHER_API_URL, self.get_screenshot_path())
-                
-                if screenshot_path:
-                    general_logger.info(f"Scheduled screenshot generated successfully: {screenshot_path}")
-                else:
-                    error_logger.error("Failed to generate scheduled screenshot")
-                
-                # Sleep for the full threshold period before next check
-                await asyncio.sleep(self.FRESHNESS_THRESHOLD_HOURS * 3600)
-                
-            except Exception as e:
-                error_logger.error(f"Error in screenshot scheduler: {e}")
-                await asyncio.sleep(300)  # Wait 5 minutes before retry on error
 
 # Command handlers
 async def screenshot_command(update: Update, context: CallbackContext[Any, Any, Any, Any]) -> None:
@@ -1365,48 +981,3 @@ async def screenshot_command(update: Update, context: CallbackContext[Any, Any, 
                 os.remove(screenshot_path)
             except Exception as e:
                 error_logger.warning(f"Failed to delete screenshot file {screenshot_path}: {e}")
-
-
-# Initialization and main functions
-def setup_bot() -> None:
-    """
-    Set up the bot and initialize all necessary components.
-    
-    Returns:
-        None
-    """
-    # Initialize directories
-    init_directories()
-    
-    # Log startup
-    general_logger.info("Bot initialized successfully")
-
-def ensure_city_data_file() -> None:
-    """Ensure the city data file exists in the root/data directory."""
-    city_data_path = os.path.join(PROJECT_ROOT, 'data', 'user_locations.csv')
-    
-    if not os.path.exists(city_data_path):
-        logging.warning(f"City data file not found: {city_data_path}")
-        
-        # Create the data directory if it doesn't exist
-        os.makedirs(os.path.dirname(city_data_path), exist_ok=True)
-        
-        # Create the user_locations.csv file with headers
-        with open(city_data_path, 'w', encoding='utf-8') as f:
-            f.write("user_id,city,timestamp,chat_id\n")
-        logging.info(f"Created city data file: {city_data_path}")
-    else:
-        logging.info(f"City data file already exists: {city_data_path}")
-
-# Call this function during initialization
-ensure_city_data_file()
-
-async def initialize_utils() -> None:
-    """Initialize utility modules."""
-    await get_shared_config_manager().initialize()
-
-# Only run setup code if this module is the main script
-if __name__ == "__main__":
-    setup_bot()
-    # This would normally be run in the main application:
-    # asyncio.run(start_background_tasks())

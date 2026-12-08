@@ -3,6 +3,38 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from modules.handlers import message_handlers
 import typing
 
+
+def test_private_auto_download_url_only_matches_reels() -> None:
+    assert message_handlers.is_private_auto_download_url(
+        "https://www.instagram.com/reel/example/"
+    )
+    # Shorts go through the global video handler instead (no double download)
+    assert not message_handlers.is_private_auto_download_url(
+        "https://youtube.com/shorts/example"
+    )
+
+
+def test_youtube_shorts_match_video_handler_pattern() -> None:
+    import re
+    from modules.const import VideoPlatforms
+
+    pattern = "|".join(VideoPlatforms.SUPPORTED_PLATFORMS)
+    for url in (
+        "https://youtube.com/shorts/abc",
+        "https://www.youtube.com/shorts/abc?si=x",
+        "https://m.youtube.com/shorts/abc",
+        "https://youtu.be/shorts/abc",
+    ):
+        assert re.search(pattern, url)
+    assert not re.search(pattern, "https://www.youtube.com/watch?v=abc")
+    assert not message_handlers.is_private_auto_download_url(
+        "https://www.instagram.com/p/example/"
+    )
+    assert not message_handlers.is_private_auto_download_url(
+        "https://youtube.com/watch?v=example"
+    )
+
+
 @pytest.mark.asyncio
 async def test_handle_message_command_ignored() -> None:
     update = MagicMock()
@@ -88,6 +120,7 @@ async def test_handle_message_modified_links(mock_update: typing.Any, mock_conte
     update = MagicMock()
     update.message.text = "check this link"
     update.message.from_user.id = 1
+    update.effective_chat.type = "private"
     context = MagicMock()
     context.bot.send_chat_action = AsyncMock()  # typing indicator
     
@@ -97,7 +130,6 @@ async def test_handle_message_modified_links(mock_update: typing.Any, mock_conte
     context.application.bot_data = {'service_registry': mock_service_registry}
     
     with patch("modules.handlers.message_handlers.needs_gpt_response", return_value=(False, "")), \
-         patch("modules.shared_utilities.TelegramHelpers.is_group_chat", return_value=False), \
          patch("modules.handlers.message_handlers.process_message_content", return_value=("cleaned", ["http://example.com"])), \
          patch("modules.handlers.message_handlers.process_urls", new=AsyncMock()) as mock_urls:
         await message_handlers.handle_message(update, context)

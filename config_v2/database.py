@@ -94,6 +94,10 @@ class ConfigDB:
         os.makedirs(os.path.dirname(self.db_path), exist_ok=True)
         self._db = await aiosqlite.connect(self.db_path)
         self._db.row_factory = aiosqlite.Row
+        await self._db.execute("PRAGMA journal_mode=WAL;")
+        await self._db.execute("PRAGMA synchronous=NORMAL;")
+        await self._db.execute("PRAGMA cache_size=-4000;")
+        await self._db.execute("PRAGMA busy_timeout=5000;")
         await self._db.executescript(_SCHEMA_SQL)
         await self._db.executescript(CREATE_INDEX_SQL)
         await self._db.commit()

@@ -5,7 +5,7 @@ Contains handlers for toggling emoji reactions on specific users' messages.
 """
 
 import logging
-from typing import Any, Dict
+from typing import Any
 from telegram import Update
 from telegram.ext import ContextTypes
 
@@ -50,8 +50,6 @@ async def reaction_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         return
 
     enabled = args[0] == "on"
-
-    await config_manager.enable_custom_config(chat_id, chat_type)
 
     from config_v2.manager import telegram_actor
 

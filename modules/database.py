@@ -1,8 +1,11 @@
 import os
 import json
+import time
 import asyncio
+import functools
 import logging
-from typing import Optional, List, Dict, Any, Union, Tuple, Callable, Awaitable
+from collections import OrderedDict
+from typing import Optional, List, Dict, Any, Tuple, Callable, Awaitable
 from datetime import datetime, date, timedelta
 from contextlib import asynccontextmanager
 
@@ -11,23 +14,91 @@ from telegram import Chat, User, Message
 from dotenv import load_dotenv
 import pytz
 
-from modules.types import (
-    UserId, ChatId, MessageId, Timestamp, JSONDict, QueryResult,
-    DatabaseOperation, CacheEntry
-)
-from modules.shared_constants import (
-    DEFAULT_DATABASE_URL, DATABASE_POOL_SIZE, DATABASE_TIMEOUT, 
-    DATABASE_RETRY_ATTEMPTS, DEFAULT_CACHE_TTL
-)
-from modules.shared_utilities import (
-    CacheManager, PerformanceMonitor, RetryManager, AsyncContextManager
-)
-from modules.error_decorators import handle_database_errors, database_operation
 from modules.d1_api_client import close_d1_api_client, get_d1_api_client, serialize_datetime
 
 load_dotenv()
 
 logger = logging.getLogger(__name__)
+
+DATABASE_RETRY_ATTEMPTS = 3
+DEFAULT_CACHE_TTL = 300
+DEFAULT_CACHE_MAXSIZE = 1024
+
+
+class _BoundedTTLCache:
+    """Bounded LRU cache with per-entry TTL so cached DB metadata cannot leak RAM."""
+
+    def __init__(self, default_ttl: int = DEFAULT_CACHE_TTL, maxsize: int = DEFAULT_CACHE_MAXSIZE) -> None:
+        self.default_ttl = default_ttl
+        self._maxsize = max(1, maxsize)
+        self._cache: OrderedDict[str, Tuple[Any, Optional[float]]] = OrderedDict()
+
+    def get(self, key: str) -> Any:
+        entry = self._cache.get(key)
+        if entry is None:
+            return None
+        value, expires_at = entry
+        if expires_at is not None and time.monotonic() > expires_at:
+            del self._cache[key]
+            return None
+        self._cache.move_to_end(key)
+        return value
+
+    def set(self, key: str, value: Any, ttl: Optional[int] = None) -> None:
+        effective_ttl = self.default_ttl if ttl is None else ttl
+        expires_at = time.monotonic() + effective_ttl if effective_ttl > 0 else None
+        self._cache[key] = (value, expires_at)
+        self._cache.move_to_end(key)
+        while len(self._cache) > self._maxsize:
+            self._cache.popitem(last=False)
+
+    def delete(self, key: str) -> bool:
+        return self._cache.pop(key, None) is not None
+
+    def clear(self) -> None:
+        self._cache.clear()
+
+    def cleanup_expired(self) -> int:
+        now = time.monotonic()
+        expired = [k for k, (_, exp) in self._cache.items() if exp is not None and now > exp]
+        for k in expired:
+            del self._cache[k]
+        return len(expired)
+
+
+def database_operation(
+    operation_name: str,
+    raise_exception: bool = False,
+    retry_count: int = 2,
+    fallback_value: Any = None,
+) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+    """Retry transient DB failures and log errors cleanly."""
+    def decorator(func: Callable[..., Any]) -> Callable[..., Any]:
+        @functools.wraps(func)
+        async def wrapper(*args: Any, **kwargs: Any) -> Any:
+            for attempt in range(retry_count + 1):
+                try:
+                    return await func(*args, **kwargs)
+                except Exception as e:
+                    is_transient = isinstance(e, (ConnectionError, TimeoutError, asyncio.TimeoutError))
+                    if is_transient and attempt < retry_count:
+                        logger.warning(
+                            "Database %s failed (attempt %d/%d), retrying: %s",
+                            operation_name, attempt + 1, retry_count + 1, e,
+                        )
+                        await asyncio.sleep(0.5 * (attempt + 1))
+                        continue
+                    logger.error(
+                        "Database %s failed in %s (attempt %d): %s",
+                        operation_name, func.__name__, attempt + 1, e,
+                        exc_info=True,
+                    )
+                    if raise_exception:
+                        raise
+                    return fallback_value
+            return fallback_value
+        return wrapper
+    return decorator
 
 class _D1MirrorState:
     """Circuit breaker for the D1 dual-write so one outage does not spam errors.
@@ -130,14 +201,6 @@ async def _mirror_d1(operation: str, action: Callable[[], Awaitable[None]]) -> N
                 raise
             return
 
-# Database connection configuration with type hints
-# Support both DATABASE_URL and individual environment variables
-import os
-from dotenv import load_dotenv
-
-# Load environment variables from .env file if it exists
-load_dotenv()
-
 # Database connection parameters
 DB_HOST = os.getenv('DB_HOST', 'localhost')
 DB_PORT = os.getenv('DB_PORT', '5432')
@@ -146,17 +209,15 @@ DB_USER = os.getenv('DB_USER', 'postgres')
 DB_PASSWORD = os.getenv('DB_PASSWORD', '')  # This should be set in production
 
 # Log the database connection details (without password)
-logger = logging.getLogger(__name__)
 logger.info(f"Connecting to database: postgresql://{DB_USER}@{DB_HOST}:{DB_PORT}/{DB_NAME}")
 
 # Check for required environment variables
 if not DB_PASSWORD and not os.getenv('DATABASE_URL'):
     logger.warning("DB_PASSWORD environment variable is not set. This may cause connection issues.")
-    DB_PASSWORD = os.getenv('DB_PASSWORD', '')
 
-# Connection pool configuration
-POOL_MIN_SIZE: int = int(os.getenv('DB_POOL_MIN_SIZE', '5'))
-POOL_MAX_SIZE: int = int(os.getenv('DB_POOL_MAX_SIZE', '20'))
+# Connection pool configuration (sized for 1 GB VM defaults)
+POOL_MIN_SIZE: int = int(os.getenv('DB_POOL_MIN_SIZE', '2'))
+POOL_MAX_SIZE: int = int(os.getenv('DB_POOL_MAX_SIZE', '8'))
 CONNECTION_TIMEOUT: int = int(os.getenv('DB_CONNECTION_TIMEOUT', '30'))
 QUERY_TIMEOUT: int = int(os.getenv('DB_QUERY_TIMEOUT', '30'))
 
@@ -238,11 +299,11 @@ CREATE INDEX IF NOT EXISTS idx_messages_timestamp ON messages(timestamp);
 CREATE INDEX IF NOT EXISTS idx_messages_is_command ON messages(is_command);
 CREATE INDEX IF NOT EXISTS idx_messages_is_gpt_reply ON messages(is_gpt_reply);
 
--- Text search indexes for /count command optimization
+-- Text search index for /count command optimization
 CREATE INDEX IF NOT EXISTS idx_messages_text_gin ON messages USING GIN(text gin_trgm_ops);
-CREATE INDEX IF NOT EXISTS idx_messages_text_search ON messages USING GIN(to_tsvector('english', text));
 
--- Composite index for faster chat-specific text searches
+-- Composite indexes for chat timeline and text queries
+CREATE INDEX IF NOT EXISTS idx_messages_chat_ts ON messages(chat_id, timestamp DESC);
 CREATE INDEX IF NOT EXISTS idx_messages_chat_text ON messages(chat_id) WHERE text IS NOT NULL;
 
 -- Bot events tracking (url_modification, video_download)
@@ -257,20 +318,15 @@ CREATE INDEX IF NOT EXISTS idx_bot_events_type_chat_ts ON bot_events(event_type,
 CREATE INDEX IF NOT EXISTS idx_bot_events_user_chat ON bot_events(user_id, chat_id);
 """
 
-# Note: Using the imported database_operation decorator from modules.error_decorators
-# The duplicate definition has been removed
-
 class DatabaseConnectionManager:
     """Enhanced database connection manager with optimized pooling."""
     
     def __init__(self) -> None:
         self._pool: Optional[asyncpg.Pool] = None
         self._pool_lock: asyncio.Lock = asyncio.Lock()
-        self._cache_manager: CacheManager[Any] = CacheManager(default_ttl=DEFAULT_CACHE_TTL)
-        # Import PerformanceMonitor from shared_utilities to avoid untyped call
-        from modules.shared_utilities import PerformanceMonitor
-        self._performance_monitor: PerformanceMonitor = PerformanceMonitor()
-        self._retry_manager: RetryManager = RetryManager(max_retries=DATABASE_RETRY_ATTEMPTS)
+        self._cache_manager: _BoundedTTLCache = _BoundedTTLCache(
+            default_ttl=DEFAULT_CACHE_TTL, maxsize=DEFAULT_CACHE_MAXSIZE
+        )
         self._connection_stats: Dict[str, int] = {
             'total_connections': 0,
             'active_connections': 0,
@@ -295,16 +351,16 @@ class DatabaseConnectionManager:
     
     async def _create_pool_with_retry(self) -> None:
         """Create database pool with retry logic and exponential backoff."""
-        async def _create_pool() -> None:
+        server_settings = {
+            'application_name': 'PsychochauffeurBot',
+            'search_path': 'public',
+        }
+        last_error: Optional[Exception] = None
+
+        for attempt in range(DATABASE_RETRY_ATTEMPTS + 1):
             try:
-                # Default server settings for the connection pool
-                server_settings = {
-                    'application_name': 'PsychochauffeurBot',
-                    'search_path': 'public',
-                }
-                
                 logger.info(f"Attempting to create database pool (host={DB_HOST}, port={DB_PORT}, db={DB_NAME})")
-                
+
                 self._pool = await asyncpg.create_pool(
                     host=DB_HOST,
                     port=int(DB_PORT),
@@ -313,45 +369,45 @@ class DatabaseConnectionManager:
                     password=DB_PASSWORD,
                     min_size=POOL_MIN_SIZE,
                     max_size=POOL_MAX_SIZE,
+                    max_inactive_connection_lifetime=300.0,
                     command_timeout=QUERY_TIMEOUT,
                     server_settings=server_settings,
                     init=self._init_connection
                 )
-                
+
                 self._connection_stats['total_connections'] += 1
                 logger.info(f"Database pool created successfully with {POOL_MIN_SIZE}-{POOL_MAX_SIZE} connections")
-                
+
                 # Perform initial health check
                 await self._perform_health_check()
-                
+                return
+
             except Exception as e:
+                last_error = e
                 self._connection_stats['failed_connections'] += 1
                 logger.error(f"Failed to create database pool: {e}")
                 logger.error(f"Connection details - Host: {DB_HOST}, Port: {DB_PORT}, Database: {DB_NAME}, User: {DB_USER}")
-                raise
-        
-        try:
-            await self._retry_manager.execute(_create_pool)
-        except Exception as e:
-            logger.critical(f"Failed to create database pool after {DATABASE_RETRY_ATTEMPTS} attempts: {e}")
-            raise
+                if attempt < DATABASE_RETRY_ATTEMPTS:
+                    delay = min(1.0 * (2.0 ** attempt), 60.0)
+                    logger.warning(f"Attempt {attempt + 1} failed, retrying in {delay}s: {e}")
+                    await asyncio.sleep(delay)
+
+        logger.critical(f"Failed to create database pool after {DATABASE_RETRY_ATTEMPTS} attempts: {last_error}")
+        assert last_error is not None
+        raise last_error
     
     async def _init_connection(self, conn: asyncpg.Connection) -> None:
         """Initialize connection with optimizations."""
         # Set connection-level optimizations
         await conn.execute("SET synchronous_commit = off")  # Faster writes for non-critical data
-        # Remove invalid runtime parameter change for wal_buffers
-        # await conn.execute("SET wal_buffers = '16MB'")
-        # await conn.execute("SET checkpoint_completion_target = 0.9")
     
     @asynccontextmanager
     async def get_connection(self) -> Any:
-        """Context manager for database connections with enhanced monitoring and error handling."""
-        start_time = asyncio.get_event_loop().time()
+        """Context manager for database connections with slow-query logging and error handling."""
+        start_time = time.monotonic()
         connection_acquired = False
         
         try:
-            # Get pool with retry logic
             pool = await self.get_pool_with_retry()
             
             async with pool.acquire() as conn:
@@ -378,14 +434,7 @@ class DatabaseConnectionManager:
                 self._connection_stats['active_connections'] -= 1
                 logger.debug(f"Database connection released (active: {self._connection_stats['active_connections']})")
             
-            duration = asyncio.get_event_loop().time() - start_time
-            self._performance_monitor.record_metric(
-                name="database_connection_duration",
-                value=duration,
-                unit="seconds"
-            )
-            
-            # Log slow connections
+            duration = time.monotonic() - start_time
             if duration > 1.0:
                 logger.warning(f"Slow database connection: {duration:.3f}s")
     
@@ -429,39 +478,40 @@ class DatabaseConnectionManager:
     
     async def get_pool_with_retry(self, max_retries: int = 3) -> asyncpg.Pool:
         """Get database pool with retry logic for connection failures."""
-        retry_manager = RetryManager(max_retries=max_retries, base_delay=1.0, max_delay=10.0)
-        
-        async def _get_pool_attempt() -> asyncpg.Pool:
-            pool = await self.get_pool()
-            
-            # Verify pool health
-            if not await self.health_check():
-                self._connection_stats['connection_retries'] += 1
-                logger.warning("Database pool health check failed, attempting recovery")
-                
-                # Try to recreate pool if health check fails
-                if self._pool:
-                    try:
-                        await self._pool.close()
-                    except Exception as e:
-                        logger.warning(f"Error closing unhealthy pool: {e}")
-                    finally:
-                        self._pool = None
-                
-                # Recreate pool
-                await self._create_pool_with_retry()
-                pool = self._pool
-                
-                if not pool:
-                    raise Exception("Failed to recreate database pool")
-            
-            return pool
-        
-        try:
-            return await retry_manager.execute(_get_pool_attempt)
-        except Exception as e:
-            logger.error(f"Failed to get healthy database pool after {max_retries} retries: {e}")
-            raise
+        last_error: Optional[Exception] = None
+        for attempt in range(max_retries + 1):
+            try:
+                pool = await self.get_pool()
+
+                # Verify pool health (cached for 30s)
+                if not await self.health_check():
+                    self._connection_stats['connection_retries'] += 1
+                    logger.warning("Database pool health check failed, attempting recovery")
+
+                    if self._pool:
+                        try:
+                            await self._pool.close()
+                        except Exception as e:
+                            logger.warning(f"Error closing unhealthy pool: {e}")
+                        finally:
+                            self._pool = None
+
+                    await self._create_pool_with_retry()
+                    pool = self._pool
+                    if not pool:
+                        raise RuntimeError("Failed to recreate database pool")
+
+                return pool
+            except Exception as e:
+                last_error = e
+                if attempt < max_retries:
+                    delay = min(1.0 * (2.0 ** attempt), 10.0)
+                    logger.warning(f"Pool acquisition attempt {attempt + 1} failed, retrying in {delay}s: {e}")
+                    await asyncio.sleep(delay)
+
+        logger.error(f"Failed to get healthy database pool after {max_retries} retries: {last_error}")
+        assert last_error is not None
+        raise last_error
     
     def get_detailed_stats(self) -> Dict[str, Any]:
         """Get detailed connection statistics and diagnostics."""
@@ -488,7 +538,6 @@ class DatabaseConnectionManager:
                 'connection_timeout': CONNECTION_TIMEOUT,
                 'query_timeout': QUERY_TIMEOUT,
             },
-            'performance_metrics': self._performance_monitor.get_metrics()
         }
     
     async def close(self) -> None:
@@ -509,6 +558,7 @@ class Database:
     """Enhanced database class with optimizations and caching."""
     
     _connection_manager: Optional[DatabaseConnectionManager] = None
+    _privacy_table_ensured: bool = False
     
     @classmethod
     def get_connection_manager(cls) -> DatabaseConnectionManager:
@@ -546,6 +596,7 @@ class Database:
         manager = cls.get_connection_manager()
         async with manager.get_connection() as conn:
             await conn.execute(CREATE_TABLES_SQL)
+            cls._privacy_table_ensured = True
             logger.info("Database tables initialized successfully")
 
     @classmethod
@@ -646,12 +697,12 @@ class Database:
             command_name: Optional[str] = message.text.split()[0][1:] if (message.text and message.text.startswith('/')) else None
 
             # Get reply information
-            replied_to_message_id: Optional[MessageId] = (
+            replied_to_message_id: Optional[int] = (
                 message.reply_to_message.message_id if (message.reply_to_message is not None) else None
             )
 
             # Convert the entire message object to JSON
-            raw_message: JSONDict = message.to_dict()
+            raw_message: Dict[str, Any] = message.to_dict()
 
             async with manager.get_connection() as conn:
                 await conn.execute("""
@@ -699,58 +750,10 @@ class Database:
             raise
 
     @classmethod
-    @database_operation("save_image_analysis")
-    async def save_image_analysis_as_message(
-        cls,
-        original_message: Message,
-        description: str,
-    ) -> None:
-        """Saves an image description as a new message entry in the database."""
-        manager = cls.get_connection_manager()
-
-        # Get the bot's own User object via get_me() and save it to the users table.
-        ext_bot = original_message.get_bot()
-        bot_user = await ext_bot.get_me()
-        await cls.save_user_info(bot_user)
-        
-        bot_user_id: UserId = bot_user.id
-        chat_id: ChatId = original_message.chat.id
-        
-        async with manager.get_connection() as conn:
-            # We use ON CONFLICT...DO UPDATE because the original message from the user
-            # already exists. We are overwriting it with the bot's analysis.
-            # This is a simplification. A better approach might be a separate table
-            # for metadata or using a new message_id.
-            await conn.execute("""
-                INSERT INTO messages (
-                    message_id, chat_id, user_id, timestamp, text,
-                    is_command, command_name, is_gpt_reply,
-                    replied_to_message_id
-                )
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-                ON CONFLICT (chat_id, message_id) DO UPDATE SET
-                text = EXCLUDED.text,
-                user_id = EXCLUDED.user_id,
-                is_gpt_reply = TRUE,
-                timestamp = EXCLUDED.timestamp
-            """,
-                original_message.message_id,
-                chat_id,
-                bot_user_id,
-                datetime.now(pytz.utc), # Use timezone-aware datetime
-                f"[IMAGE ANALYSIS]: {description}",
-                False, # is_command
-                None,  # command_name
-                True,  # is_gpt_reply
-                original_message.message_id
-            )
-            manager._connection_stats['queries_executed'] += 1
-
-    @classmethod
     @database_operation("get_analysis_cache")
     async def get_analysis_cache(
         cls, 
-        chat_id: ChatId, 
+        chat_id: int, 
         time_period: str, 
         message_content_hash: str, 
         ttl_seconds: int
@@ -787,7 +790,7 @@ class Database:
     @database_operation("set_analysis_cache")
     async def set_analysis_cache(
         cls, 
-        chat_id: ChatId, 
+        chat_id: int, 
         time_period: str, 
         message_content_hash: str, 
         result: str
@@ -819,7 +822,7 @@ class Database:
 
     @classmethod
     @database_operation("record_bot_event")
-    async def record_bot_event(cls, event_type: str, chat_id: ChatId, user_id: Optional[UserId] = None) -> None:
+    async def record_bot_event(cls, event_type: str, chat_id: int, user_id: Optional[int] = None) -> None:
         """Record an event and mirror it to D1 during the migration window."""
         manager = cls.get_connection_manager()
         async with manager.get_connection() as conn:
@@ -837,7 +840,7 @@ class Database:
     @database_operation("invalidate_analysis_cache")
     async def invalidate_analysis_cache(
         cls, 
-        chat_id: ChatId, 
+        chat_id: int, 
         time_period: Optional[str] = None
     ) -> None:
         """Invalidate cache for a chat (optionally for a specific period)."""
@@ -879,7 +882,7 @@ class Database:
 
     @classmethod
     @database_operation("get_recap_settings")
-    async def get_recap_settings(cls, chat_id: ChatId) -> Optional[Dict[str, Any]]:
+    async def get_recap_settings(cls, chat_id: int) -> Optional[Dict[str, Any]]:
         """Fetch a chat's recap settings, or None if it was never configured."""
         pool = await cls.get_pool()
         async with pool.acquire() as conn:
@@ -905,7 +908,7 @@ class Database:
     @database_operation("upsert_recap_settings")
     async def upsert_recap_settings(
         cls,
-        chat_id: ChatId,
+        chat_id: int,
         enabled: Optional[bool] = None,
         send_time: Optional[str] = None
     ) -> None:
@@ -953,7 +956,7 @@ class Database:
 
     @classmethod
     @database_operation("mark_recap_sent")
-    async def mark_recap_sent(cls, chat_id: ChatId, sent_date: date) -> bool:
+    async def mark_recap_sent(cls, chat_id: int, sent_date: date) -> bool:
         """
         Atomically claim the given (Kyiv) date as sent for a chat.
 
@@ -982,7 +985,7 @@ class Database:
 
     @classmethod
     @database_operation("release_recap_claim")
-    async def release_recap_claim(cls, chat_id: ChatId, sent_date: date) -> None:
+    async def release_recap_claim(cls, chat_id: int, sent_date: date) -> None:
         """Undo mark_recap_sent for a failed recap, so the chat can be claimed again."""
         pool = await cls.get_pool()
         async with pool.acquire() as conn:
@@ -1001,7 +1004,7 @@ class Database:
 
     @classmethod
     @database_operation("set_recap_pinned_message")
-    async def set_recap_pinned_message(cls, chat_id: ChatId, message_id: Optional[int]) -> None:
+    async def set_recap_pinned_message(cls, chat_id: int, message_id: Optional[int]) -> None:
         """Record which message is currently pinned as the chat's recap (or clear it with None)."""
         pool = await cls.get_pool()
         async with pool.acquire() as conn:
@@ -1036,12 +1039,18 @@ class Database:
     """
 
     @classmethod
+    async def _ensure_privacy_table(cls, conn: asyncpg.Connection) -> None:
+        if not cls._privacy_table_ensured:
+            await conn.execute(cls.PRIVACY_TABLE_SQL)
+            cls._privacy_table_ensured = True
+
+    @classmethod
     @database_operation("get_privacy_settings", raise_exception=True)
     async def get_privacy_settings(cls) -> List[Dict[str, Any]]:
-        """All private mode settings (creates the table on first use)."""
+        """All private mode settings (ensures the table once if initialize() hasn't run)."""
         pool = await cls.get_pool()
         async with pool.acquire() as conn:
-            await conn.execute(cls.PRIVACY_TABLE_SQL)
+            await cls._ensure_privacy_table(conn)
             rows = await conn.fetch(
                 "SELECT scope, target_id, enabled FROM privacy_settings"
             )
@@ -1055,7 +1064,7 @@ class Database:
             raise ValueError(f"Invalid privacy scope: {scope}")
         pool = await cls.get_pool()
         async with pool.acquire() as conn:
-            await conn.execute(cls.PRIVACY_TABLE_SQL)
+            await cls._ensure_privacy_table(conn)
             row = await conn.fetchrow(
                 """
                 INSERT INTO privacy_settings (scope, target_id, enabled)
@@ -1073,7 +1082,7 @@ class Database:
 
     @classmethod
     @database_operation("get_chat_info")
-    async def get_chat_info(cls, chat_id: ChatId) -> Optional[Dict[str, str]]:
+    async def get_chat_info(cls, chat_id: int) -> Optional[Dict[str, str]]:
         """Return the stored {'title', 'chat_type'} for a chat, or None if unknown."""
         pool = await cls.get_pool()
         async with pool.acquire() as conn:
@@ -1090,7 +1099,7 @@ class Database:
     @database_operation("get_recent_messages")
     async def get_recent_messages(
         cls,
-        chat_id: ChatId,
+        chat_id: int,
         limit: int = 50,
         include_commands: bool = True
     ) -> List[Dict[str, Any]]:
@@ -1131,8 +1140,8 @@ class Database:
     @database_operation("get_message_count")
     async def get_message_count(
         cls,
-        chat_id: ChatId,
-        user_id: Optional[UserId] = None,
+        chat_id: int,
+        user_id: Optional[int] = None,
         since: Optional[datetime] = None,
         text_filter: Optional[str] = None
     ) -> int:

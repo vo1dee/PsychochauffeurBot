@@ -25,7 +25,8 @@ from telegram import Update, Message, User, Chat, CallbackQuery, Bot
 from telegram.ext import CallbackContext, Application
 
 # Local imports
-from config.config_manager import ConfigManager
+from config_v2.compat import CompatConfigManager
+from config_v2.manager import ConfigManager as V2ConfigManager
 from modules.database import Database
 from modules.logger import general_logger, error_logger, chat_logger
 from modules.const import KYIV_TZ
@@ -342,20 +343,18 @@ async def test_database():
 # ============================================================================
 
 @pytest.fixture
-async def test_config_manager(temp_config_dir):
-    """Create a test configuration manager with temporary directories."""
-    config_manager = ConfigManager()
-    
-    # Override paths to use temporary directories
-    config_manager.base_dir = temp_config_dir.parent
-    config_manager.GLOBAL_CONFIG_DIR = temp_config_dir / "global"
-    config_manager.PRIVATE_CONFIG_DIR = temp_config_dir / "private"
-    config_manager.GROUP_CONFIG_DIR = temp_config_dir / "group"
-    config_manager.BACKUP_DIR = temp_config_dir / "backups"
-    config_manager.GLOBAL_CONFIG_FILE = config_manager.GLOBAL_CONFIG_DIR / "global_config.json"
-    
-    await config_manager.initialize()
-    return config_manager
+async def test_config_manager(temp_dir):
+    """Create a test configuration manager backed by a temporary config_v2 SQLite DB."""
+    import config_v2.manager as cfg_mgr_module
+
+    prev_instance = cfg_mgr_module._instance
+    db_path = str(temp_dir / "test_config.db")
+    mgr = await V2ConfigManager.create(db_path=db_path)
+    try:
+        yield CompatConfigManager()
+    finally:
+        await mgr.close()
+        cfg_mgr_module._instance = prev_instance
 
 
 @pytest.fixture

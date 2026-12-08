@@ -643,21 +643,28 @@ async def _location_params(city: str) -> Dict[str, Any]:
 class WeatherAPI:
     """Handler for OpenWeatherMap API interactions."""
 
-    BASE_URL = "http://api.openweathermap.org/data/2.5/weather"
-    FORECAST_URL = "http://api.openweathermap.org/data/2.5/forecast"
-    AIR_POLLUTION_URL = "http://api.openweathermap.org/data/2.5/air_pollution"
+    BASE_URL = "https://api.openweathermap.org/data/2.5/weather"
+    FORECAST_URL = "https://api.openweathermap.org/data/2.5/forecast"
+    AIR_POLLUTION_URL = "https://api.openweathermap.org/data/2.5/air_pollution"
+    _MAX_CACHE_ENTRIES = 256
 
     def __init__(self) -> None:
-        self.cache: Dict[str, Tuple[WeatherData, float]] = {}
-        self._forecast_cache: Dict[Tuple[float, float], Tuple[PressureTrend, float]] = {}
-        self._aq_cache: Dict[Tuple[float, float], Tuple[AirQualityData, float]] = {}
-        self._city_forecast_cache: Dict[str, Tuple[Dict[str, Any], float]] = {}
+        self.cache: "OrderedDict[str, Tuple[WeatherData, float]]" = OrderedDict()
+        self._forecast_cache: "OrderedDict[Tuple[float, float], Tuple[PressureTrend, float]]" = OrderedDict()
+        self._aq_cache: "OrderedDict[Tuple[float, float], Tuple[AirQualityData, float]]" = OrderedDict()
+        self._city_forecast_cache: "OrderedDict[str, Tuple[Dict[str, Any], float]]" = OrderedDict()
         self.api_key = Config.OPENWEATHER_API_KEY
         if self.api_key and len(self.api_key) > 4:
             general_logger.info(f"WeatherAPI initialized with key ending in '...{self.api_key[-4:]}'")
         else:
             error_logger.error("WeatherAPI initialized WITHOUT a valid API key.")
         self.client = httpx.AsyncClient()
+
+    def _cache_set(self, cache: "OrderedDict[Any, Any]", key: Any, value: Any) -> None:
+        cache[key] = value
+        cache.move_to_end(key)
+        while len(cache) > self._MAX_CACHE_ENTRIES:
+            cache.popitem(last=False)
 
     def _is_cache_valid(self, city: str) -> bool:
         if city not in self.cache:
@@ -680,6 +687,7 @@ class WeatherAPI:
     async def fetch_weather(self, city: str) -> Optional[WeatherData]:
         """Fetch weather data from OpenWeatherMap API."""
         if self._is_cache_valid(city):
+            self.cache.move_to_end(city)
             weather_data, _ = self.cache[city]
             general_logger.info(f"Using cached weather data for {city}")
             return weather_data
@@ -734,7 +742,7 @@ class WeatherAPI:
                 sunset=data.get("sys", {}).get("sunset", 0),
             )
 
-            self.cache[city] = (weather_data, time.time())
+            self._cache_set(self.cache, city, (weather_data, time.time()))
             general_logger.info(f"Cached fresh weather data for {city}")
             return weather_data
         except httpx.RequestError as e:
@@ -755,6 +763,7 @@ class WeatherAPI:
         cache_key = (round(lat, 2), round(lon, 2))
         cached = self._forecast_cache.get(cache_key)
         if cached and (time.time() - cached[1]) < CACHE_EXPIRATION:
+            self._forecast_cache.move_to_end(cache_key)
             return cached[0]
 
         try:
@@ -777,7 +786,7 @@ class WeatherAPI:
                 forecast_hpa=int(forecast_pressure),
                 delta_hpa=round(forecast_pressure - current_pressure, 1),
             )
-            self._forecast_cache[cache_key] = (trend, time.time())
+            self._cache_set(self._forecast_cache, cache_key, (trend, time.time()))
             return trend
         except Exception as e:
             error_logger.error(f"Error fetching pressure trend: {e}")
@@ -788,6 +797,7 @@ class WeatherAPI:
         cache_key = (round(lat, 2), round(lon, 2))
         cached = self._aq_cache.get(cache_key)
         if cached and (time.time() - cached[1]) < CACHE_EXPIRATION:
+            self._aq_cache.move_to_end(cache_key)
             return cached[0]
 
         try:
@@ -807,7 +817,7 @@ class WeatherAPI:
                 no2=float(components.get("no2", 0)),
                 o3=float(components.get("o3", 0)),
             )
-            self._aq_cache[cache_key] = (aq, time.time())
+            self._cache_set(self._aq_cache, cache_key, (aq, time.time()))
             return aq
         except Exception as e:
             error_logger.error(f"Error fetching air quality: {e}")
@@ -821,6 +831,7 @@ class WeatherAPI:
         """
         cached = self._city_forecast_cache.get(city)
         if cached and (time.time() - cached[1]) < CACHE_EXPIRATION:
+            self._city_forecast_cache.move_to_end(city)
             return cached[0]
 
         location = await _location_params(city)
@@ -837,7 +848,7 @@ class WeatherAPI:
             if str(data.get("cod")) != "200" or not data.get("list"):
                 error_logger.error(f"Forecast API error response for {translated_city}: {data}")
                 return None
-            self._city_forecast_cache[city] = (data, time.time())
+            self._cache_set(self._city_forecast_cache, city, (data, time.time()))
             return dict(data)
         except Exception as e:
             error_logger.error(f"Error fetching forecast for {translated_city}: {e}")
@@ -846,7 +857,16 @@ class WeatherAPI:
 
 T = TypeVar("T")
 
+_shared_weather_api: Optional[WeatherAPI] = None
 _active_handler: Optional["WeatherCommandHandler"] = None
+
+
+def get_weather_api() -> WeatherAPI:
+    """Return the shared WeatherAPI singleton (one HTTP client and bounded caches)."""
+    global _shared_weather_api
+    if _shared_weather_api is None:
+        _shared_weather_api = WeatherAPI()
+    return _shared_weather_api
 
 
 def get_weather_handler() -> "WeatherCommandHandler":
@@ -868,7 +888,7 @@ class WeatherCommandHandler:
 
     def __init__(self) -> None:
         global _active_handler
-        self.weather_api = WeatherAPI()
+        self.weather_api = get_weather_api()
         self.config_manager = get_shared_config_manager()
         from modules.geomagnetic import GeomagneticAPI
         self.geo_api = GeomagneticAPI()

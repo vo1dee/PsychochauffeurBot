@@ -30,6 +30,13 @@ class CompatConfigManager:
         """No-op — the real init happens in ConfigManager.create()."""
         pass
 
+    async def close(self) -> None:
+        """Close the underlying ConfigManager database connection."""
+        try:
+            await config_manager().close()
+        except AssertionError:
+            pass
+
     async def get_config(
         self,
         chat_id: Optional[str] = None,
@@ -48,8 +55,8 @@ class CompatConfigManager:
         """
         mgr = config_manager()
 
-        # Ensure chat exists in DB if we have info
-        if chat_id and chat_type and chat_id != "global":
+        # Ensure chat exists in DB if we have info (cached in ConfigManager to avoid per-read writes)
+        if create_if_missing and chat_id and chat_type and chat_id != "global":
             await mgr.ensure_chat(chat_id, chat_type, chat_name or "")
 
         effective_chat = str(chat_id) if chat_id else "global"
@@ -87,18 +94,6 @@ class CompatConfigManager:
             }
 
         return result
-
-    async def save_config(self, *args: Any, **kwargs: Any) -> None:
-        """No-op — old save_config is not needed, writes happen via set_value."""
-        pass
-
-    async def enable_custom_config(self, *args: Any, **kwargs: Any) -> None:
-        """No-op — custom config is always enabled in v2."""
-        pass
-
-    async def disable_custom_config(self, *args: Any, **kwargs: Any) -> None:
-        """No-op."""
-        pass
 
     async def enable_module(
         self,
@@ -145,14 +140,6 @@ class CompatConfigManager:
             "ttl": 86400,
         }
 
-    async def ensure_chat_dir(self, *args: Any, **kwargs: Any) -> None:
-        """No-op — no directories in v2."""
-        pass
-
-    async def ensure_dirs(self) -> None:
-        """No-op."""
-        pass
-
     async def create_new_chat_config(
         self,
         chat_id: str,
@@ -176,8 +163,3 @@ def get_shared_config_manager() -> CompatConfigManager:
     if _compat_instance is None:
         _compat_instance = CompatConfigManager()
     return _compat_instance
-
-
-def set_singleton(manager: Any) -> None:
-    """Compatibility shim — accepts but ignores the old ConfigManager."""
-    pass

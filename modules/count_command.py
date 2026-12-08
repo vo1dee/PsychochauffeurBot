@@ -150,11 +150,12 @@ async def missing_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     if not last_message:
         # Check if user has messages in other chats
         user_ids = [row['user_id'] for row in user_rows]
-        total_messages = await conn.fetchval("""
-            SELECT COUNT(*) 
-            FROM messages 
-            WHERE user_id = ANY($1::bigint[])
-        """, user_ids)
+        async with pool.acquire() as conn:
+            total_messages = await conn.fetchval("""
+                SELECT COUNT(*) 
+                FROM messages 
+                WHERE user_id = ANY($1::bigint[])
+            """, user_ids)
         
         if total_messages > 0:
             if update.message:

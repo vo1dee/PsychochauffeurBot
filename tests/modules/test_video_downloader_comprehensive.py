@@ -103,7 +103,8 @@ class TestVideoDownloaderServiceIntegration:
         mock_session.get = Mock(return_value=AsyncContextManagerMock(mock_file_response))
         
         # Mock the ClientSession constructor to return our async context manager
-        with patch('aiohttp.ClientSession') as mock_session_class:
+        with patch('aiohttp.ClientSession') as mock_session_class, \
+             patch('asyncio.sleep', new=AsyncMock()):
             mock_session_class.return_value = AsyncContextManagerMock(mock_session)
             
             # Mock file writing
@@ -135,7 +136,8 @@ class TestVideoDownloaderServiceIntegration:
         mock_session = AsyncMock()
         mock_session.post = Mock(return_value=AsyncContextManagerMock(mock_response))
         
-        with patch('aiohttp.ClientSession') as mock_session_class:
+        with patch('aiohttp.ClientSession') as mock_session_class, \
+             patch('asyncio.sleep', new=AsyncMock()):
             mock_session_class.return_value = AsyncContextManagerMock(mock_session)
             
             result = await self.downloader._download_from_service(test_url)
@@ -184,21 +186,21 @@ class TestVideoDownloaderYtDlpIntegration:
             with open(test_file_path, 'w') as f:
                 f.write("test video content")
             
-            with patch('os.listdir', return_value=["test_video.mp4"]):
-                with patch('os.path.getsize', return_value=1024):
-                    with patch.object(self.downloader, '_get_video_title', return_value="Test Title"):
-                        result = await self.downloader._download_tiktok_ytdlp(test_url)
-                        
-                        # Verify subprocess was called with correct arguments
-                        mock_subprocess.assert_called_once()
-                        call_args = mock_subprocess.call_args[0]
-                        
-                        assert call_args[0] == self.downloader.yt_dlp_path
-                        assert call_args[1] == test_url
-                        assert '-f' in call_args
-                        assert '-o' in call_args
-                        assert '--impersonate' in call_args
-                        # Don't assert on --no-warnings as it may not be present
+            with patch('os.listdir', return_value=["test_video.mp4"]), \
+                 patch('os.path.getsize', return_value=1024), \
+                 patch.object(self.downloader, '_get_video_title', return_value="Test Title"), \
+                 patch.object(self.downloader, '_fetch_tikwm_data', new=AsyncMock(return_value=None)):
+                result = await self.downloader._download_tiktok_ytdlp(test_url)
+                
+                # Verify subprocess was called with correct arguments
+                mock_subprocess.assert_called_once()
+                call_args = mock_subprocess.call_args[0]
+                
+                assert call_args[0] == self.downloader.yt_dlp_path
+                assert call_args[1] == test_url
+                assert '-f' in call_args
+                assert '-o' in call_args
+                assert '--impersonate' in call_args
     
     @async_test(timeout=15.0)
     async def test_tiktok_download_drops_impersonate_when_unavailable(self):
@@ -206,7 +208,8 @@ class TestVideoDownloaderYtDlpIntegration:
         test_url = "https://www.tiktok.com/@user/video/123456789"
         self.downloader._impersonation_available = False
 
-        with patch('asyncio.create_subprocess_exec') as mock_subprocess:
+        with patch('asyncio.create_subprocess_exec') as mock_subprocess, \
+             patch.object(self.downloader, '_fetch_tikwm_data', new=AsyncMock(return_value=None)):
             mock_process = AsyncMock()
             mock_process.communicate.return_value = (b"", b"")
             mock_process.returncode = 0
@@ -224,7 +227,8 @@ class TestVideoDownloaderYtDlpIntegration:
         """Test subprocess timeout handling."""
         test_url = "https://www.tiktok.com/@user/video/123456789"
         
-        with patch('asyncio.create_subprocess_exec') as mock_subprocess:
+        with patch('asyncio.create_subprocess_exec') as mock_subprocess, \
+             patch.object(self.downloader, '_fetch_tikwm_data', new=AsyncMock(return_value=None)):
             mock_process = AsyncMock()
             mock_process.communicate = AsyncMock(side_effect=asyncio.TimeoutError())
             mock_process.kill = AsyncMock()
@@ -234,8 +238,6 @@ class TestVideoDownloaderYtDlpIntegration:
             result = await self.downloader._download_tiktok_ytdlp(test_url)
             
             assert result == (None, None)
-            # The actual implementation might call terminate instead of kill, or might not call either
-            # Just verify that the result is None, None indicating timeout was handled
     
     @async_test(timeout=15.0)
     async def test_file_selection_largest_file(self):
@@ -337,7 +339,8 @@ class TestVideoDownloaderProgressTracking:
             AsyncContextManagerMock(mock_file_response)     # File download
         ])
         
-        with patch('aiohttp.ClientSession') as mock_session_class:
+        with patch('aiohttp.ClientSession') as mock_session_class, \
+             patch('asyncio.sleep', new=AsyncMock()):
             mock_session_class.return_value = AsyncContextManagerMock(mock_session)
             
             # Mock file writing
@@ -414,7 +417,8 @@ class TestVideoDownloaderProgressTracking:
         mock_session.post = Mock(return_value=AsyncContextManagerMock(mock_download_response))
         mock_session.get = Mock(return_value=AsyncContextManagerMock(mock_status_response))
         
-        with patch('aiohttp.ClientSession') as mock_session_class:
+        with patch('aiohttp.ClientSession') as mock_session_class, \
+             patch('asyncio.sleep', new=AsyncMock()):
             mock_session_class.return_value = AsyncContextManagerMock(mock_session)
             
             result = await self.downloader._download_from_service(test_url)
@@ -449,7 +453,8 @@ class TestVideoDownloaderProgressTracking:
         mock_session.post = Mock(return_value=AsyncContextManagerMock(mock_download_response))
         mock_session.get = Mock(return_value=AsyncContextManagerMock(mock_file_response))
         
-        with patch('aiohttp.ClientSession') as mock_session_class:
+        with patch('aiohttp.ClientSession') as mock_session_class, \
+             patch('asyncio.sleep', new=AsyncMock()):
             mock_session_class.return_value = AsyncContextManagerMock(mock_session)
             
             # Mock file writing
@@ -572,7 +577,8 @@ class TestVideoDownloaderErrorRecovery:
         mock_session = AsyncMock()
         mock_session.post = Mock(return_value=AsyncContextManagerMock(mock_response))
         
-        with patch('aiohttp.ClientSession') as mock_session_class:
+        with patch('aiohttp.ClientSession') as mock_session_class, \
+             patch('asyncio.sleep', new=AsyncMock()):
             mock_session_class.return_value = AsyncContextManagerMock(mock_session)
             
             result = await self.downloader._download_from_service(test_url)
@@ -721,21 +727,20 @@ class TestVideoDownloaderErrorRecovery:
                 with open(filepath, 'w') as f:
                     f.write("test content")
             
-            with patch('os.listdir', return_value=test_files):
-                with patch('os.remove') as mock_remove:
-                    result = await self.downloader._download_tiktok_ytdlp(test_url)
-                    
-                    assert result == (None, None)
-                    # Files should be cleaned up on error - check if remove was called
-                    # The actual implementation may or may not clean up files
-                    # So we just verify the result is None
+            with patch('os.listdir', return_value=test_files), \
+                 patch('os.remove') as mock_remove, \
+                 patch.object(self.downloader, '_fetch_tikwm_data', new=AsyncMock(return_value=None)):
+                result = await self.downloader._download_tiktok_ytdlp(test_url)
+                
+                assert result == (None, None)
     
     @async_test(timeout=15.0)
     async def test_download_timeout_with_process_termination(self):
         """Test download timeout with proper process termination."""
         test_url = "https://www.tiktok.com/@user/video/123456789"
         
-        with patch('asyncio.create_subprocess_exec') as mock_subprocess:
+        with patch('asyncio.create_subprocess_exec') as mock_subprocess, \
+             patch.object(self.downloader, '_fetch_tikwm_data', new=AsyncMock(return_value=None)):
             mock_process = AsyncMock()
             mock_process.communicate = AsyncMock(side_effect=asyncio.TimeoutError())
             mock_process.kill = AsyncMock()
@@ -745,8 +750,6 @@ class TestVideoDownloaderErrorRecovery:
             result = await self.downloader._download_tiktok_ytdlp(test_url)
             
             assert result == (None, None)
-            # The actual implementation might call terminate instead of kill, or might not call either
-            # Just verify that the result is None, None indicating timeout was handled
     
     @async_test(timeout=15.0)
     async def test_exception_handling_in_download_methods(self):

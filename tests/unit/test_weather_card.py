@@ -46,8 +46,12 @@ def make_weather(**overrides: Any) -> WeatherData:
 
 @pytest.fixture(autouse=True)
 def fixed_emoji():
+    weather_module._shared_weather_api = None
+    weather_module._active_handler = None
     with patch("modules.weather.get_weather_emoji", AsyncMock(return_value="☁️")):
         yield
+    weather_module._shared_weather_api = None
+    weather_module._active_handler = None
 
 
 def button_texts(markup: Any) -> List[str]:

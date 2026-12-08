@@ -18,9 +18,9 @@ import pytest
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..')))
 
 from modules.utils import (
-    extract_urls, ensure_directory, init_directories, 
-    remove_links, country_code_to_emoji, get_weather_emoji,
-    get_feels_like_emoji, get_city_translation, get_humidity_emoji
+    extract_urls, ensure_directory,
+    country_code_to_emoji, get_weather_emoji,
+    get_city_translation
 )
 from modules.file_manager import ensure_csv_headers, save_user_location
 from modules.utils import get_last_used_city
@@ -33,6 +33,15 @@ def _real_weather(city: str = "Kyiv") -> WeatherData:
         temperature=3.4, feels_like=-1.2, humidity=80, pressure=1012,
         lat=50.4501, lon=30.5234, timezone_offset=7200, local_time=1700000000,
     )
+
+
+@pytest.fixture(autouse=True)
+def empty_weather_config():
+    """No chat config store in tests: weather helpers fall back to the constants in modules.const."""
+    manager = MagicMock()
+    manager.get_config = AsyncMock(return_value={})
+    with patch('modules.weather.get_shared_config_manager', return_value=manager):
+        yield manager
 
 
 class TestBot(unittest.IsolatedAsyncioTestCase):
@@ -260,32 +269,6 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
 
 
 # Additional tests for core utilities
-    def test_remove_links(self) -> None:
-        """Test removing URLs from text."""
-        # Test with multiple URLs
-        text = "Check out https://example.com and http://test.com for more info."
-        result = remove_links(text)
-        self.assertTrue("Check out" in result)
-        self.assertTrue("for more info" in result)
-        self.assertNotIn("https://example.com", result)
-        self.assertNotIn("http://test.com", result)
-        
-        # Test with no URLs
-        text = "Plain text with no URLs"
-        self.assertEqual(remove_links(text), text)
-        
-        # Test with URL at the beginning
-        text = "https://example.com is a great website."
-        result = remove_links(text)
-        self.assertNotIn("https://example.com", result)
-        self.assertTrue("great website" in result)
-        
-        # Test with URL at the end
-        text = "Visit our website at https://example.com"
-        result = remove_links(text)
-        self.assertTrue("Visit our website at" in result)
-        self.assertNotIn("https://example.com", result)
-
     def test_country_code_to_emoji(self) -> None:
         """Test conversion of country codes to emoji flags."""
         # Test common country codes
@@ -305,19 +288,6 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
         emoji = await get_weather_emoji(weather_code)
         # The function returns emoji for ranges, so 800 is in range(800, 801) which maps to '☀️'
         self.assertEqual(emoji, '☀️')
-
-    async def test_get_feels_like_emoji(self) -> None:
-        """Test getting feels like emoji based on temperature."""
-        temp = 25  # Warm temperature
-        emoji = await get_feels_like_emoji(temp)
-        # Temperature 25 is in range(20, 30) which maps to '😎'
-        self.assertEqual(emoji, '😎')
-
-    async def test_get_humidity_emoji(self) -> None:
-        """Test getting humidity emoji based on humidity."""
-        humidity = 50  # Comfortable humidity
-        emoji = await get_humidity_emoji(humidity)
-        self.assertEqual(emoji, '😊')
 
     async def test_get_city_translation(self) -> None:
         """Test city name translation."""
@@ -349,22 +319,6 @@ class TestBot(unittest.IsolatedAsyncioTestCase):
             # Test with existing directory (should not raise error)
             ensure_directory(test_dir)
             self.assertTrue(os.path.exists(test_dir))
-
-    def test_init_directories(self) -> None:
-        """Test initialization of required directories."""
-        with patch('modules.utils.ensure_directory') as mock_ensure_directory, \
-             patch('modules.utils.ensure_directory_permissions') as mock_ensure_permissions:
-            init_directories()
-            
-            # Should call ensure_directory for each required directory
-            self.assertEqual(mock_ensure_directory.call_count, 4)
-            self.assertEqual(mock_ensure_permissions.call_count, 4)
-            
-            # Check specific calls are made (without verifying exact paths)
-            self.assertTrue(mock_ensure_directory.called)
-            self.assertTrue(mock_ensure_permissions.called)
-            self.assertEqual(len(mock_ensure_directory.call_args_list), 4)
-            self.assertEqual(len(mock_ensure_permissions.call_args_list), 4)
 
     def test_weather_data_formatting(self) -> None:
         """Test weather data formatting and advice generation."""

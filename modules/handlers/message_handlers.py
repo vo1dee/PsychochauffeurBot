@@ -1,18 +1,17 @@
 """
 Message handlers for different types of messages.
 
-Contains handlers for text, photo, sticker, location, and voice messages.
+Contains handlers for text, sticker, location, and voice messages.
 """
 
 import asyncio
-import hashlib
 import logging
-from typing import Dict, List, Optional, Any, Tuple
+from typing import Any, List, Optional
 from urllib.parse import urlparse
 
-from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram import Update
 from telegram.constants import ChatAction
-from telegram.ext import ContextTypes, Application
+from telegram.ext import ContextTypes
 
 # Service registry will be accessed through context
 from modules import privacy
@@ -26,21 +25,11 @@ from modules.message_processor import (
     process_message_content,
     should_restrict_user,
 )
-from modules.gpt import gpt_response, handle_photo_analysis as _handle_photo
+from modules.gpt import gpt_response
 from modules.chat_action import chat_action as _chat_action
-from modules.keyboards import get_language_keyboard
-from modules.speechmatics import (
-    transcribe_telegram_voice,
-    SpeechmaticsLanguageNotExpected,
-    SpeechmaticsRussianDetected,
-    SpeechmaticsNoSpeechDetected,
-)
-from modules.utils import extract_urls
+from modules.url_processor import extract_urls
 
 logger = logging.getLogger(__name__)
-
-# Global persistent mapping for file_id hashes
-file_id_hash_map: Dict[str, str] = {}
 
 
 def is_private_auto_download_url(url: str) -> bool:
@@ -247,8 +236,6 @@ async def handle_random_gpt_response(
 ) -> None:
     """Handle random GPT responses in group chats."""
     # Block random GPT response if message contains any link
-    from modules.url_processor import extract_urls
-
     if extract_urls(message_text):
         return
 
@@ -440,13 +427,6 @@ async def construct_and_send_message(
         raise
 
 
-async def handle_photo_analysis(
-    update: Update, context: ContextTypes.DEFAULT_TYPE
-) -> None:
-    """Handle photo messages."""
-    await _handle_photo(update, context)
-
-
 async def handle_sticker(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Handle sticker messages."""
     if not update.message or not update.message.sticker:
@@ -507,20 +487,16 @@ async def handle_voice_or_video_note(
     update: Update, context: ContextTypes.DEFAULT_TYPE
 ) -> None:
     """Handle voice and video note messages."""
-    if not update.effective_chat:
+    if not update.effective_chat or not update.message:
         return
-    chat_id = str(update.effective_chat.id)
-    chat_type = update.effective_chat.type
 
     try:
-        # Get service registry from bot application
         service_registry = None
         if (
             hasattr(context, "application")
             and context.application
             and hasattr(context.application, "bot_data")
         ):
-            # Type annotation to help mypy understand the context structure
             app: Any = context.application
             if hasattr(app, "bot_data"):
                 service_registry = app.bot_data.get("service_registry")
@@ -529,97 +505,15 @@ async def handle_voice_or_video_note(
             logger.warning("Service registry not available in context")
             return
 
-        # Check if we have a speech recognition service available
-        if service_registry.is_registered("speech_recognition_service"):
-            speech_service = service_registry.get_service("speech_recognition_service")
-            if (
-                hasattr(speech_service, "handle_voice_message")
-                and update.message
-                and update.message.voice
-            ):
-                await speech_service.handle_voice_message(update, context)
-                return
-            elif (
-                hasattr(speech_service, "handle_video_note")
-                and update.message
-                and update.message.video_note
-            ):
-                await speech_service.handle_video_note(update, context)
-                return
+        if not service_registry.is_registered("speech_recognition_service"):
+            logger.warning("speech_recognition_service is not registered")
+            return
 
-        # Fallback to direct config manager access if speech service not available
-        if service_registry.is_registered("config_manager"):
-            config_manager = service_registry.get_service("config_manager")
-            speech_config = await get_speech_config(chat_id, chat_type, config_manager)
-
-            if not speech_config.get("enabled", False):
-                return
-
-            if not update.message:
-                return
-            message = update.message
-            if not message.from_user:
-                return
-            user = message.from_user
-            file_id = None
-
-            if message.voice:
-                file_id = message.voice.file_id
-            elif message.video_note:
-                file_id = message.video_note.file_id
-            else:
-                return
-
-            # Send the speech recognition button
-            await send_speech_recognition_button(update, context)
-        else:
-            logger.warning(
-                "Neither speech_recognition_service nor config_manager is registered"
-            )
-        logger.info(f"Available services: {service_registry.get_registered_services()}")
+        speech_service = service_registry.get_service("speech_recognition_service")
+        if update.message.voice:
+            await speech_service.handle_voice_message(update, context)
+        elif update.message.video_note:
+            await speech_service.handle_video_note(update, context)
 
     except Exception as e:
         error_logger.error(f"Error in handle_voice_or_video_note: {e}", exc_info=True)
-
-
-async def get_speech_config(
-    chat_id: str, chat_type: str, config_manager: Any
-) -> Dict[str, Any]:
-    """Get speech configuration for a chat."""
-    config = await config_manager.get_config(chat_id, chat_type)
-    result = config.get("config_modules", {}).get("speechmatics", {})
-    return result  # type: ignore[no-any-return]
-
-
-async def send_speech_recognition_button(
-    update: Update, context: ContextTypes.DEFAULT_TYPE
-) -> None:
-    """Send a speech recognition button as a reply to a voice message."""
-    message = update.message
-    if not message or (not message.voice and not message.video_note):
-        return
-
-    # Fix: Check for None before accessing attributes
-    if message.voice is not None:
-        file_id = message.voice.file_id
-    elif message.video_note is not None:
-        file_id = message.video_note.file_id
-    else:
-        return
-    file_hash = hashlib.md5(file_id.encode()).hexdigest()[:16]
-
-    # Store file_id for callback lookup
-    file_id_hash_map[file_hash] = file_id
-    logger.debug(f"Added file_id_hash_map entry: {file_hash} -> {file_id}")
-
-    keyboard = InlineKeyboardMarkup(
-        [
-            [
-                InlineKeyboardButton(
-                    "🎤 Recognize Speech", callback_data=f"speechrec_{file_hash}"
-                )
-            ]
-        ]
-    )
-
-    await message.reply_text("🎤 Tap to recognize speech", reply_markup=keyboard)

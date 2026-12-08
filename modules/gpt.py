@@ -7,35 +7,27 @@ import os
 import re
 from datetime import datetime
 from typing import Optional, List, Dict, Any, Union, Callable, Awaitable, Tuple
-import base64
-from io import BytesIO
 import hashlib
 
 # Third-party imports
-from PIL import Image
 import httpx
 import pytz
 from telegram import Update, ReactionTypeEmoji
 from telegram.constants import ReactionEmoji
 from telegram.error import BadRequest, TelegramError
-from telegram.ext import CallbackContext
-from typing import Any
-from telegram.ext import ContextTypes
-from openai import AsyncOpenAI
+from telegram.ext import CallbackContext, ContextTypes
 
 # Local module imports
 from .database import Database
 from .chat_streamer import chat_streamer
-from .shared_constants import GPTConstants
 from modules import privacy
 from modules.const import (
     Config
 )
-from modules.diagnostics import run_api_diagnostics
 from modules.url_processor import send_aliexpress_sticker_if_needed
 from modules.telegram_markdown import markdown_to_telegram_html, strip_markdown
-from modules.logger import general_logger, error_logger, get_daily_log_path, chat_logger
-from modules.error_handler import ErrorHandler, ErrorCategory, ErrorSeverity
+from modules.logger import general_logger, error_logger, chat_logger
+from modules.error_handler import ErrorHandler
 from config_v2.compat import get_shared_config_manager
 from modules.weather_tool import (
     WEATHER_TOOL,
@@ -69,28 +61,17 @@ from modules.chat_analysis import (
 )
 
 
-# Constants - now imported from shared_constants
-MAX_IMAGE_SIZE = GPTConstants.MAX_IMAGE_SIZE
-IMAGE_COMPRESSION_QUALITY = GPTConstants.IMAGE_COMPRESSION_QUALITY
-GPT_MODEL_TEXT = GPTConstants.GPT_MODEL_TEXT
-GPT_MODEL_VISION = GPTConstants.GPT_MODEL_VISION
-GPT_MODEL_IMAGE = GPTConstants.GPT_MODEL_IMAGE
-KYIV_TZ = pytz.timezone(GPTConstants.KYIV_TZ)
-DEFAULT_MAX_TOKENS = GPTConstants.DEFAULT_MAX_TOKENS
-SUMMARY_MAX_TOKENS = GPTConstants.SUMMARY_MAX_TOKENS
-CONTEXT_MESSAGES_COUNT = GPTConstants.CONTEXT_MESSAGES_COUNT
-MAX_TELEGRAM_MESSAGE_LENGTH = GPTConstants.MAX_TELEGRAM_MESSAGE_LENGTH
-MAX_SYSTEM_PROMPT_LENGTH = GPTConstants.MAX_SYSTEM_PROMPT_LENGTH
+# GPT constants
+GPT_MODEL_TEXT = "openai/gpt-4o-mini"
+KYIV_TZ = pytz.timezone("Europe/Kiev")
+DEFAULT_MAX_TOKENS = 666
+SUMMARY_MAX_TOKENS = 1024
+CONTEXT_MESSAGES_COUNT = 3
+MAX_TELEGRAM_MESSAGE_LENGTH = 4096
+MAX_SYSTEM_PROMPT_LENGTH = 1000
 
 # Default prompts for fallback
 DEFAULT_PROMPTS = {
-    "image_analysis": """
-        You are an assistant that provides brief, accurate descriptions of images. 
-        Describe the main elements in 2-3 concise sentences.
-        Focus on objects, people, settings, actions, and context.
-        Do not speculate beyond what is clearly visible.
-        Keep descriptions factual and objective.
-    """,
     "gpt_summary": "Summarize the given text concisely while preserving key information.",
     "command": """You are a helpful assistant answering one-off questions.
     Give a concise, direct answer: 1-3 short sentences or a brief list.
@@ -157,10 +138,6 @@ MAX_TOOL_ROUNDS = 3
 
 # OpenRouter specific settings (from first implementation)
 USE_OPENROUTER = bool(Config.OPENROUTER_BASE_URL)  # Only use if defined
-
-# Cache for network diagnostic results
-last_diagnostic_result: Optional[Any] = None
-last_diagnostic_time = datetime.min
 
 class OpenAIAsyncClient:
     def __init__(self, api_key: str, base_url: str) -> None:
@@ -288,156 +265,6 @@ async def get_system_prompt(response_type: str, chat_config: Dict[str, Any]) -> 
     except Exception as e:
         error_logger.error(f"Error getting system prompt for {response_type}: {e}")
         return DEFAULT_PROMPTS.get(response_type, DEFAULT_PROMPTS["command"])
-
-async def ensure_api_connectivity() -> str:
-    """
-    Check and diagnose API connectivity, with caching to prevent excessive checks.
-    
-    Returns:
-        str: Diagnostic result message
-    """
-    global last_diagnostic_result, last_diagnostic_time
-    
-    # Only run diagnostics if we haven't done so in the last 5 minutes or last check failed
-    now = datetime.now()
-    needs_check = (
-        last_diagnostic_result is None or
-        (now - last_diagnostic_time).total_seconds() > 300 or
-        (isinstance(last_diagnostic_result, dict) and last_diagnostic_result.get("status") in [
-            "No internet connectivity", 
-            "DNS resolution issues", 
-            "API endpoint unreachable"
-        ])
-    )
-    
-    if needs_check:
-        api_endpoint = Config.OPENROUTER_BASE_URL if USE_OPENROUTER else "https://api.openai.com/v1"
-        last_diagnostic_result = await run_api_diagnostics(api_endpoint)
-        last_diagnostic_time = now
-    
-    if isinstance(last_diagnostic_result, dict):
-        return str(last_diagnostic_result.get("status", "Unknown status"))
-    return str(last_diagnostic_result) if last_diagnostic_result else "No diagnostic result"
-
-
-async def optimize_image(image_bytes: bytes) -> bytes:
-    """
-    Resize and compress an image to optimize for API calls.
-    
-    Args:
-        image_bytes: Raw image bytes
-        
-    Returns:
-        bytes: Optimized image bytes
-    """
-    # Open the image
-    img: Image.Image = Image.open(BytesIO(image_bytes))
-    
-    # Resize if needed
-    if max(img.size) > MAX_IMAGE_SIZE[0] or max(img.size) > MAX_IMAGE_SIZE[1]:
-        ratio = max(MAX_IMAGE_SIZE[0] / max(img.size), MAX_IMAGE_SIZE[1] / max(img.size))
-        new_size = (int(img.size[0] * ratio), int(img.size[1] * ratio))
-        img = img.resize(new_size, Image.Resampling.LANCZOS)
-    
-    # Save with compression
-    buffer = BytesIO()
-    img.save(buffer, format="JPEG", quality=IMAGE_COMPRESSION_QUALITY)
-    buffer.seek(0)
-    
-    return buffer.getvalue()
-
-
-async def analyze_image(
-    image_bytes: bytes, 
-    update: Optional[Update] = None, 
-    context: Optional[CallbackContext[Any, Any, Any, Any]] = None, 
-    return_text: bool = False
-) -> str:
-    """
-    Analyze an image using GPT-4o-mini and log a brief description to chat logs.
-    
-    Args:
-        image_bytes: Raw image bytes
-        update: Telegram update object
-        context: Telegram callback context
-        return_text: Whether to return the description text
-        
-    Returns:
-        str: Image description
-    """
-    try:
-        # Optimize the image
-        optimized_image = await optimize_image(image_bytes)
-        
-        # Encode image to base64
-        base64_image = base64.b64encode(optimized_image).decode('utf-8')
-        
-        # Get chat-specific configuration for system prompt and model
-        system_prompt = DEFAULT_PROMPTS["image_analysis"]  # Default fallback
-        model = GPT_MODEL_TEXT  # Default fallback
-        if update and update.effective_chat:
-            chat_id = str(update.effective_chat.id)
-            chat_type = update.effective_chat.type
-            chat_title = update.effective_chat.title
-            try:
-                chat_config = await get_shared_config_manager().get_config(chat_id, chat_type, chat_name=chat_title)
-                system_prompt = await get_system_prompt("image_analysis", chat_config)
-                # Get model from config
-                gpt_module = chat_config.get("config_modules", {}).get("gpt", {})
-                response_settings = gpt_module.get("overrides", {}).get("image_analysis", {})
-                model = response_settings.get("model", GPT_MODEL_TEXT)
-            except Exception as e:
-                error_logger.error(f"Failed to load chat config for image analysis: {e}")
-
-        # Call GPT with the image using image_analysis response type
-        response = await client.chat.completions.create(
-            model=model,
-            messages=[
-                {
-                    "role": "system", 
-                    "content": system_prompt
-                },
-                {
-                    "role": "user", 
-                    "content": [
-                        {"type": "text", "text": "What's in this image? Please describe briefly in 2-3 sentences."},
-                        {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{base64_image}"}}
-                    ]
-                }
-            ],
-            max_tokens=150,
-            temperature=0.2
-        )
-        
-        description = sanitize_response_text(response["choices"][0]["message"]["content"])
-        
-        # Log the description if update is provided
-        if update and update.effective_chat:
-            chat_id = str(update.effective_chat.id)
-            user_id = update.message.from_user.id if update.message and update.message.from_user else "unknown"
-            username = update.message.from_user.username if update.message and update.message.from_user and update.message.from_user.username else f"ID:{user_id}" 
-            
-            # Add a prefix to make it clear this is an image description in the logs
-            log_description = f"[IMAGE DESCRIPTION]: {description}"
-            
-            # Log to chat_logger so it appears in chat logs
-            chat_logger.info(
-                log_description,
-                extra={
-                    'chat_id': chat_id, 
-                    'chattitle': update.effective_chat.title if update.effective_chat and update.effective_chat.title else f"Private_{chat_id}", 
-                    'chat_type': chat_type,
-                    'username': username
-                }
-            )
-            
-            general_logger.info(f"Logged image description for user {username} in chat {chat_id}")
-        
-        return str(description) if description else "No description available"
-        
-    except Exception as e:
-        await handle_error(e, update, return_text=False)
-        return "Error analyzing image."
 
 
 # Response types that keep a running conversation (reply threads + recent chat context)
@@ -829,7 +656,7 @@ async def get_context_messages(
     messages: List[Dict[str, str]] = []
 
     # Response types that are purely functional commands and should not use conversation context
-    NO_CONTEXT_TYPES = {"weather", "headache_risk", "summary", "gpt_summary", "analyze", "image_analysis"}
+    NO_CONTEXT_TYPES = {"weather", "headache_risk", "summary", "gpt_summary", "analyze"}
     if response_type in NO_CONTEXT_TYPES:
         return messages
 
@@ -929,31 +756,6 @@ async def get_context_messages(
     return messages
 
 
-async def get_chat_context(update: Optional[Update]) -> str:
-    """
-    Get recent chat messages as context for GPT requests.
-    Retrieves the last CONTEXT_MESSAGES_COUNT messages from the chat log.
-    
-    Args:
-        update: Telegram update object
-        
-    Returns:
-        str: Recent chat messages concatenated
-    """
-    chat_id = "unknown"
-    last_messages: List[str] = []
-    
-    if update and hasattr(update, 'effective_chat') and update.effective_chat:
-        chat_id = str(update.effective_chat.id)
-        log_path = get_daily_log_path(chat_id)
-        if os.path.exists(log_path):
-            with open(log_path, 'r', encoding='utf-8') as f:
-                # Get the last N messages from the log file
-                last_messages = f.readlines()[-CONTEXT_MESSAGES_COUNT:]
-
-    return ' '.join(last_messages)
-
-
 async def verify_api_key() -> bool:
     """
     Verify that the API key is properly configured.
@@ -965,23 +767,6 @@ async def verify_api_key() -> bool:
         error_logger.error("Invalid or missing API key")
         return False
     return True
-
-
-async def verify_connectivity() -> str:
-    """
-    Verify internet connectivity.
-    
-    Returns:
-        str: Connectivity status message
-    """
-    try:
-        import socket
-        socket.create_connection(("1.1.1.1", 53), timeout=3)
-        general_logger.info("Internet connection verified")
-        return "Connected"
-    except OSError:
-        general_logger.warning("Internet connectivity issue detected")
-        return "No connectivity"
 
 
 async def check_api_health() -> bool:
@@ -1047,13 +832,18 @@ async def _complete_with_tools(
             "content": message.get("content"),
             "tool_calls": tool_calls,
         })
-        for tool_call in tool_calls:
+
+        async def _run_tool_call(tool_call: Dict[str, Any]) -> Dict[str, Any]:
             extra = extra_tools.get(tool_call.get("function", {}).get("name"))
-            messages.append({
+            content = await (extra[1](tool_call) if extra else execute_tool_call(tool_call))
+            return {
                 "role": "tool",
                 "tool_call_id": tool_call.get("id"),
-                "content": await (extra[1](tool_call) if extra else execute_tool_call(tool_call)),
-            })
+                "content": content,
+            }
+
+        tool_results = await asyncio.gather(*(_run_tool_call(tc) for tc in tool_calls))
+        messages.extend(tool_results)
     else:
         # Out of tool rounds: tools stay declared (the history references them)
         # but the model must answer from the results it already has.
@@ -1384,52 +1174,6 @@ async def ask_gpt_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     await gpt_response(update, context, response_type="command", message_text_override=prompt, recent_chat=recent_chat)
 
 
-async def answer_from_gpt(
-    prompt: str, 
-    update: Optional[Update] = None, 
-    context: Optional[CallbackContext[Any, Any, Any, Any]] = None,  
-    return_text: bool = False
-) -> Optional[str]:
-    """
-    Ask GPT for a response. Alias for gpt_response.
-    
-    Args:
-        prompt: User prompt
-        update: Telegram update object
-        context: Telegram callback context
-        return_text: Whether to return the response text
-        
-    Returns:
-        Optional[str]: GPT response if return_text is True, otherwise None
-    """
-    if not update or not context:
-        if return_text:
-            # For testing purposes, create a minimal mock response
-            try:
-                # Get API key from config
-                global_config = await get_shared_config_manager().get_config("global", "global")
-                api_key = global_config.get("config_modules", {}).get("gpt", {}).get("api_key")
-                
-                if not api_key:
-                    return None
-                
-                client = AsyncOpenAI(api_key=api_key)
-                response = await client.chat.completions.create(
-                    model="gpt-3.5-turbo",
-                    messages=[{"role": "user", "content": prompt}],
-                    max_tokens=150
-                )
-                
-                return str(response.choices[0].message.content)
-            except Exception:
-                return None
-        return None
-        
-    # Call gpt_response with the new signature
-    result = await gpt_response(update, context, response_type="command", return_text=return_text)
-    return result if return_text else None
-
-
 async def log_user_response(update: Update, response_text: str) -> None:
     """
     Send a GPT response to the user and log it.
@@ -1458,33 +1202,14 @@ async def handle_error(
         update: Telegram update object (optional)
         return_text: Whether to return text instead of sending a message
     """
-    # Telegram failed to deliver our reply (bad formatting, rate limit, Telegram outage):
-    # the GPT API answered fine, so network diagnostics would point at the wrong cause.
     if isinstance(e, TelegramError):
-        diagnosis = "Telegram send error"
-    else:
-        diagnosis = await ensure_api_connectivity()
-
-    # Determine feedback message based on diagnosis
-    if diagnosis == "Telegram send error":
         feedback_message = "Вибачте, не вдалося надіслати відповідь. Спробуйте ще раз."
-    elif diagnosis == "No internet connectivity":
-        feedback_message = "Вибачте, відсутнє з'єднання з Інтернетом. Спробуйте пізніше."
-    elif diagnosis == "DNS resolution issues":
-        feedback_message = "Вибачте, проблема з DNS-розпізнаванням. Спробуйте пізніше."
-    elif diagnosis == "API endpoint unreachable":
-        feedback_message = "Вибачте, сервіс GPT тимчасово недоступний. Спробуйте пізнише."
+    elif isinstance(e, (httpx.ConnectError, httpx.ConnectTimeout)):
+        feedback_message = "Вибачте, сервіс GPT тимчасово недоступний. Спробуйте пізніше."
+    elif isinstance(e, httpx.TimeoutException):
+        feedback_message = "Вибачте, сервіс GPT не відповів вчасно. Спробуйте пізніше."
     else:
-        feedback_message = "Вибачте, помилка з'єднання з сервісом GPT. Спробуйте пізнише."
-    
-    # Create context with relevant information
-    context = {
-        "function": "gpt_response",
-        "return_text": return_text,
-        "user_id": update.effective_user.id if update and hasattr(update, 'effective_user') and update.effective_user else None,
-        "chat_id": update.effective_chat.id if update and hasattr(update, 'effective_chat') and update.effective_chat else None,
-        "error_diagnostic": diagnosis,
-    }
+        feedback_message = "Вибачте, помилка з'єднання з сервісом GPT. Спробуйте пізніше."
 
     # Handle the error with our standardized system
     await ErrorHandler.handle_error(
@@ -1742,8 +1467,8 @@ async def analyze_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
                     
                     general_logger.info(f"Analyzing period {start_date} to {end_date} for chat {chat_id}")
                     messages = await get_messages_for_chat_date_period(
-                        int(chat_id) if isinstance(chat_id, (int, str)) and str(chat_id).isdigit() else 0, 
-                        start_date, 
+                        chat_id,
+                        start_date,
                         end_date
                     )
                     date_str = f"період {DateParser.format_date_for_display(start_date)} - {DateParser.format_date_for_display(end_date)}"
@@ -1785,15 +1510,10 @@ async def analyze_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
                 try:
                     # Use DateParser for flexible date parsing
                     target_date = DateParser.parse_date(args[1])
-                    
-                    # Ensure chat_id is passed as is, don't convert to 0 if not a number
-                    chat_id_to_use = chat_id
-                    if isinstance(chat_id, (int, str)) and str(chat_id).isdigit():
-                        chat_id_to_use = int(chat_id)
-                        
-                    general_logger.info(f"Analyzing date {target_date} for chat {chat_id_to_use}")
+
+                    general_logger.info(f"Analyzing date {target_date} for chat {chat_id}")
                     messages = await get_messages_for_chat_single_date(
-                        chat_id_to_use,
+                        chat_id,
                         target_date
                     )
                     date_str = DateParser.format_date_for_display(target_date)
@@ -1983,51 +1703,7 @@ async def initialize_gpt() -> None:
     """Initialize GPT module."""
     await get_shared_config_manager().initialize()
 
-async def handle_photo_analysis(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """
-    Automatically analyzes any photo sent to the chat if enabled in configuration.
-    Logs the description to the database and text logs silently.
-    """
-    if not update.message or not update.effective_chat:
-        return
 
-    try:
-        # Get chat configuration
-        chat_id = str(update.effective_chat.id)
-        chat_type = update.effective_chat.type
-        chat_title = update.effective_chat.title if update.effective_chat else None
-        chat_config = await get_shared_config_manager().get_config(chat_id, chat_type, chat_name=chat_title)
-
-        # Check if image analysis is enabled for this chat
-        # Default to False if image_analysis config is missing or not explicitly enabled
-        image_analysis_config = chat_config.get("config_modules", {}).get("gpt", {}).get("overrides", {}).get("image_analysis", {})
-        if not image_analysis_config or not image_analysis_config.get("enabled", False):
-            general_logger.info(f"Image analysis is disabled for chat {chat_id} (missing or not enabled in config), skipping photo analysis")
-            return
-
-        # Get the highest resolution photo
-        photo = update.message.photo[-1]
-        
-        # Download the photo
-        photo_file = await photo.get_file()
-        image_bytes = await photo_file.download_as_bytearray()
-
-        general_logger.info(f"Automatically analyzing photo in chat {chat_id}")
-
-        # Analyze the image (this also logs to the .txt file)
-        description = await analyze_image(bytes(image_bytes), update, context)
-
-        # Save the description to the database, linked to the original message
-        await Database.save_image_analysis_as_message(update.message, description)
-        
-        general_logger.info(f"Successfully saved image analysis for chat {chat_id}")
-
-    except Exception as e:
-        # Log the error, but do not notify the user to keep it silent
-        error_logger.error(f"Error during automatic photo analysis: {e}", exc_info=True)
-
-# Add this at the end of the file
 __all__ = [
-    'gpt_response', 'ask_gpt_command', 'answer_from_gpt', 'analyze_image', 
-    'analyze_command', 'initialize_gpt', 'handle_photo_analysis'
+    'gpt_response', 'ask_gpt_command', 'analyze_command', 'initialize_gpt'
 ]

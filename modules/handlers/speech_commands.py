@@ -5,9 +5,9 @@ Contains handlers for speech-related functionality.
 """
 
 import logging
-from typing import Any, Dict, Optional
-from telegram import Update, Chat, User
-from telegram.ext import ContextTypes, Application
+from typing import Any, Dict
+from telegram import Update
+from telegram.ext import ContextTypes
 
 # Service registry will be accessed through context
 
@@ -22,7 +22,6 @@ async def speech_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     chat_type = update.effective_chat.type
     if not update.effective_user:
         return
-    user_id = update.effective_user.id
     args = context.args if hasattr(context, 'args') else []
     
     # Get service registry from bot application
@@ -43,37 +42,22 @@ async def speech_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     config_manager = service_registry.get_service('config_manager')
     
     speech_config = await get_speech_config(chat_id, chat_type, config_manager)
-    
-    # Ensure 'overrides' exists in config before updating
-    if 'overrides' not in speech_config:
-        speech_config['overrides'] = {}
-        # Save the updated config immediately
-        config = await config_manager.get_config(chat_id, chat_type)
-        # Ensure config_modules exists
-        if 'config_modules' not in config:
-            config['config_modules'] = {}
-        config['config_modules']['speechmatics'] = speech_config
-        await config_manager.save_config(config, chat_id, chat_type)
-    
+
     overrides = speech_config.get("overrides", {})
     allow_all = overrides.get("allow_all_users", False)
-    
+
     if not update.message:
         return
-        
+
     if not allow_all and not await is_admin(update, context):
         await update.message.reply_text("❌ Only admins can use this command.")
         return
-    
+
     if not args or args[0] not in ("on", "off"):
         await update.message.reply_text("Usage: /speech on|off")
         return
-    
-    enabled = args[0] == "on"
 
-    # Enable custom config for this chat so that chat-specific settings are respected
-    # Without this, the global config is always used and chat-specific settings are ignored
-    await config_manager.enable_custom_config(chat_id, chat_type)
+    enabled = args[0] == "on"
 
     # Update config - use "enabled" not "overrides.enabled" because update_module_setting
     # already starts inside the overrides object

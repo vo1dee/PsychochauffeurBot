@@ -5,6 +5,7 @@ newenv/
 env/
 .env/
 .venv/
+.venv*/
 Lib/
 share/
 
@@ -37,22 +38,10 @@ python-web-screenshots/*
 # downloads
 downloads/*
 
-# Test Suite Optimizer temporary files (archived)
-archive/test_suite_optimizer_project/temp_files/*
-archive/test_suite_optimizer_project/analysis_results/*.json
-archive/test_suite_optimizer_project/reports/*.json
-
-# Project management temporary files
-project_management/temp/*
-
 # Data files
 *.json
 
 # Allow specific config files to be tracked
-!archive/legacy_config_v1_snapshot/global_config.json
-!archive/test_suite_optimizer_project/analysis_results/.gitkeep
-!archive/test_suite_optimizer_project/reports/.gitkeep
-!archive/test_suite_optimizer_project/temp_files/.gitkeep
 !worker/package.json
 !worker/package-lock.json
 !worker/tsconfig.json
@@ -114,16 +103,10 @@ htmlcov/
 data/*
 !data/.gitkeep
 !data/.gitignore
+cookies.txt
 .reddit_cookies.txt
 .cookies.txt
 prompts.py
-
-# Chat specific configurations
-config/private/
-config/group/
-config/private_chats/
-config/group_chats/
-config/chat_config/
 
 # Ignore downloaded videos and temp files
 downloads/

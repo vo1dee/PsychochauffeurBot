@@ -6,16 +6,13 @@ including commands, message handlers, and callback handlers.
 """
 
 import logging
-from typing import List, Optional, Any
+from typing import Optional, Any
 
 from telegram import Update
-from telegram.ext import Application, CallbackContext
-from typing import Any
-from telegram.ext import filters
-
+from telegram.ext import Application, CallbackContext, filters
 from telegram.constants import ChatAction
 
-from modules.service_registry import ServiceInterface, service_registry
+from modules.service_registry import ServiceInterface
 from modules.command_processor import CommandProcessor
 
 logger = logging.getLogger(__name__)
@@ -105,11 +102,12 @@ class HandlerRegistry(ServiceInterface):
             screenshot_command,
             count_command,
             missing_command,
-            error_report_command,
             report_command,
             stats_command,
             nasa_command,
         )
+        from modules.handlers.song_command import song_command, short_command
+        from modules.handlers.webapp_command import webapp_command
         from modules.handlers.admin_commands import mute_command, unmute_command
         from modules.handlers.speech_commands import speech_command
         from modules.handlers.random_commands import random_command
@@ -118,7 +116,6 @@ class HandlerRegistry(ServiceInterface):
         from modules.handlers.privacy_commands import private_command
         from modules.handlers.message_handlers import (
             handle_message,
-            handle_photo_analysis,
             handle_sticker,
             handle_location,
             handle_voice_or_video_note,
@@ -166,10 +163,22 @@ class HandlerRegistry(ServiceInterface):
             "missing", missing_command, "Show missing features"
         )
         self.command_processor.register_text_command(
-            "error_report",
-            error_report_command,
-            "Generate error report",
-            admin_only=True,
+            "webapp",
+            webapp_command,
+            "Open the demo weather Web App",
+            chat_action=None,
+        )
+        self.command_processor.register_text_command(
+            "song",
+            song_command,
+            "Download YouTube video as MP3",
+            chat_action=None,
+        )
+        self.command_processor.register_text_command(
+            "short",
+            short_command,
+            "Download YouTube Shorts as video",
+            chat_action=None,
         )
 
         # Report command
@@ -267,13 +276,6 @@ class HandlerRegistry(ServiceInterface):
             handle_message,
             filters.TEXT & ~filters.COMMAND,
             "Handle text messages",
-            chat_action=None,
-        )
-        self.command_processor.register_message_handler(
-            "photo_messages",
-            handle_photo_analysis,
-            filters.PHOTO,
-            "Handle photo messages",
             chat_action=None,
         )
         self.command_processor.register_message_handler(

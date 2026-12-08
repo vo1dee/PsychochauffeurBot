@@ -2,7 +2,7 @@
 Geomagnetic activity module for fetching and displaying geomagnetic data.
 """
 
-import requests
+import httpx
 from bs4 import BeautifulSoup
 from typing import Dict, List, Optional, Any
 import logging
@@ -119,9 +119,10 @@ class GeomagneticAPI:
                 "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36"
             }
             
-            # Make the request
-            response = requests.get(METEOFOR_URL, headers=headers)
-            response.raise_for_status()
+            # Make the request asynchronously with a bounded timeout
+            async with httpx.AsyncClient(timeout=15.0) as client:
+                response = await client.get(METEOFOR_URL, headers=headers)
+                response.raise_for_status()
             
             # Parse the HTML
             soup = BeautifulSoup(response.text, 'html.parser')
@@ -184,7 +185,7 @@ class GeomagneticAPI:
             
             return data
             
-        except requests.RequestException as e:
+        except httpx.HTTPError as e:
             error = ErrorHandler.create_error(
                 message=f"Network error fetching geomagnetic data: {str(e)}",
                 severity=ErrorSeverity.MEDIUM,

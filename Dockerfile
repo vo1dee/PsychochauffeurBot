@@ -9,10 +9,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /app
 
 # Runtime tools the bot shells out to: ffmpeg (video processing),
-# wkhtmltoimage (screenshots), gcc/g++ for wheels without prebuilt binaries.
+# wkhtmltoimage (screenshots).
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    gcc \
-    g++ \
     ffmpeg \
     wkhtmltopdf \
     fontconfig \
@@ -26,9 +24,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # without it YouTube returns no usable formats and every download fails.
 COPY --from=denoland/deno:bin-2.9.7 /deno /usr/local/bin/deno
 
-# Copy requirements first for better caching
+# Copy requirements first for better caching; install compilers only for wheel
+# builds and purge them in the same layer so they do not bloat the final image.
 COPY requirements.txt .
-RUN pip install -r requirements.txt
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends gcc g++ \
+    && pip install -r requirements.txt \
+    && apt-get purge -y --auto-remove gcc g++ \
+    && rm -rf /var/lib/apt/lists/*
 
 # Headless Chromium for /flares (Playwright widget capture). Installed to a
 # shared path so the unprivileged runtime user can launch it.
@@ -43,7 +46,7 @@ RUN useradd --uid ${APP_UID} --create-home --shell /usr/sbin/nologin bot
 
 COPY --chown=bot:bot . .
 
-RUN mkdir -p logs downloads data config/private config/group config/backups config/archive \
+RUN mkdir -p logs downloads data \
     && chown -R bot:bot /app
 
 USER bot

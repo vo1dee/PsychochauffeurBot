@@ -81,7 +81,7 @@ async def transcribe_telegram_voice(bot: Bot, file_id: str, language: str = "uk"
                     status_resp = await client.get(status_url, headers=headers)
                     status_resp.raise_for_status()
                     job_json = status_resp.json()
-                    general_logger.info(f"[Speechmatics] Poll {poll_num+1}/60: job status response: {job_json}")
+                    general_logger.debug(f"[Speechmatics] Poll {poll_num+1}/60: job status response: {job_json}")
                     job_info = job_json.get("job", {})
                     if "status" not in job_info:
                         error_logger.error(f"Speechmatics job status missing 'status' key. Full response: {job_json}")
