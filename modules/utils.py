@@ -1301,35 +1301,25 @@ async def screenshot_command(update: Update, context: CallbackContext[Any, Any, 
             "🔗 *Джерело:* [MeteoAgent](https://meteoagent.com/solar-flares-storms)"
         )
         
+        # Button for the full forecast, attached to the photo itself
+        reply_markup = InlineKeyboardMarkup([[
+            InlineKeyboardButton(
+                "📱 Відкрити повний прогноз",
+                url="https://meteoagent.com/solar-flares-storms"
+            )
+        ]])
+
         try:
-            # Send the screenshot
             with open(screenshot_path, 'rb') as photo:
-                await context.bot.send_photo(
-                    chat_id=update.effective_chat.id,
+                await update.message.reply_photo(
                     photo=photo,
                     caption=caption,
-                    parse_mode=ParseMode.MARKDOWN
+                    parse_mode=ParseMode.MARKDOWN,
+                    reply_markup=reply_markup,
                 )
         except Exception as e:
             error_logger.error(f"Failed to send photo: {e}")
             raise Exception("Не вдалося надіслати зображення")
-        
-        # Send a button for more details
-        keyboard = [
-            [
-                InlineKeyboardButton(
-                    "📱 Відкрити повний прогноз",
-                    url="https://meteoagent.com/solar-flares-storms"
-                )
-            ]
-        ]
-        reply_markup = InlineKeyboardMarkup(keyboard)
-        
-        await update.message.reply_text(
-            "ℹ️ Для отримання детальнішої інформації натисніть кнопку нижче:",
-            reply_markup=reply_markup,
-            disable_web_page_preview=True
-        )
         
         general_logger.info(f"Successfully sent solar activity update to chat {update.effective_chat.id}")
             
