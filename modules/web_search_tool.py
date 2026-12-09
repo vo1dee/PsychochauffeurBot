@@ -83,8 +83,10 @@ WEB_SEARCH_TOOL_RULES = (
     'in the results, say it is unknown or search again with deep=true. Check dates: "today" '
     "means the last 24 hours; don't present older items as today's news, and mention the date "
     "when an item is older. If sources disagree, say so. Never take weather from news results; "
-    "use get_weather or leave weather out. Mention the key source briefly; say plainly if the "
-    "search found nothing relevant."
+    "use get_weather or leave weather out. Cite the key source as a Markdown link built from a "
+    "url in the tool's sources list, e.g. ([People](https://people.com/...)); never name a "
+    "source without its link, and never cite a source you did not get from web_search in this "
+    "conversation. Say plainly if the search found nothing relevant."
 )
 
 
