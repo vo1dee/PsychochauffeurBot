@@ -100,10 +100,7 @@ class TestParsers:
         assert social_images.parse_fxtwitter({"code": 200, "tweet": {"text": "hi"}}) is None
 
     def test_fxtwitter_multi_video_tweet_becomes_album(self):
-        gifs = [
-            {"type": "gif", "url": f"https://video.twimg.com/tweet_video/{i}.mp4"}
-            for i in range(6)
-        ]
+        gifs = [{"type": "gif", "url": f"https://video.twimg.com/tweet_video/{i}.mp4"} for i in range(6)]
         data = {"code": 200, "tweet": {"text": "gifs", "media": {"all": gifs}}}
         post = social_images.parse_fxtwitter(data)
         assert post is not None
