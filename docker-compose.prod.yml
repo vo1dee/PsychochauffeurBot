@@ -62,7 +62,7 @@ services:
     # aiogram/telegram-bot-api); joining that group lets the bot read them.
     group_add:
       - "101"
-    mem_limit: 384m
+    mem_limit: 512m
     restart: unless-stopped
     logging:
       driver: json-file
