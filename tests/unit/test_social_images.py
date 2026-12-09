@@ -99,6 +99,14 @@ class TestParsers:
         assert social_images.parse_fxtwitter(data) is None
         assert social_images.parse_fxtwitter({"code": 200, "tweet": {"text": "hi"}}) is None
 
+    def test_fxtwitter_multi_video_tweet_becomes_album(self):
+        gifs = [{"type": "gif", "url": f"https://video.twimg.com/tweet_video/{i}.mp4"} for i in range(6)]
+        data = {"code": 200, "tweet": {"text": "gifs", "media": {"all": gifs}}}
+        post = social_images.parse_fxtwitter(data)
+        assert post is not None
+        assert [m.kind for m in post.media] == ["video"] * 6
+        assert post.title == "gifs"
+
     def test_vxtwitter(self):
         data = {
             "text": "pics",
@@ -111,6 +119,9 @@ class TestParsers:
         assert mixed and [m.kind for m in mixed.media] == ["photo", "video"]
         data["media_extended"].pop(0)
         assert social_images.parse_vxtwitter(data) is None
+        data["media_extended"].append({"type": "gif", "url": "https://g"})
+        multi = social_images.parse_vxtwitter(data)
+        assert multi and [m.kind for m in multi.media] == ["video", "video"]
 
     @pytest.mark.parametrize(
         "url,expected",

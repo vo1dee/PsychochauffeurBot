@@ -258,22 +258,26 @@ class TestScreenshotAndCatCommands:
         update.effective_chat.id = 12345
         status_msg = MagicMock()
         status_msg.delete = AsyncMock()
-        update.message.reply_text = AsyncMock(side_effect=[status_msg, MagicMock()])
+        update.message.reply_text = AsyncMock(return_value=status_msg)
+        update.message.reply_photo = AsyncMock()
 
         context = MagicMock()
-        context.bot.send_photo = AsyncMock()
 
         fake_png = b"\x89PNG\r\n\x1a\nfake-image-bytes"
         with patch("modules.utils.fetch_and_render_flares_card", new=AsyncMock(return_value=fake_png)):
             await screenshot_command(update, context)
 
-        context.bot.send_photo.assert_awaited_once()
-        assert context.bot.send_photo.await_args is not None
-        kwargs = context.bot.send_photo.await_args.kwargs
-        assert kwargs["chat_id"] == 12345
+        # One message: the photo carries the caption and the forecast button
+        update.message.reply_photo.assert_awaited_once()
+        assert update.message.reply_photo.await_args is not None
+        kwargs = update.message.reply_photo.await_args.kwargs
         assert kwargs["photo"] == fake_png
         assert kwargs["parse_mode"] == ParseMode.MARKDOWN
         assert "MeteoAgent" in kwargs["caption"]
+        button = kwargs["reply_markup"].inline_keyboard[0][0]
+        assert button.url == "https://meteoagent.com/solar-flares-storms"
+        # Only the status message goes out as text
+        update.message.reply_text.assert_awaited_once()
         status_msg.delete.assert_awaited_once()
 
     @pytest.mark.asyncio
@@ -285,12 +289,12 @@ class TestScreenshotAndCatCommands:
         update.message.reply_text = AsyncMock(side_effect=[status_msg, MagicMock()])
 
         context = MagicMock()
-        context.bot.send_photo = AsyncMock()
+        update.message.reply_photo = AsyncMock()
 
         with patch("modules.utils.fetch_and_render_flares_card", new=AsyncMock(side_effect=RuntimeError("boom"))):
             await screenshot_command(update, context)
 
-        context.bot.send_photo.assert_not_awaited()
+        update.message.reply_photo.assert_not_awaited()
         status_msg.delete.assert_awaited_once()
         last_reply_text = update.message.reply_text.await_args_list[-1].args[0]
         assert "Не вдалося завантажити дані" in last_reply_text

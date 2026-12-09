@@ -8,7 +8,8 @@ looks them up through public JSON mirrors instead:
   background sound under ``data.music`` / ``data.music_info``.
 * X/Twitter: api.fxtwitter.com (with api.vxtwitter.com as a fallback) returns
   the tweet's media list. Tweets with photos (alone or mixed with videos/GIFs)
-  are sent as one album; video-only tweets stay on the yt-dlp path.
+  or with several videos/GIFs are sent as one album; single-video tweets stay
+  on the yt-dlp path (yt-dlp would only fetch one item of a multi-video tweet).
 
 The parse_* functions are pure so they can be unit-tested without network.
 """
@@ -152,8 +153,11 @@ def parse_tikwm_images(data: dict[str, Any]) -> ImagePost | None:
 
 
 def _x_post(items: list[MediaItem], text: Any) -> ImagePost | None:
-    """Photo tweets (alone or mixed) become a post; video-only/no media → None."""
-    if not any(m.kind == "photo" for m in items):
+    """Tweets with photos or several items become a post.
+
+    A single video (or no media) → None: that stays on the yt-dlp video path.
+    """
+    if len(items) < 2 and not any(m.kind == "photo" for m in items):
         return None
     return ImagePost(
         platform="x",
@@ -165,8 +169,8 @@ def _x_post(items: list[MediaItem], text: Any) -> ImagePost | None:
 def parse_fxtwitter(data: dict[str, Any]) -> ImagePost | None:
     """Build a post from an api.fxtwitter.com response.
 
-    Returns None when the tweet has no photos — video-only tweets stay on the
-    yt-dlp video path. Mixed tweets keep every item in tweet order.
+    Returns None for a single-video tweet — it stays on the yt-dlp video path.
+    Mixed and multi-video tweets keep every item in tweet order.
     """
     if not isinstance(data, dict):
         return None
@@ -219,7 +223,7 @@ async def _get_json(url: str, timeout: float = 15) -> dict[str, Any] | None:
 
 
 async def fetch_x_image_post(url: str) -> ImagePost | None:
-    """Resolve an X/Twitter status URL to its photos (None if not a photo tweet)."""
+    """Resolve an X/Twitter status URL to its media (None for a single video)."""
     status_id = extract_x_status_id(url)
     if not status_id:
         return None
