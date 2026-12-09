@@ -3,8 +3,9 @@
 import asyncio
 import json
 import os
+from collections.abc import Awaitable, Callable
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Dict, Optional
+from typing import Any
 
 from telegram import Update
 from telegram.constants import ChatAction
@@ -20,7 +21,7 @@ MAX_SONG_DURATION_S = 15 * 60
 SEND_SONG_TIMEOUT_S = 90
 SEND_SONG_MAX_PER_REQUEST = 1
 
-SEND_SONG_TOOL: Dict[str, Any] = {
+SEND_SONG_TOOL: dict[str, Any] = {
     "type": "function",
     "function": {
         "name": SEND_SONG_TOOL_NAME,
@@ -53,9 +54,10 @@ SEND_SONG_TOOL_RULES = (
 )
 
 
-def _pick_candidate(downloader: Any, candidates: list, query: str) -> Optional[dict]:
+def _pick_candidate(downloader: Any, candidates: list, query: str) -> dict | None:
     usable = [
-        c for c in candidates
+        c
+        for c in candidates
         if c.get("webpage_url") and not (c.get("duration") and c["duration"] > MAX_SONG_DURATION_S)
     ]
     if not usable:
@@ -64,7 +66,7 @@ def _pick_candidate(downloader: Any, candidates: list, query: str) -> Optional[d
     return best or usable[0]
 
 
-async def send_song(update: Update, context: ContextTypes.DEFAULT_TYPE, query: str) -> Dict[str, Any]:
+async def send_song(update: Update, context: ContextTypes.DEFAULT_TYPE, query: str) -> dict[str, Any]:
     """Search ``query`` on YouTube, send the track as audio replying to the user, and report back."""
     query = (query or "").strip()
     if not query:
@@ -96,9 +98,9 @@ async def send_song(update: Update, context: ContextTypes.DEFAULT_TYPE, query: s
         filename = None
         try:
             filename, title, performer, webpage_url, video_id = await downloader._download_youtube_by_url(target)
-            if not filename or not os.path.exists(filename):
+            if not filename or not await asyncio.to_thread(os.path.exists, filename):
                 return {"error": "Couldn't download that song."}
-            if os.path.getsize(filename) > max_upload_bytes():
+            if await asyncio.to_thread(os.path.getsize, filename) > max_upload_bytes():
                 return {"error": "That track is too large to send."}
 
             tg_title, tg_performer = downloader._normalize_telegram_audio_metadata(title, performer)
@@ -106,14 +108,18 @@ async def send_song(update: Update, context: ContextTypes.DEFAULT_TYPE, query: s
             audio = getattr(sent, "audio", None)
             if video_id and audio and getattr(audio, "file_id", None):
                 downloader.song_cache.set(
-                    video_id, audio.file_id, tg_title, tg_performer, webpage_url or "",
+                    video_id,
+                    audio.file_id,
+                    tg_title,
+                    tg_performer,
+                    webpage_url or "",
                     getattr(audio, "duration", None),
                 )
             return {"sent": True, "title": tg_title, "performer": tg_performer}
         finally:
-            if filename and os.path.exists(filename):
+            if filename and await asyncio.to_thread(os.path.exists, filename):
                 try:
-                    os.remove(filename)
+                    await asyncio.to_thread(os.remove, filename)
                 except OSError:
                     pass
 
@@ -122,11 +128,11 @@ def make_send_song_handler(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
     max_songs: int = SEND_SONG_MAX_PER_REQUEST,
-) -> Callable[[Dict[str, Any]], Awaitable[str]]:
+) -> Callable[[dict[str, Any]], Awaitable[str]]:
     """Return a send_song tool handler for one user request, limited to ``max_songs`` sends."""
     remaining = max_songs
 
-    async def handle(tool_call: Dict[str, Any]) -> str:
+    async def handle(tool_call: dict[str, Any]) -> str:
         nonlocal remaining
         try:
             args = json.loads(tool_call.get("function", {}).get("arguments") or "{}")
@@ -135,14 +141,14 @@ def make_send_song_handler(
         if not isinstance(args, dict):
             args = {}
         if remaining <= 0:
-            result: Dict[str, Any] = {"error": "A song was already sent for this request."}
+            result: dict[str, Any] = {"error": "A song was already sent for this request."}
         else:
             remaining -= 1
             try:
                 result = await asyncio.wait_for(
                     send_song(update, context, str(args.get("query", ""))), timeout=SEND_SONG_TIMEOUT_S
                 )
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 result = {"error": "Finding the song took too long."}
             except Exception as e:
                 error_logger.error(f"send_song tool failed: {e}", exc_info=True)

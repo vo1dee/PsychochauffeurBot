@@ -11,7 +11,7 @@ local mode a path becomes a ``file://`` URI the server reads from disk itself.
 
 import os
 from pathlib import Path
-from typing import IO, Any, Dict, Union
+from typing import IO, Any
 
 from telegram import Bot
 
@@ -37,20 +37,20 @@ def max_upload_label() -> str:
     return f"{max_upload_bytes() // MB}MB"
 
 
-def upload_timeouts(file_size: int, write: float = 120, read: float = 60) -> Dict[str, float]:
+def upload_timeouts(file_size: int, write: float = 120, read: float = 60) -> dict[str, float]:
     """Per-request timeouts for sending a file of ``file_size`` bytes.
 
     In local mode the bot sends only a file path, then waits while the server
     uploads the file to Telegram, so the read timeout grows with the file
     (assuming at least ~1 MB/s), capped at one hour.
     """
-    timeouts: Dict[str, float] = {"write_timeout": write, "read_timeout": read, "connect_timeout": 30}
+    timeouts: dict[str, float] = {"write_timeout": write, "read_timeout": read, "connect_timeout": 30}
     if local_bot_api_enabled():
         timeouts["read_timeout"] = min(3600.0, max(read, 60 + file_size / MB))
     return timeouts
 
 
-def media_input(path: Union[str, Path], bot: Bot) -> Union[Path, IO[bytes]]:
+def media_input(path: str | Path, bot: Bot) -> Path | IO[bytes]:
     """File input for ``InputMedia*`` objects.
 
     PTB turns a path inside ``InputMedia`` into a ``file://`` URI regardless of

@@ -1,0 +1,116 @@
+[project]
+name = "psychochauffeur-bot"
+version = "0.1.0"
+description = "PsychoChauffeur Telegram bot"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "aiofiles>=23.0.0",
+    "aiosqlite>=0.20.0",
+    "asyncpg>=0.29.0",
+    "fastapi>=0.95.0",
+    "httptools>=0.6.4",
+    "httpx[http2]>=0.28.1,<0.29",
+    "jinja2>=3.1.0",
+    "orjson>=3.10.0",
+    "pillow>=11.2.1",
+    "python-dotenv>=0.19.0",
+    "python-multipart>=0.0.6",
+    "python-telegram-bot[job-queue]>=21.0",
+    "selectolax>=0.3.28",
+    "tzdata>=2024.2; sys_platform == 'win32'",
+    "uvicorn>=0.20.0",
+    "uvloop>=0.21.0; sys_platform != 'win32'",
+    "yt-dlp[default,curl-cffi]==2026.8.19",
+]
+
+[dependency-groups]
+dev = [
+    "pyinstrument>=5.0.0",
+    "pytest>=8.2.0",
+    "pytest-asyncio==0.26.0",
+    "pytest-cov>=5.0.0",
+    "pytest-timeout>=2.3.1",
+    "pytest-xdist>=3.6.1",
+    "ruff>=0.15.0",
+    "ty>=1.0.0",
+]
+
+[tool.uv]
+package = false
+
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+exclude = ["worker", "data", "logs", "downloads"]
+
+[tool.ruff.lint]
+select = [
+    "E",     # pycodestyle errors
+    "F",     # pyflakes
+    "W",     # pycodestyle warnings
+    "I",     # isort
+    "UP",    # pyupgrade
+    "B",     # flake8-bugbear
+    "ASYNC", # flake8-async (catches blocking calls in async def)
+    "PERF",  # perflint
+    "S105",  # hardcoded password string
+    "S106",  # hardcoded password func arg
+    "S107",  # hardcoded password default
+    "S501",  # request with cert verification disabled
+    "S506",  # unsafe yaml load
+]
+ignore = [
+    "E501",     # line length handled by ruff format
+    "ASYNC109", # timeout parameter on async helpers is idiomatic here
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**/*.py" = ["S105", "S106", "S107", "ASYNC", "PERF", "B017"]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+line-ending = "lf"
+
+[tool.ty.environment]
+python-version = "3.11"
+
+[tool.ty.src]
+include = ["main.py", "modules", "config_v2", "scripts"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "strict"
+asyncio_default_fixture_loop_scope = "function"
+asyncio_default_test_loop_scope = "function"
+pythonpath = ["."]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+python_classes = ["Test*"]
+python_functions = ["test_*"]
+timeout = 15
+addopts = [
+    "-n", "auto",
+    "--strict-markers",
+    "--strict-config",
+    "--tb=short",
+]
+markers = [
+    "unit: Unit tests",
+    "integration: Integration tests",
+    "slow: Slow running tests",
+    "external: Tests requiring external services",
+    "database: Tests requiring database",
+    "async: Async tests requiring special handling",
+]
+filterwarnings = [
+    "ignore::DeprecationWarning",
+    "ignore::PendingDeprecationWarning",
+    "ignore::pytest.PytestUnraisableExceptionWarning",
+]
+
+[tool.coverage.run]
+source = ["modules", "config_v2"]
+
+[tool.coverage.report]
+show_missing = true

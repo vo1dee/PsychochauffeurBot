@@ -17,7 +17,7 @@ import csv
 import sys
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, List, NamedTuple, Optional, Tuple
+from typing import NamedTuple
 
 from dotenv import load_dotenv
 
@@ -45,14 +45,14 @@ def _parse_timestamp(value: str) -> datetime:
         return FALLBACK_TIMESTAMP
 
 
-def read_locations(path: Path) -> List[Location]:
+def read_locations(path: Path) -> list[Location]:
     """Return home-city and group-override rows from a legacy CSV.
 
     Columns are user_id, city, timestamp, chat_id. Header rows and malformed
     rows (including the old bogus "city_name,country_code" header) are skipped.
     """
-    latest_home: Dict[int, Location] = {}
-    groups: Dict[Tuple[int, int], Location] = {}
+    latest_home: dict[int, Location] = {}
+    groups: dict[tuple[int, int], Location] = {}
     with path.open(newline="", encoding="utf-8") as f:
         for row in csv.reader(f):
             if len(row) < 2:
@@ -68,7 +68,7 @@ def read_locations(path: Path) -> List[Location]:
                 city = "Kyiv"
             updated_at = _parse_timestamp(row[2]) if len(row) > 2 else FALLBACK_TIMESTAMP
             raw_chat = row[3].strip() if len(row) > 3 else ""
-            chat_id: Optional[int] = int(raw_chat) if raw_chat.lstrip("-").isdigit() else None
+            chat_id: int | None = int(raw_chat) if raw_chat.lstrip("-").isdigit() else None
 
             home = Location(user_id, 0, city, updated_at)
             if user_id not in latest_home or updated_at >= latest_home[user_id].updated_at:

@@ -30,9 +30,9 @@ fi
 cd "$APP_DIR"
 
 # Runtime state directories mounted into the container (owned by UID 1000 = image user).
-mkdir -p logs downloads data/backups data/d1-backups config/global config/private config/group config/backups config/archive
+mkdir -p logs downloads data/backups data/d1-backups
 [[ -e cookies.txt ]] || touch cookies.txt
-sudo chown -R 1000:1000 logs downloads data config/global config/private config/group config/backups config/archive cookies.txt
+sudo chown -R 1000:1000 logs downloads data cookies.txt
 
 if [[ ! -f .env ]]; then
   cat > .env <<'ENV'

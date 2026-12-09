@@ -18,7 +18,8 @@ checks are synchronous and cheap. ``load_privacy_settings`` runs at startup.
 """
 
 import re
-from typing import Any, Iterable, Optional, Set
+from collections.abc import Iterable
+from typing import Any
 
 from modules.logger import error_logger, general_logger
 
@@ -28,12 +29,12 @@ ANON_LABEL = "Анонім"
 SCOPE_USER = "user"
 SCOPE_CHAT = "chat"
 
-_private_users: Set[int] = set()
-_private_chats: Set[int] = set()
+_private_users: set[int] = set()
+_private_chats: set[int] = set()
 _loaded = False
 
 
-def _as_int(value: Any) -> Optional[int]:
+def _as_int(value: Any) -> int | None:
     try:
         return int(value) if value is not None else None
     except (TypeError, ValueError):
@@ -77,7 +78,7 @@ def hide_sender(user_id: Any, chat_id: Any) -> bool:
     return is_private(user_id, chat_id) or is_direct_chat(user_id, chat_id)
 
 
-def sender_name(user: Any, chat_id: Any) -> Optional[str]:
+def sender_name(user: Any, chat_id: Any) -> str | None:
     """
     Username (else first name) for a "👤 Від: @user" line, or None when the
     line should be left out: private mode applies or it is a 1:1 chat.
@@ -87,14 +88,14 @@ def sender_name(user: Any, chat_id: Any) -> Optional[str]:
     return user_name(user, chat_id, prefer="username")
 
 
-def display_name(user_id: Any, chat_id: Any, name: Optional[str]) -> str:
+def display_name(user_id: Any, chat_id: Any, name: str | None) -> str:
     """``name`` or, when private mode applies, ANON_LABEL."""
     if is_private(user_id, chat_id):
         return ANON_LABEL
     return name or ANON_LABEL
 
 
-def user_name(user: Any, chat_id: Any, prefer: str = "first_name") -> Optional[str]:
+def user_name(user: Any, chat_id: Any, prefer: str = "first_name") -> str | None:
     """
     A Telegram user's name for display, or None when private mode applies
     (or the user is missing / has no name).
@@ -114,7 +115,7 @@ def user_name(user: Any, chat_id: Any, prefer: str = "first_name") -> Optional[s
 _MENTION_CACHE: dict = {}
 
 
-def scrub_mentions(text: str, usernames: Iterable[Optional[str]]) -> str:
+def scrub_mentions(text: str, usernames: Iterable[str | None]) -> str:
     """Replace @username mentions of the given users in text with ANON_LABEL."""
     names = sorted({u for u in usernames if u}, key=len, reverse=True)
     if not text or not names:
@@ -150,8 +151,8 @@ async def load_privacy_settings() -> bool:
     except Exception as e:  # pragma: no cover - logged and retried by caller
         error_logger.error(f"Failed to load private mode settings: {e}")
         return False
-    users: Set[int] = set()
-    chats: Set[int] = set()
+    users: set[int] = set()
+    chats: set[int] = set()
     for row in rows:
         if not row.get("enabled"):
             continue
@@ -161,9 +162,7 @@ async def load_privacy_settings() -> bool:
     _private_chats.clear()
     _private_chats.update(chats)
     _loaded = True
-    general_logger.info(
-        f"Private mode loaded: {len(users)} users, {len(chats)} chats"
-    )
+    general_logger.info(f"Private mode loaded: {len(users)} users, {len(chats)} chats")
     return True
 
 

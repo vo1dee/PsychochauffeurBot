@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from config_v2.schema import ChatBehaviorConfig, GPTConfig
 from modules.gpt import get_context_messages
 from modules.message_processor import needs_gpt_response
 from modules.utils import ChatHistoryManager
@@ -43,18 +44,33 @@ def make_context():
 @pytest.fixture
 def history():
     manager = ChatHistoryManager()
-    config_manager = MagicMock()
-    config_manager.get_config = AsyncMock(return_value={"config_modules": {"gpt": {"context_messages_count": 2}}})
-    with patch("modules.utils.chat_history_manager", manager), \
-            patch("modules.gpt.get_shared_config_manager", return_value=config_manager):
+
+    async def fake_get_config(chat_id, model_class):
+        if model_class is GPTConfig:
+            return GPTConfig()
+        if model_class is ChatBehaviorConfig:
+            return ChatBehaviorConfig()
+        return model_class()
+
+    with (
+        patch("modules.utils.chat_history_manager", manager),
+        patch("modules.gpt.get_config", new=AsyncMock(side_effect=fake_get_config)),
+    ):
         yield manager
 
 
 def add(manager, message_id, text, is_user=True, reply_to=None, author="Olena", is_gpt=False):
-    manager.add_message(CHAT_ID, {
-        "text": text, "is_user": is_user, "author": author if is_user else None,
-        "message_id": message_id, "reply_to_message_id": reply_to, "is_gpt": is_gpt,
-    })
+    manager.add_message(
+        CHAT_ID,
+        {
+            "text": text,
+            "is_user": is_user,
+            "author": author if is_user else None,
+            "message_id": message_id,
+            "reply_to_message_id": reply_to,
+            "is_gpt": is_gpt,
+        },
+    )
 
 
 @pytest.mark.asyncio
@@ -187,8 +203,10 @@ async def test_private_reply_always_gets_language_rule(history):
     update = make_update("Ясно", 1, chat_type="private")
     update.message.reply_text = AsyncMock()
     complete = AsyncMock(return_value="Ок")
-    with patch("modules.gpt.get_system_prompt", new=AsyncMock(return_value="You are a helpful assistant.")), \
-            patch("modules.gpt._complete_with_tools", new=complete):
+    with (
+        patch("modules.gpt.get_system_prompt", new=AsyncMock(return_value="You are a helpful assistant.")),
+        patch("modules.gpt._complete_with_tools", new=complete),
+    ):
         await gpt.gpt_response(update, make_context(), response_type="private")
 
     system_prompt = complete.call_args.args[1][0]["content"]
@@ -214,6 +232,7 @@ async def test_bare_ask_uses_latest_chat_messages(history):
 @pytest.mark.asyncio
 async def test_ask_chat_tool_pages_back_ten_at_a_time():
     import json
+
     from modules.gpt import _ask_chat_tool_handler
 
     load_older = _ask_chat_tool_handler([f"m{i}" for i in range(25)])
@@ -228,13 +247,11 @@ async def test_ask_chat_tool_pages_back_ten_at_a_time():
 
 
 def test_current_context_rule_states_real_date_and_asker():
-    from datetime import datetime
-    import pytz
+    from datetime import UTC, datetime
+
     from modules.gpt import current_context_rule
 
-    rule = current_context_rule(
-        now=datetime(2026, 11, 12, 20, 50, tzinfo=pytz.utc), chat_title="Friends", author="Daria"
-    )
+    rule = current_context_rule(now=datetime(2026, 11, 12, 20, 50, tzinfo=UTC), chat_title="Friends", author="Daria")
 
     assert "Thursday, 12 November 2026, 22:50" in rule
     assert "UTC+02:00" in rule
@@ -248,8 +265,10 @@ async def test_ask_gets_date_context_and_web_search_tool(history):
     update = make_update("/ask яке сьогодні свято?", 1)
     update.message.reply_text = AsyncMock()
     complete = AsyncMock(return_value="Ок")
-    with patch("modules.gpt.get_system_prompt", new=AsyncMock(return_value="You are a helpful assistant.")), \
-            patch("modules.gpt._complete_with_tools", new=complete):
+    with (
+        patch("modules.gpt.get_system_prompt", new=AsyncMock(return_value="You are a helpful assistant.")),
+        patch("modules.gpt._complete_with_tools", new=complete),
+    ):
         await gpt.gpt_response(update, make_context(), response_type="command")
 
     system_prompt = complete.call_args.args[1][0]["content"]
@@ -261,21 +280,36 @@ async def test_ask_gets_date_context_and_web_search_tool(history):
 @pytest.mark.asyncio
 async def test_web_search_returns_facts_snippets_and_pins_exa():
     import json
+
     from modules import web_search_tool
 
-    create = AsyncMock(return_value={"choices": [{"message": {
-        "content": "- Goes celebrates Sint-Maarten [omroepzeeland.nl, 12 Nov 2026]",
-        "annotations": [
-            {"type": "url_citation", "url_citation": {
-                "url": "https://a.nl", "title": "A", "content": "Sint-Maarten  fireworks\n in Goes"}},
-            {"type": "url_citation", "url_citation": {"url": "https://a.nl", "title": "A"}},
-        ],
-    }}]})
+    create = AsyncMock(
+        return_value={
+            "choices": [
+                {
+                    "message": {
+                        "content": "- Goes celebrates Sint-Maarten [omroepzeeland.nl, 12 Nov 2026]",
+                        "annotations": [
+                            {
+                                "type": "url_citation",
+                                "url_citation": {
+                                    "url": "https://a.nl",
+                                    "title": "A",
+                                    "content": "Sint-Maarten  fireworks\n in Goes",
+                                },
+                            },
+                            {"type": "url_citation", "url_citation": {"url": "https://a.nl", "title": "A"}},
+                        ],
+                    }
+                }
+            ]
+        }
+    )
     handler = web_search_tool.make_web_search_handler()
     with patch("modules.gpt.OpenAIAsyncClient.Chat.Completions.create", new=create):
-        result = json.loads(await handler(
-            {"function": {"arguments": json.dumps({"query": "Goes fireworks", "deep": True})}}
-        ))
+        result = json.loads(
+            await handler({"function": {"arguments": json.dumps({"query": "Goes fireworks", "deep": True})}})
+        )
 
     assert result["facts"].startswith("- Goes celebrates Sint-Maarten")
     assert result["sources"] == [{"title": "A", "url": "https://a.nl", "snippet": "Sint-Maarten fireworks in Goes"}]
@@ -288,6 +322,7 @@ async def test_web_search_returns_facts_snippets_and_pins_exa():
 @pytest.mark.asyncio
 async def test_web_search_handler_enforces_per_request_budget():
     import json
+
     from modules import web_search_tool
 
     search = AsyncMock(return_value={"facts": "x", "sources": []})

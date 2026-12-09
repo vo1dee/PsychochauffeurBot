@@ -11,11 +11,11 @@ gets a small search budget, so ordinary questions don't pay for a search.
 
 import json
 import os
-from datetime import datetime
-from typing import Any, Awaitable, Callable, Dict, List, Optional
+from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
+from typing import Any
 
-import pytz
-
+from modules.const import KYIV_TZ
 from modules.logger import error_logger, general_logger
 
 WEB_SEARCH_TOOL_NAME = "web_search"
@@ -34,9 +34,9 @@ WEB_SEARCH_MAX_TOKENS = 900
 MAX_SOURCES = 8
 MAX_SNIPPET_CHARS = 500
 
-_TZ = pytz.timezone("Europe/Kyiv")
+_TZ = KYIV_TZ
 
-WEB_SEARCH_TOOL: Dict[str, Any] = {
+WEB_SEARCH_TOOL: dict[str, Any] = {
     "type": "function",
     "function": {
         "name": WEB_SEARCH_TOOL_NAME,
@@ -80,7 +80,7 @@ WEB_SEARCH_TOOL_RULES = (
     "listing generic possibilities. For a broad news question, make 2-4 focused searches by "
     "topic. Grounding: state only facts that appear in the search results; never fill gaps "
     "with likely-sounding details (stock moves, reasons, numbers, quotes). If a detail is not "
-    "in the results, say it is unknown or search again with deep=true. Check dates: \"today\" "
+    'in the results, say it is unknown or search again with deep=true. Check dates: "today" '
     "means the last 24 hours; don't present older items as today's news, and mention the date "
     "when an item is older. If sources disagree, say so. Never take weather from news results; "
     "use get_weather or leave weather out. Mention the key source briefly; say plainly if the "
@@ -89,7 +89,7 @@ WEB_SEARCH_TOOL_RULES = (
 
 
 def _now() -> datetime:
-    return datetime.now(pytz.utc).astimezone(_TZ)
+    return datetime.now(UTC).astimezone(_TZ)
 
 
 def _search_system_prompt(now: datetime) -> str:
@@ -98,22 +98,24 @@ def _search_system_prompt(now: datetime) -> str:
         "You extract facts from web search results for another assistant. Rules:\n"
         "- Output a short bullet list. Each bullet: one fact, then in brackets the source "
         "domain and the publication date if the result shows one, e.g. "
-        "\"[reuters.com, 12 Nov 2026]\" or \"[reuters.com, date unknown]\".\n"
+        '"[reuters.com, 12 Nov 2026]" or "[reuters.com, date unknown]".\n'
         "- Only facts explicitly stated in the results. Never infer or add details such as "
         "market reactions, reasons, numbers or quotes. If the query asks for something the "
-        "results don't state, add a bullet \"Not in results: ...\".\n"
-        "- Prefer the most recent results. Mark anything older than 2 days as \"(older)\".\n"
+        'results don\'t state, add a bullet "Not in results: ...".\n'
+        '- Prefer the most recent results. Mark anything older than 2 days as "(older)".\n'
         "- If sources contradict each other, list both and say they conflict.\n"
         "- At most ~10 bullets. No introduction or conclusion."
     )
 
 
-def _extract_sources(message: Dict[str, Any]) -> List[Dict[str, str]]:
-    sources: List[Dict[str, str]] = []
+def _extract_sources(message: dict[str, Any]) -> list[dict[str, str]]:
+    sources: list[dict[str, str]] = []
     seen = set()
     for annotation in message.get("annotations") or []:
         citation = annotation.get("url_citation") if isinstance(annotation, dict) else None
-        url = (citation or {}).get("url")
+        if not isinstance(citation, dict):
+            continue
+        url = citation.get("url")
         if url and url not in seen:
             seen.add(url)
             source = {"title": (citation.get("title") or "").strip(), "url": url}
@@ -126,7 +128,7 @@ def _extract_sources(message: Dict[str, Any]) -> List[Dict[str, str]]:
     return sources
 
 
-async def web_search(query: str, deep: bool = False, now: Optional[datetime] = None) -> Dict[str, Any]:
+async def web_search(query: str, deep: bool = False, now: datetime | None = None) -> dict[str, Any]:
     """Run a web search for ``query`` and return a JSON-serialisable dict for the model."""
     query = (query or "").strip()
     if not query:
@@ -142,8 +144,7 @@ async def web_search(query: str, deep: bool = False, now: Optional[datetime] = N
         "mode": WEB_SEARCH_DEEP_MODE if deep else WEB_SEARCH_MODE,
         "max_results": WEB_SEARCH_MAX_RESULTS,
         "search_prompt": (
-            f"A web search was conducted on {now.strftime('%d %B %Y')}. Results "
-            "(check each one's date):"
+            f"A web search was conducted on {now.strftime('%d %B %Y')}. Results (check each one's date):"
         ),
     }
     try:
@@ -173,11 +174,11 @@ async def web_search(query: str, deep: bool = False, now: Optional[datetime] = N
 
 def make_web_search_handler(
     max_searches: int = WEB_SEARCH_MAX_PER_REQUEST,
-) -> Callable[[Dict[str, Any]], Awaitable[str]]:
+) -> Callable[[dict[str, Any]], Awaitable[str]]:
     """Return a web_search tool handler for one user request, limited to ``max_searches`` calls."""
     remaining = max_searches
 
-    async def handle(tool_call: Dict[str, Any]) -> str:
+    async def handle(tool_call: dict[str, Any]) -> str:
         nonlocal remaining
         try:
             args = json.loads(tool_call.get("function", {}).get("arguments") or "{}")
@@ -186,7 +187,7 @@ def make_web_search_handler(
         if not isinstance(args, dict):
             args = {}
         if remaining <= 0:
-            result: Dict[str, Any] = {
+            result: dict[str, Any] = {
                 "error": "Search limit for this question reached; answer from the results you have."
             }
         else:

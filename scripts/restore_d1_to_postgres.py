@@ -25,9 +25,10 @@ import os
 import shutil
 import sqlite3
 import sys
-from datetime import date, datetime, timezone
+from collections.abc import Callable, Iterator
+from datetime import UTC, date, datetime
 from pathlib import Path
-from typing import Any, Callable, Iterator, Optional
+from typing import Any
 
 import asyncpg
 from dotenv import load_dotenv
@@ -42,19 +43,19 @@ BATCH_SIZE = 5000
 CONFIG_TABLES = ("chats", "config_values", "backups", "config_audit")
 
 
-def to_timestamp(value: Any) -> Optional[datetime]:
+def to_timestamp(value: Any) -> datetime | None:
     """Parse D1 timestamp text (ISO-8601 or SQLite CURRENT_TIMESTAMP, UTC)."""
     if value is None or value == "":
         return None
     parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
-    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
 
 
-def to_bool(value: Any) -> Optional[bool]:
+def to_bool(value: Any) -> bool | None:
     return None if value is None else bool(int(value))
 
 
-def to_json_text(value: Any) -> Optional[str]:
+def to_json_text(value: Any) -> str | None:
     """Pass JSON through as text; asyncpg's default jsonb codec accepts str."""
     if value is None:
         return None
@@ -64,7 +65,7 @@ def to_json_text(value: Any) -> Optional[str]:
     return str(value)
 
 
-def to_date(value: Any) -> Optional[date]:
+def to_date(value: Any) -> date | None:
     return None if value in (None, "") else date.fromisoformat(str(value)[:10])
 
 
@@ -186,8 +187,12 @@ def open_snapshot(path: Path) -> Path:
                 if sqlite3.complete_statement(statement):
                     stripped = statement.strip().rstrip(";").strip().upper()
                     # The export manages its own transaction/pragma state; we wrap everything in one.
-                    if stripped not in {"BEGIN TRANSACTION", "COMMIT", "PRAGMA DEFER_FOREIGN_KEYS = ON",
-                                        "PRAGMA DEFER_FOREIGN_KEYS = OFF"}:
+                    if stripped not in {
+                        "BEGIN TRANSACTION",
+                        "COMMIT",
+                        "PRAGMA DEFER_FOREIGN_KEYS = ON",
+                        "PRAGMA DEFER_FOREIGN_KEYS = OFF",
+                    }:
                         connection.execute(statement)
                     statement = ""
                     count += 1
@@ -213,7 +218,7 @@ def iter_batches(connection: sqlite3.Connection, table: str, columns: list[str])
                     FIXED_COUNTS[table] = FIXED_COUNTS.get(table, 0) + 1
                 repaired.append(fixed)
             rows = repaired
-        yield [tuple(convert(value) for convert, value in zip(converters, row)) for row in rows]
+        yield [tuple(convert(value) for convert, value in zip(converters, row, strict=True)) for row in rows]
 
 
 async def restore_data(snapshot: Path, schema_sql: str) -> dict[str, dict[str, int]]:
@@ -238,9 +243,7 @@ async def restore_data(snapshot: Path, schema_sql: str) -> dict[str, dict[str, i
                 d1_count = source.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
                 staging = f"restore_{table}"
                 async with pg.transaction():
-                    await pg.execute(
-                        f"CREATE TEMP TABLE {staging} (LIKE {table} INCLUDING DEFAULTS) ON COMMIT DROP"
-                    )
+                    await pg.execute(f"CREATE TEMP TABLE {staging} (LIKE {table} INCLUDING DEFAULTS) ON COMMIT DROP")
                     for batch in iter_batches(source, table, columns):
                         await pg.copy_records_to_table(staging, records=batch, columns=columns)
                     column_list = ", ".join(columns)
@@ -274,7 +277,7 @@ def restore_config(snapshot: Path, target: Path, overwrite: bool) -> None:
         return
     target.parent.mkdir(parents=True, exist_ok=True)
     if target.exists():
-        backup = target.with_suffix(f".db.bak-{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}")
+        backup = target.with_suffix(f".db.bak-{datetime.now(UTC):%Y%m%dT%H%M%SZ}")
         shutil.copy2(target, backup)
         print(f"Backed up existing config database to {backup}")
         target.unlink()
@@ -328,13 +331,11 @@ async def main() -> None:
 
     if args.export:
         args.backup_dir.mkdir(parents=True, exist_ok=True)
-        timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        timestamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
         for database in ("psychochauffeur-data", "psychochauffeur-config"):
             export_database(database, args.backup_dir, timestamp)
         args.data_snapshot = args.data_snapshot or args.backup_dir / f"psychochauffeur-data-{timestamp}.sqlite3"
-        args.config_snapshot = (
-            args.config_snapshot or args.backup_dir / f"psychochauffeur-config-{timestamp}.sqlite3"
-        )
+        args.config_snapshot = args.config_snapshot or args.backup_dir / f"psychochauffeur-config-{timestamp}.sqlite3"
 
     if not args.data_snapshot and not args.config_snapshot:
         parser.error("pass --export, --data-snapshot and/or --config-snapshot")
@@ -346,9 +347,7 @@ async def main() -> None:
         mismatched = [table for table, counts in report.items() if counts["postgres"] < counts["d1"]]
         manifest = args.backup_dir / "restore-manifest.json"
         manifest.parent.mkdir(parents=True, exist_ok=True)
-        manifest.write_text(
-            json.dumps(report, indent=2, default=default_serializer) + "\n", encoding="utf-8"
-        )
+        manifest.write_text(json.dumps(report, indent=2, default=default_serializer) + "\n", encoding="utf-8")
         print(f"Wrote {manifest}")
         if mismatched:
             print(f"WARNING: PostgreSQL has fewer rows than D1 for: {', '.join(mismatched)}")

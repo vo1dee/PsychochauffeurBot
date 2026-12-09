@@ -18,10 +18,12 @@ def setup(tmp_path, monkeypatch):
     audio_path.write_bytes(b"x" * 10)
 
     downloader = MagicMock()
-    downloader.fast_youtube_search = AsyncMock(return_value=[
-        {"id": "long", "webpage_url": "https://youtu.be/long", "duration": 3600, "title": "1 hour mix"},
-        {"id": "abc", "webpage_url": "https://youtu.be/abc", "duration": 200, "title": "Queen - Song"},
-    ])
+    downloader.fast_youtube_search = AsyncMock(
+        return_value=[
+            {"id": "long", "webpage_url": "https://youtu.be/long", "duration": 3600, "title": "1 hour mix"},
+            {"id": "abc", "webpage_url": "https://youtu.be/abc", "duration": 200, "title": "Queen - Song"},
+        ]
+    )
     downloader._pick_best_youtube_candidate = MagicMock(side_effect=lambda c, *a: c[0])
     downloader._download_youtube_by_url = AsyncMock(
         return_value=(str(audio_path), "Queen - Song", "Queen", "https://youtu.be/abc", "abc")

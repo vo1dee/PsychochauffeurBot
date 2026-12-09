@@ -3,9 +3,9 @@ Constants and configuration settings for the PsychoChauffeur bot.
 """
 
 import os
-from typing import Dict
+from zoneinfo import ZoneInfo
+
 from dotenv import load_dotenv
-import pytz
 
 # Load environment variables
 load_dotenv()
@@ -16,13 +16,13 @@ DATA_DIR = os.path.join(PROJECT_ROOT, "data")
 LOG_DIR = os.path.join(PROJECT_ROOT, "logs")
 DOWNLOADS_DIR = os.path.join(PROJECT_ROOT, "downloads")
 MUSIC_DIR = os.path.join(DATA_DIR, "music")
-SONG_CACHE_PATH = os.path.join(DATA_DIR, 'song_cache.json')
-VIDEO_CACHE_PATH = os.path.join(DATA_DIR, 'video_cache.json')
+SONG_CACHE_PATH = os.path.join(DATA_DIR, "song_cache.json")
+VIDEO_CACHE_PATH = os.path.join(DATA_DIR, "video_cache.json")
 SONG_CACHE_CHAT_ID = -1002597639960
 SONG_CACHE_THREAD_ID = 4248
 
 # Define timezone constant
-KYIV_TZ = pytz.timezone("Europe/Kyiv")
+KYIV_TZ = ZoneInfo("Europe/Kyiv")
 
 
 class Config:
@@ -32,24 +32,16 @@ class Config:
     DISCORD_WEBHOOK_URL: str = os.getenv("DISCORD_WEBHOOK_URL", "")
     TELEGRAM_BOT_TOKEN: str = os.getenv("TELEGRAM_BOT_TOKEN", "")
     OPENROUTER_API_KEY: str = os.getenv("OPENROUTER_API_KEY", "")
-    OPENROUTER_BASE_URL: str = os.getenv(
-        "OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1"
-    )
+    OPENROUTER_BASE_URL: str = os.getenv("OPENROUTER_BASE_URL", "https://openrouter.ai/api/v1")
     ERROR_CHANNEL_ID: str = os.getenv("ERROR_CHANNEL_ID", "")
-    SCREENSHOT_DIR: str = "python-web-screenshots"
     SPEECHMATICS_API_KEY: str = os.getenv("SPEECHMATICS_API_KEY", "")
-    NASA_API_KEY: str = os.getenv("NASA_API_KEY", "")
 
 
 class Stickers:
     """Telegram sticker IDs."""
 
-    ALIEXPRESS: str = (
-        "CAACAgQAAxkBAAEuNplnAqatdmo-G7S_065k9AXXnqUn4QACwhQAAlKL8FNCof7bbA2jAjYE"
-    )
-    LOCATION: str = (
-        "CAACAgQAAxkBAAE3R61oaOg4WXbVWO3aeHPbKFcvKR8JRAACMhsAAl0KGFDROvkaE3ex5jYE"
-    )
+    ALIEXPRESS: str = "CAACAgQAAxkBAAEuNplnAqatdmo-G7S_065k9AXXnqUn4QACwhQAAlKL8FNCof7bbA2jAjYE"
+    LOCATION: str = "CAACAgQAAxkBAAE3R61oaOg4WXbVWO3aeHPbKFcvKR8JRAACMhsAAl0KGFDROvkaE3ex5jYE"
     RESTRICTION_STICKERS = [
         "CAACAgQAAxkBAAEt8tNm9Wc6jYEQdAgQzvC917u3e8EKPgAC9hQAAtMUCVP4rJSNEWepBzYE",
         "CAACAgIAAxkBAAEyoUxn0vCR2hi81ZEkZTuffMFmG9AexQACrBgAAk_x0Es_t_KsbxvdnTYE",
@@ -61,7 +53,7 @@ class Stickers:
 class LinkModification:
     """Domain modifications for various social media platforms."""
 
-    DOMAINS: Dict[str, str] = {
+    DOMAINS: dict[str, str] = {
         "twitter.com": "fxtwitter.com",
         "x.com": "fixupx.com",
         "aliexpress.com": "aliexpress.com",
@@ -109,18 +101,10 @@ class MusicPlatforms:
 class InstagramConfig:
     """Instagram-specific download configurations."""
 
-    MAX_RETRIES = int(
-        os.getenv("INSTAGRAM_MAX_RETRIES", "6")
-    )  # Double the default for Instagram
-    RETRY_DELAY_BASE = int(
-        os.getenv("INSTAGRAM_RETRY_DELAY", "2")
-    )  # Base delay in seconds
-    RETRY_BACKOFF_MULTIPLIER = float(
-        os.getenv("INSTAGRAM_BACKOFF_MULTIPLIER", "2.0")
-    )  # Exponential backoff multiplier
-    MAX_RETRY_DELAY = int(
-        os.getenv("INSTAGRAM_MAX_RETRY_DELAY", "30")
-    )  # Maximum delay cap
+    MAX_RETRIES = int(os.getenv("INSTAGRAM_MAX_RETRIES", "6"))  # Double the default for Instagram
+    RETRY_DELAY_BASE = int(os.getenv("INSTAGRAM_RETRY_DELAY", "2"))  # Base delay in seconds
+    RETRY_BACKOFF_MULTIPLIER = float(os.getenv("INSTAGRAM_BACKOFF_MULTIPLIER", "2.0"))  # Exponential backoff multiplier
+    MAX_RETRY_DELAY = int(os.getenv("INSTAGRAM_MAX_RETRY_DELAY", "30"))  # Maximum delay cap
 
     # Instagram-specific error patterns that should trigger retries
     RETRY_ERROR_PATTERNS = [
@@ -199,14 +183,14 @@ class Weather:
     """Weather-related configurations and mappings."""
 
     # City name translations (Ukrainian -> English)
-    CITY_TRANSLATIONS: Dict[str, str] = {
+    CITY_TRANSLATIONS: dict[str, str] = {
         "кортгене": "Kortgene",
         "тель авів": "Tel Aviv",
         "тельавів": "Tel Aviv",
         "Тель Авів": "Tel Aviv",
     }
 
-    CONDITION_EMOJIS: Dict[range, str] = {
+    CONDITION_EMOJIS: dict[range, str] = {
         range(200, 300): "⛈",  # Thunderstorm
         range(300, 400): "🌧",  # Drizzle
         range(500, 600): "🌧",  # Rain
@@ -216,7 +200,7 @@ class Weather:
         range(801, 900): "☁️",  # Clouds
     }
 
-    FEELS_LIKE_EMOJIS: Dict[range, str] = {
+    FEELS_LIKE_EMOJIS: dict[range, str] = {
         range(-100, 0): "🥶",  # Very cold
         range(0, 10): "🧥",  # Cold
         range(10, 20): "🧣",  # Cool
@@ -224,14 +208,8 @@ class Weather:
         range(30, 100): "🥵",  # Very hot
     }
 
-    HUMIDITY_EMOJIS: Dict[range, str] = {
+    HUMIDITY_EMOJIS: dict[range, str] = {
         range(0, 40): "🌵",  # Dry
         range(40, 70): "😊",  # Comfortable
         range(70, 101): "💧",  # Humid
     }
-
-
-class GPT:
-    """GPT model configurations."""
-
-    # GPT model parameters

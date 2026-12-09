@@ -7,10 +7,9 @@ for scheduled delivery every Saturday at 23:00 Kyiv time.
 
 import logging
 import os
-from datetime import datetime, timedelta
-from typing import Any, Dict, List, Optional
+from datetime import UTC, datetime, timedelta
+from typing import Any
 
-import pytz
 from telegram import Update
 from telegram.ext import ContextTypes
 
@@ -37,222 +36,240 @@ def _pct_change(current: int, previous: int) -> str:
     return f"{change}%"
 
 
-async def fetch_report_data(days: int) -> Dict[str, Any]:
+async def fetch_report_data(days: int) -> dict[str, Any]:
     """Fetch all analytics data for the given period and its comparison period."""
     now = datetime.now(KYIV_TZ)
     period_start = now - timedelta(days=days)
     prev_start = period_start - timedelta(days=days)
 
-    now_utc = now.astimezone(pytz.UTC)
-    period_start_utc = period_start.astimezone(pytz.UTC)
-    prev_start_utc = prev_start.astimezone(pytz.UTC)
+    now_utc = now.astimezone(UTC)
+    period_start_utc = period_start.astimezone(UTC)
+    prev_start_utc = prev_start.astimezone(UTC)
 
     pool = await Database.get_pool()
     async with pool.acquire() as conn:
-        # 1. Message/command counts for both periods
-        counts = await conn.fetchrow("""
+        # 1. Consolidated message metrics for both periods (totals, commands, prev active chats, media, stickers, GIFs, text)
+        msg_counts = await conn.fetchrow(
+            """
             SELECT
                 COUNT(*) FILTER (WHERE timestamp >= $1 AND timestamp < $2) AS current_total,
                 COUNT(*) FILTER (WHERE timestamp >= $1 AND timestamp < $2 AND is_command = true) AS current_commands,
                 COUNT(*) FILTER (WHERE timestamp >= $3 AND timestamp < $1) AS prev_total,
-                COUNT(*) FILTER (WHERE timestamp >= $3 AND timestamp < $1 AND is_command = true) AS prev_commands
+                COUNT(*) FILTER (WHERE timestamp >= $3 AND timestamp < $1 AND is_command = true) AS prev_commands,
+                COUNT(DISTINCT chat_id) FILTER (WHERE timestamp >= $3 AND timestamp < $1) AS prev_active,
+                COUNT(*) FILTER (
+                    WHERE timestamp >= $1 AND timestamp < $2
+                      AND (raw_telegram_message ? 'photo' OR raw_telegram_message ? 'video'
+                           OR raw_telegram_message ? 'video_note')
+                ) AS media_current,
+                COUNT(*) FILTER (
+                    WHERE timestamp >= $3 AND timestamp < $1
+                      AND (raw_telegram_message ? 'photo' OR raw_telegram_message ? 'video'
+                           OR raw_telegram_message ? 'video_note')
+                ) AS media_prev,
+                COUNT(*) FILTER (
+                    WHERE timestamp >= $1 AND timestamp < $2
+                      AND raw_telegram_message ? 'sticker'
+                ) AS stickers_current,
+                COUNT(*) FILTER (
+                    WHERE timestamp >= $3 AND timestamp < $1
+                      AND raw_telegram_message ? 'sticker'
+                ) AS stickers_prev,
+                COUNT(*) FILTER (
+                    WHERE timestamp >= $1 AND timestamp < $2
+                      AND raw_telegram_message ? 'animation'
+                ) AS gifs_current,
+                COUNT(*) FILTER (
+                    WHERE timestamp >= $3 AND timestamp < $1
+                      AND raw_telegram_message ? 'animation'
+                ) AS gifs_prev,
+                COUNT(*) FILTER (
+                    WHERE timestamp >= $1 AND timestamp < $2
+                      AND is_command = false
+                      AND is_gpt_reply = false
+                      AND NOT (raw_telegram_message ? 'photo' OR raw_telegram_message ? 'video'
+                               OR raw_telegram_message ? 'video_note' OR raw_telegram_message ? 'sticker'
+                               OR raw_telegram_message ? 'animation')
+                ) AS text_msgs_current,
+                COUNT(*) FILTER (
+                    WHERE timestamp >= $3 AND timestamp < $1
+                      AND is_command = false
+                      AND is_gpt_reply = false
+                      AND NOT (raw_telegram_message ? 'photo' OR raw_telegram_message ? 'video'
+                               OR raw_telegram_message ? 'video_note' OR raw_telegram_message ? 'sticker'
+                               OR raw_telegram_message ? 'animation')
+                ) AS text_msgs_prev
             FROM messages
             WHERE timestamp >= $3 AND timestamp < $2
-        """, period_start_utc, now_utc, prev_start_utc)
+        """,
+            period_start_utc,
+            now_utc,
+            prev_start_utc,
+        )
 
-        # 2. Active chats with titles and message counts (current period)
-        active_chats = await conn.fetch("""
+        # 2. Consolidated bot_events metrics (url_modification, video_download, reaction, song_sent)
+        event_counts = await conn.fetchrow(
+            """
+            SELECT
+                COUNT(*) FILTER (
+                    WHERE event_type = 'url_modification' AND timestamp >= $1 AND timestamp < $2
+                ) AS url_mods_current,
+                COUNT(*) FILTER (
+                    WHERE event_type = 'url_modification' AND timestamp >= $3 AND timestamp < $1
+                ) AS url_mods_prev,
+                COUNT(*) FILTER (
+                    WHERE event_type = 'video_download' AND timestamp >= $1 AND timestamp < $2
+                ) AS vid_downloads_current,
+                COUNT(*) FILTER (
+                    WHERE event_type = 'video_download' AND timestamp >= $3 AND timestamp < $1
+                ) AS vid_downloads_prev,
+                COUNT(*) FILTER (
+                    WHERE event_type = 'reaction' AND timestamp >= $1 AND timestamp < $2
+                ) AS reactions_current,
+                COUNT(*) FILTER (
+                    WHERE event_type = 'reaction' AND timestamp >= $3 AND timestamp < $1
+                ) AS reactions_prev,
+                COUNT(*) FILTER (
+                    WHERE event_type = 'song_sent' AND timestamp >= $1 AND timestamp < $2
+                ) AS songs_current,
+                COUNT(*) FILTER (
+                    WHERE event_type = 'song_sent' AND timestamp >= $3 AND timestamp < $1
+                ) AS songs_prev
+            FROM bot_events
+            WHERE event_type IN ('url_modification', 'video_download', 'reaction', 'song_sent')
+              AND timestamp >= $3 AND timestamp < $2
+        """,
+            period_start_utc,
+            now_utc,
+            prev_start_utc,
+        )
+
+        # 3. Chat lifecycle counts (total, new in period, inactive >14d) in one scan
+        chat_lifecycle = await conn.fetchrow(
+            """
+            SELECT
+                COUNT(*) AS total_chats,
+                COUNT(*) FILTER (WHERE first_ts >= $1 AND first_ts < $2) AS new_chats,
+                COUNT(*) FILTER (WHERE last_ts < $3) AS inactive_count
+            FROM (
+                SELECT chat_id, MIN(timestamp) AS first_ts, MAX(timestamp) AS last_ts
+                FROM messages
+                GROUP BY chat_id
+            ) sub
+        """,
+            period_start_utc,
+            now_utc,
+            (now - timedelta(days=14)).astimezone(UTC),
+        )
+
+        # 4. Active chats with titles and message counts (current period)
+        active_chats = await conn.fetch(
+            """
             SELECT m.chat_id, c.title, COUNT(*) AS cnt
             FROM messages m
             LEFT JOIN chats c ON m.chat_id = c.chat_id
             WHERE m.timestamp >= $1 AND m.timestamp < $2
             GROUP BY m.chat_id, c.title
             ORDER BY cnt DESC
-        """, period_start_utc, now_utc)
-
-        # 3. Previous period active chat count
-        prev_active = await conn.fetchval("""
-            SELECT COUNT(DISTINCT chat_id) FROM messages
-            WHERE timestamp >= $1 AND timestamp < $2
-        """, prev_start_utc, period_start_utc)
-
-        # 4. New chats (first-ever message falls in current period)
-        new_chats = await conn.fetchval("""
-            SELECT COUNT(*) FROM (
-                SELECT chat_id FROM messages
-                GROUP BY chat_id
-                HAVING MIN(timestamp) >= $1 AND MIN(timestamp) < $2
-            ) sub
-        """, period_start_utc, now_utc)
+        """,
+            period_start_utc,
+            now_utc,
+        )
 
         # 5. Top commands
-        top_commands = await conn.fetch("""
+        top_commands = await conn.fetch(
+            """
             SELECT command_name, COUNT(*) AS cnt
             FROM messages
             WHERE timestamp >= $1 AND timestamp < $2
               AND is_command = true AND command_name IS NOT NULL
             GROUP BY command_name
             ORDER BY cnt DESC LIMIT 10
-        """, period_start_utc, now_utc)
+        """,
+            period_start_utc,
+            now_utc,
+        )
 
         # 6. Top users (excluding bots)
-        top_users = await conn.fetch("""
+        top_users = await conn.fetch(
+            """
             SELECT u.user_id, u.username, u.first_name, COUNT(*) AS cnt
             FROM messages m
             JOIN users u ON m.user_id = u.user_id
             WHERE m.timestamp >= $1 AND m.timestamp < $2 AND u.is_bot = false
             GROUP BY u.user_id, u.username, u.first_name
             ORDER BY cnt DESC LIMIT 5
-        """, period_start_utc, now_utc)
+        """,
+            period_start_utc,
+            now_utc,
+        )
 
-        # 7. Hourly distribution (Kyiv time)
-        hourly = await conn.fetch("""
-            SELECT EXTRACT(HOUR FROM timestamp AT TIME ZONE 'Europe/Kyiv')::int AS hour,
-                   COUNT(*) AS cnt
-            FROM messages
-            WHERE timestamp >= $1 AND timestamp < $2
-            GROUP BY hour ORDER BY hour
-        """, period_start_utc, now_utc)
-
-        # 8. Daily breakdown
-        daily = await conn.fetch("""
+        # 7. Hourly and daily distributions in a single scan (Kyiv time)
+        time_buckets = await conn.fetch(
+            """
             SELECT
-                (timestamp AT TIME ZONE 'Europe/Kyiv')::date AS day,
-                COUNT(*) AS total,
+                hour,
+                day,
+                COUNT(*) AS cnt,
                 COUNT(*) FILTER (WHERE is_command = true) AS commands
-            FROM messages
-            WHERE timestamp >= $1 AND timestamp < $2
-            GROUP BY day ORDER BY day
-        """, period_start_utc, now_utc)
-
-        # 9. Inactive chats (no activity in >14 days)
-        inactive_count = await conn.fetchval("""
-            SELECT COUNT(*) FROM (
-                SELECT chat_id FROM messages
-                GROUP BY chat_id
-                HAVING MAX(timestamp) < $1
+            FROM (
+                SELECT
+                    EXTRACT(HOUR FROM timestamp AT TIME ZONE 'Europe/Kyiv')::int AS hour,
+                    (timestamp AT TIME ZONE 'Europe/Kyiv')::date AS day,
+                    is_command
+                FROM messages
+                WHERE timestamp >= $1 AND timestamp < $2
             ) sub
-        """, (now - timedelta(days=14)).astimezone(pytz.UTC))
-
-        # 10. Total chats ever
-        total_chats = await conn.fetchval("SELECT COUNT(DISTINCT chat_id) FROM messages")
-
-        # 11. URL modification and video download counts
-        url_mods = await conn.fetchrow("""
-            SELECT
-                COUNT(*) FILTER (WHERE timestamp >= $1 AND timestamp < $2) AS current_count,
-                COUNT(*) FILTER (WHERE timestamp >= $3 AND timestamp < $1) AS prev_count
-            FROM bot_events
-            WHERE event_type = 'url_modification'
-              AND timestamp >= $3 AND timestamp < $2
-        """, period_start_utc, now_utc, prev_start_utc)
-
-        vid_downloads = await conn.fetchrow("""
-            SELECT
-                COUNT(*) FILTER (WHERE timestamp >= $1 AND timestamp < $2) AS current_count,
-                COUNT(*) FILTER (WHERE timestamp >= $3 AND timestamp < $1) AS prev_count
-            FROM bot_events
-            WHERE event_type = 'video_download'
-              AND timestamp >= $3 AND timestamp < $2
-        """, period_start_utc, now_utc, prev_start_utc)
-
-        # 12. Media sent (photos + videos)
-        media = await conn.fetchrow("""
-            SELECT
-                COUNT(*) FILTER (WHERE timestamp >= $1 AND timestamp < $2) AS current_count,
-                COUNT(*) FILTER (WHERE timestamp >= $3 AND timestamp < $1) AS prev_count
-            FROM messages
-            WHERE timestamp >= $3 AND timestamp < $2
-              AND (raw_telegram_message ? 'photo' OR raw_telegram_message ? 'video'
-                   OR raw_telegram_message ? 'video_note')
-        """, period_start_utc, now_utc, prev_start_utc)
-
-        # 13. User reactions added
-        reactions = await conn.fetchrow("""
-            SELECT
-                COUNT(*) FILTER (WHERE timestamp >= $1 AND timestamp < $2) AS current_count,
-                COUNT(*) FILTER (WHERE timestamp >= $3 AND timestamp < $1) AS prev_count
-            FROM bot_events
-            WHERE event_type = 'reaction'
-              AND timestamp >= $3 AND timestamp < $2
-        """, period_start_utc, now_utc, prev_start_utc)
-
-        # 14. Stickers sent
-        stickers = await conn.fetchrow("""
-            SELECT
-                COUNT(*) FILTER (WHERE timestamp >= $1 AND timestamp < $2) AS current_count,
-                COUNT(*) FILTER (WHERE timestamp >= $3 AND timestamp < $1) AS prev_count
-            FROM messages
-            WHERE timestamp >= $3 AND timestamp < $2
-              AND raw_telegram_message ? 'sticker'
-        """, period_start_utc, now_utc, prev_start_utc)
-
-        # 15. GIFs sent
-        gifs = await conn.fetchrow("""
-            SELECT
-                COUNT(*) FILTER (WHERE timestamp >= $1 AND timestamp < $2) AS current_count,
-                COUNT(*) FILTER (WHERE timestamp >= $3 AND timestamp < $1) AS prev_count
-            FROM messages
-            WHERE timestamp >= $3 AND timestamp < $2
-              AND raw_telegram_message ? 'animation'
-        """, period_start_utc, now_utc, prev_start_utc)
-
-        # 16. Songs sent
-        songs = await conn.fetchrow("""
-            SELECT
-                COUNT(*) FILTER (WHERE timestamp >= $1 AND timestamp < $2) AS current_count,
-                COUNT(*) FILTER (WHERE timestamp >= $3 AND timestamp < $1) AS prev_count
-            FROM bot_events
-            WHERE event_type = 'song_sent'
-              AND timestamp >= $3 AND timestamp < $2
-        """, period_start_utc, now_utc, prev_start_utc)
-
-        # 17. Text messages (no media, no commands, no GPT replies)
-        text_msgs = await conn.fetchrow("""
-            SELECT
-                COUNT(*) FILTER (WHERE timestamp >= $1 AND timestamp < $2) AS current_count,
-                COUNT(*) FILTER (WHERE timestamp >= $3 AND timestamp < $1) AS prev_count
-            FROM messages
-            WHERE timestamp >= $3 AND timestamp < $2
-              AND is_command = false
-              AND is_gpt_reply = false
-              AND NOT (raw_telegram_message ? 'photo' OR raw_telegram_message ? 'video'
-                       OR raw_telegram_message ? 'video_note' OR raw_telegram_message ? 'sticker'
-                       OR raw_telegram_message ? 'animation')
-        """, period_start_utc, now_utc, prev_start_utc)
+            GROUP BY GROUPING SETS ((hour), (day))
+        """,
+            period_start_utc,
+            now_utc,
+        )
+        hourly = sorted(
+            ({"hour": r["hour"], "cnt": r["cnt"]} for r in time_buckets if r["hour"] is not None),
+            key=lambda r: r["hour"],
+        )
+        daily = sorted(
+            (
+                {"day": r["day"], "total": r["cnt"], "commands": r["commands"]}
+                for r in time_buckets
+                if r["day"] is not None
+            ),
+            key=lambda r: r["day"],
+        )
 
     return {
         "now": now,
         "period_start": period_start,
-        "current_total": counts["current_total"],
-        "current_commands": counts["current_commands"],
-        "prev_total": counts["prev_total"],
-        "prev_commands": counts["prev_commands"],
+        "current_total": msg_counts["current_total"] or 0,
+        "current_commands": msg_counts["current_commands"] or 0,
+        "prev_total": msg_counts["prev_total"] or 0,
+        "prev_commands": msg_counts["prev_commands"] or 0,
         "active_chats": active_chats,
-        "prev_active_count": prev_active or 0,
-        "new_chats": new_chats or 0,
+        "prev_active_count": msg_counts["prev_active"] or 0,
+        "new_chats": (chat_lifecycle["new_chats"] or 0) if chat_lifecycle else 0,
         "top_commands": top_commands,
         "top_users": top_users,
         "hourly": hourly,
         "daily": daily,
-        "inactive_count": inactive_count or 0,
-        "total_chats": total_chats or 0,
-        "url_mods_current": url_mods["current_count"] or 0,
-        "url_mods_prev": url_mods["prev_count"] or 0,
-        "vid_downloads_current": vid_downloads["current_count"] or 0,
-        "vid_downloads_prev": vid_downloads["prev_count"] or 0,
-        "media_current": media["current_count"] or 0,
-        "media_prev": media["prev_count"] or 0,
-        "reactions_current": reactions["current_count"] or 0,
-        "reactions_prev": reactions["prev_count"] or 0,
-        "stickers_current": stickers["current_count"] or 0,
-        "stickers_prev": stickers["prev_count"] or 0,
-        "gifs_current": gifs["current_count"] or 0,
-        "gifs_prev": gifs["prev_count"] or 0,
-        "songs_current": songs["current_count"] or 0,
-        "songs_prev": songs["prev_count"] or 0,
-        "text_msgs_current": text_msgs["current_count"] or 0,
-        "text_msgs_prev": text_msgs["prev_count"] or 0,
+        "inactive_count": (chat_lifecycle["inactive_count"] or 0) if chat_lifecycle else 0,
+        "total_chats": (chat_lifecycle["total_chats"] or 0) if chat_lifecycle else 0,
+        "url_mods_current": event_counts["url_mods_current"] or 0,
+        "url_mods_prev": event_counts["url_mods_prev"] or 0,
+        "vid_downloads_current": event_counts["vid_downloads_current"] or 0,
+        "vid_downloads_prev": event_counts["vid_downloads_prev"] or 0,
+        "media_current": msg_counts["media_current"] or 0,
+        "media_prev": msg_counts["media_prev"] or 0,
+        "reactions_current": event_counts["reactions_current"] or 0,
+        "reactions_prev": event_counts["reactions_prev"] or 0,
+        "stickers_current": msg_counts["stickers_current"] or 0,
+        "stickers_prev": msg_counts["stickers_prev"] or 0,
+        "gifs_current": msg_counts["gifs_current"] or 0,
+        "gifs_prev": msg_counts["gifs_prev"] or 0,
+        "songs_current": event_counts["songs_current"] or 0,
+        "songs_prev": event_counts["songs_prev"] or 0,
+        "text_msgs_current": msg_counts["text_msgs_current"] or 0,
+        "text_msgs_prev": msg_counts["text_msgs_prev"] or 0,
     }
 
 
@@ -261,7 +278,7 @@ def _html(text: str) -> str:
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
-def _peak_start_hour(hourly: List) -> Optional[int]:
+def _peak_start_hour(hourly: list) -> int | None:
     """Return the start hour (0-23) of the busiest 2-hour window, or None if no data."""
     if not hourly:
         return None
@@ -274,7 +291,7 @@ def _peak_start_hour(hourly: List) -> Optional[int]:
     return best_start
 
 
-def _peak_time_range(hourly: List) -> str:
+def _peak_time_range(hourly: list) -> str:
     """Find the best 2-hour window from hourly data."""
     start = _peak_start_hour(hourly)
     if start is None:
@@ -290,9 +307,9 @@ def _user_label(user: Any) -> str:
     return f"@{user['username']}" if user["username"] else _html(user["first_name"])
 
 
-def _build_insights(data: Dict[str, Any], days: int) -> str:
+def _build_insights(data: dict[str, Any], days: int) -> str:
     """Build the single-line insights paragraph."""
-    parts: List[str] = []
+    parts: list[str] = []
 
     active_count = len(data["active_chats"])
     total_chats = data["total_chats"]
@@ -301,9 +318,7 @@ def _build_insights(data: Dict[str, Any], days: int) -> str:
 
     # Power users
     if data["top_users"]:
-        names = []
-        for u in data["top_users"][:3]:
-            names.append(_user_label(u))
+        names = [_user_label(u) for u in data["top_users"][:3]]
         parts.append(f"power users: {', '.join(names)}")
 
     # Anomaly detection: find biggest daily spike/drop
@@ -341,7 +356,7 @@ def _build_insights(data: Dict[str, Any], days: int) -> str:
     return ". ".join(parts) + "."
 
 
-def format_report(data: Dict[str, Any], days: int) -> str:
+def format_report(data: dict[str, Any], days: int) -> str:
     """Format analytics data into a concise, insight-driven HTML report."""
     start_str = data["period_start"].strftime("%b %d")
     end_str = data["now"].strftime("%b %d")
@@ -376,7 +391,7 @@ def format_report(data: Dict[str, Any], days: int) -> str:
         lines.append(f"🔥 <b>Most used feature:</b> /{_html(cmd_name)}")
 
     lines.append(f"😴 <b>Dead chats:</b> {inactive} (no activity in 14 days)")
-    _peak_h = _peak_start_hour(data['hourly'])
+    _peak_h = _peak_start_hour(data["hourly"])
     _peak_icon = clock_emoji(_peak_h) if _peak_h is not None else "⏱"
     lines.append(f"{_peak_icon} <b>Peak time:</b> {_peak_time_range(data['hourly'])}")
 
@@ -418,7 +433,7 @@ def format_report(data: Dict[str, Any], days: int) -> str:
     report = "\n".join(lines)
 
     if len(report) > MAX_MESSAGE_LENGTH:
-        report = report[:MAX_MESSAGE_LENGTH - 20] + "\n...(truncated)"
+        report = report[: MAX_MESSAGE_LENGTH - 20] + "\n...(truncated)"
 
     return report
 

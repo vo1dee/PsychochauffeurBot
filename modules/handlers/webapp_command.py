@@ -43,7 +43,9 @@ async def webapp_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             button = InlineKeyboardButton("🌤 Відкрити погоду", url=f"https://t.me/{bot_username}/{short_name}")
             text = "Демо Web App з погодою (відкриється всередині Telegram):"
         else:
-            button = InlineKeyboardButton("💬 Відкрити в приватному чаті", url=f"https://t.me/{bot_username}?start=webapp")
+            button = InlineKeyboardButton(
+                "💬 Відкрити в приватному чаті", url=f"https://t.me/{bot_username}?start=webapp"
+            )
             text = "У групах Web App доступний через приватний чат з ботом — надішліть там /webapp."
 
     await update.message.reply_text(text, reply_markup=InlineKeyboardMarkup([[button]]))

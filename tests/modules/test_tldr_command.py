@@ -54,8 +54,10 @@ async def test_no_reply_no_link_shows_usage():
 @pytest.mark.asyncio
 async def test_inline_link_without_reply_is_summarized():
     update, _, status_msg = _make_update()
-    with patch.object(tldr, "_fetch_url_text", new=AsyncMock(return_value="page text")) as fetch, \
-         patch.object(tldr, "_summarize_chunked", new=AsyncMock(return_value="summary")) as summarize:
+    with (
+        patch.object(tldr, "_fetch_url_text", new=AsyncMock(return_value="page text")) as fetch,
+        patch.object(tldr, "_summarize_chunked", new=AsyncMock(return_value="summary")) as summarize,
+    ):
         await tldr_command(update, _make_context(["english", "https://example.com/a"]))
     fetch.assert_awaited_once_with("https://example.com/a")
     summarize.assert_awaited_once_with("page text", "english")
@@ -68,8 +70,10 @@ async def test_inline_link_wins_over_reply():
     replied.text = "see https://other.example/b"
     replied.caption = None
     update, _, _ = _make_update(reply_to=replied)
-    with patch.object(tldr, "_fetch_url_text", new=AsyncMock(return_value="page text")) as fetch, \
-         patch.object(tldr, "_summarize_chunked", new=AsyncMock(return_value="summary")):
+    with (
+        patch.object(tldr, "_fetch_url_text", new=AsyncMock(return_value="page text")) as fetch,
+        patch.object(tldr, "_summarize_chunked", new=AsyncMock(return_value="summary")),
+    ):
         await tldr_command(update, _make_context(["https://example.com/a"]))
     fetch.assert_awaited_once_with("https://example.com/a")
 
@@ -77,8 +81,10 @@ async def test_inline_link_wins_over_reply():
 @pytest.mark.asyncio
 async def test_inline_link_fetch_failure_reports_error():
     update, _, status_msg = _make_update()
-    with patch.object(tldr, "_fetch_url_text", new=AsyncMock(return_value=None)), \
-         patch.object(tldr, "_summarize_chunked", new=AsyncMock()) as summarize:
+    with (
+        patch.object(tldr, "_fetch_url_text", new=AsyncMock(return_value=None)),
+        patch.object(tldr, "_summarize_chunked", new=AsyncMock()) as summarize,
+    ):
         await tldr_command(update, _make_context(["https://example.com/a"]))
     summarize.assert_not_called()
     assert "example.com" in status_msg.edit_text.call_args.args[0]
@@ -90,8 +96,10 @@ async def test_reply_mode_still_works():
     replied.text = "read this https://other.example/b"
     replied.caption = None
     update, _, _ = _make_update(reply_to=replied)
-    with patch.object(tldr, "_fetch_url_text", new=AsyncMock(return_value="page text")) as fetch, \
-         patch.object(tldr, "_summarize_chunked", new=AsyncMock(return_value="summary")):
+    with (
+        patch.object(tldr, "_fetch_url_text", new=AsyncMock(return_value="page text")) as fetch,
+        patch.object(tldr, "_summarize_chunked", new=AsyncMock(return_value="summary")),
+    ):
         await tldr_command(update, _make_context(["original"]))
     fetch.assert_awaited_once_with("https://other.example/b")
 
@@ -112,8 +120,10 @@ async def test_reddit_failure_with_message_text_summarizes_text():
     replied.text = "look at this https://www.reddit.com/r/x/comments/abc/t/ wild stuff"
     replied.caption = None
     update, message, _ = _make_update(reply_to=replied)
-    with patch.object(tldr, "_fetch_url_text", new=AsyncMock(return_value=None)), \
-         patch.object(tldr, "_summarize_chunked", new=AsyncMock(return_value="summary")) as summarize:
+    with (
+        patch.object(tldr, "_fetch_url_text", new=AsyncMock(return_value=None)),
+        patch.object(tldr, "_summarize_chunked", new=AsyncMock(return_value="summary")) as summarize,
+    ):
         await tldr_command(update, _make_context([]))
     summarize.assert_awaited_once_with("look at this  wild stuff", "ukrainian")
     warning = message.reply_text.call_args_list[1].args[0]

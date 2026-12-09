@@ -8,11 +8,10 @@ from the rotating logs/error.log files.
 
 from __future__ import annotations
 
-import os
 import re
 from datetime import date, datetime, timedelta
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 from modules.database import Database
 
@@ -36,7 +35,8 @@ async def fetch_users(page: int = 1, per_page: int = 50, q: str = "") -> dict[st
             WHERE $1 = '' OR u.username ILIKE $2 OR u.first_name ILIKE $2
                   OR u.last_name ILIKE $2 OR CAST(u.user_id AS TEXT) LIKE $2
             """,
-            q, pattern,
+            q,
+            pattern,
         )
         rows = await conn.fetch(
             """
@@ -53,10 +53,12 @@ async def fetch_users(page: int = 1, per_page: int = 50, q: str = "") -> dict[st
             ORDER BY msg_count DESC, u.user_id
             LIMIT $3 OFFSET $4
             """,
-            q, pattern, per_page, offset,
+            q,
+            pattern,
+            per_page,
+            offset,
         )
-    return {"rows": [dict(r) for r in rows], "total": total, "page": page,
-            "pages": max(1, -(-total // per_page))}
+    return {"rows": [dict(r) for r in rows], "total": total, "page": page, "pages": max(1, -(-total // per_page))}
 
 
 async def fetch_chats(page: int = 1, per_page: int = 50, q: str = "") -> dict[str, Any]:
@@ -70,7 +72,8 @@ async def fetch_chats(page: int = 1, per_page: int = 50, q: str = "") -> dict[st
             SELECT COUNT(*) FROM chats c
             WHERE $1 = '' OR c.title ILIKE $2 OR CAST(c.chat_id AS TEXT) LIKE $2
             """,
-            q, pattern,
+            q,
+            pattern,
         )
         rows = await conn.fetch(
             """
@@ -85,17 +88,19 @@ async def fetch_chats(page: int = 1, per_page: int = 50, q: str = "") -> dict[st
             ORDER BY msg_count DESC, c.chat_id
             LIMIT $3 OFFSET $4
             """,
-            q, pattern, per_page, offset,
+            q,
+            pattern,
+            per_page,
+            offset,
         )
-    return {"rows": [dict(r) for r in rows], "total": total, "page": page,
-            "pages": max(1, -(-total // per_page))}
+    return {"rows": [dict(r) for r in rows], "total": total, "page": page, "pages": max(1, -(-total // per_page))}
 
 
 async def fetch_messages(
     page: int = 1,
     per_page: int = 50,
-    chat_id: Optional[int] = None,
-    user_id: Optional[int] = None,
+    chat_id: int | None = None,
+    user_id: int | None = None,
     q: str = "",
     only_commands: bool = False,
     only_gpt: bool = False,
@@ -124,9 +129,7 @@ async def fetch_messages(
     where_sql = " AND ".join(where)
 
     async with pool.acquire() as conn:
-        total = await conn.fetchval(
-            f"SELECT COUNT(*) FROM messages m WHERE {where_sql}", *params
-        )
+        total = await conn.fetchval(f"SELECT COUNT(*) FROM messages m WHERE {where_sql}", *params)
         rows = await conn.fetch(
             f"""
             SELECT m.internal_message_id, m.message_id, m.chat_id, m.user_id,
@@ -142,17 +145,14 @@ async def fetch_messages(
             """,
             *params,
         )
-    return {"rows": [dict(r) for r in rows], "total": total, "page": page,
-            "pages": max(1, -(-total // per_page))}
+    return {"rows": [dict(r) for r in rows], "total": total, "page": page, "pages": max(1, -(-total // per_page))}
 
 
 async def fetch_chat_options() -> list[dict[str, Any]]:
     """Compact chat list for filter dropdowns."""
     pool = await Database.get_pool()
     async with pool.acquire() as conn:
-        rows = await conn.fetch(
-            "SELECT chat_id, chat_type, title FROM chats ORDER BY title NULLS LAST"
-        )
+        rows = await conn.fetch("SELECT chat_id, chat_type, title FROM chats ORDER BY title NULLS LAST")
     return [dict(r) for r in rows]
 
 
@@ -216,8 +216,7 @@ async def fetch_activity_series(days: int = 30) -> list[dict[str, Any]]:
             """,
             days,
         )
-    return _fill_days([dict(r) for r in rows], days,
-                      ["messages", "active_users", "commands", "gpt_replies"])
+    return _fill_days([dict(r) for r in rows], days, ["messages", "active_users", "commands", "gpt_replies"])
 
 
 async def fetch_new_users_series(days: int = 30) -> list[dict[str, Any]]:
@@ -286,7 +285,8 @@ async def fetch_top_chats(days: int = 30, limit: int = 10) -> list[dict[str, Any
             WHERE m.timestamp >= NOW() - ($1::int || ' days')::interval
             GROUP BY m.chat_id, c.title ORDER BY count DESC LIMIT $2
             """,
-            days, limit,
+            days,
+            limit,
         )
     return [dict(r) for r in rows]
 
@@ -305,7 +305,8 @@ async def fetch_top_users(days: int = 30, limit: int = 10) -> list[dict[str, Any
             GROUP BY m.user_id, u.username, u.first_name
             ORDER BY count DESC LIMIT $2
             """,
-            days, limit,
+            days,
+            limit,
         )
     return [dict(r) for r in rows]
 
@@ -321,7 +322,8 @@ async def fetch_top_commands(days: int = 30, limit: int = 15) -> list[dict[str, 
               AND timestamp >= NOW() - ($1::int || ' days')::interval
             GROUP BY command_name ORDER BY count DESC LIMIT $2
             """,
-            days, limit,
+            days,
+            limit,
         )
     return [dict(r) for r in rows]
 
@@ -430,15 +432,14 @@ def parse_error_log(days: int = 30, recent_limit: int = 50) -> dict[str, Any]:
     entries: list[dict[str, Any]] = []
 
     files = [LOG_DIR / "error.log"]
-    files += sorted(LOG_DIR.glob("error.log.*"),
-                    key=lambda p: p.stat().st_mtime, reverse=True)
+    files += sorted(LOG_DIR.glob("error.log.*"), key=lambda p: p.stat().st_mtime, reverse=True)
 
     for path in files:
         if not path.exists():
             continue
         try:
             with open(path, encoding="utf-8", errors="replace") as f:
-                current: Optional[dict[str, Any]] = None
+                current: dict[str, Any] | None = None
                 for line in f:
                     m = _LOG_LINE.match(line.rstrip("\n"))
                     if m:
@@ -476,7 +477,8 @@ def parse_error_log(days: int = 30, recent_limit: int = 50) -> dict[str, Any]:
         "daily": [by_day.get(d, 0) for d in labels],
         "top_groups": sorted(
             ({"message": k, "count": v} for k, v in groups.items()),
-            key=lambda g: g["count"], reverse=True,
+            key=lambda g: g["count"],
+            reverse=True,
         )[:15],
         "recent": entries[:recent_limit],
     }

@@ -18,9 +18,9 @@ restarts; if the schema changes, stale buttons answer "menu outdated".
 """
 
 import hashlib
-from typing import Any, Dict, List, Tuple
+from typing import Any
 
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Message, Update
 from telegram.error import BadRequest
 from telegram.ext import ContextTypes
 
@@ -33,7 +33,7 @@ from config_v2.schema import (
     telegram_fields,
     telegram_modules,
 )
-from modules.logger import general_logger, error_logger
+from modules.logger import error_logger, general_logger
 
 CB_PREFIX = "cfg"
 
@@ -59,7 +59,7 @@ def _field_hash(module: str, path: str) -> str:
     return hashlib.sha1(f"{module}:{path}".encode()).hexdigest()[:8]
 
 
-def _fields_by_hash(chat_type: str) -> Dict[str, TelegramField]:
+def _fields_by_hash(chat_type: str) -> dict[str, TelegramField]:
     return {
         _field_hash(f.module, f.path): f
         for module in telegram_modules(chat_type)
@@ -79,7 +79,7 @@ def _walk(data: Any, path: str) -> Any:
     return data
 
 
-def _has_override(chat_rows: Dict[str, Any], path: str) -> bool:
+def _has_override(chat_rows: dict[str, Any], path: str) -> bool:
     head, _, rest = path.partition(".")
     if head not in chat_rows:
         return False
@@ -113,34 +113,28 @@ async def _is_allowed(update: Update, context: ContextTypes.DEFAULT_TYPE) -> boo
         member = await context.bot.get_chat_member(chat.id, user.id)
         return member.status in ("administrator", "creator")
     except Exception as e:
-        general_logger.warning(
-            f"Failed admin check for user {user.id} in chat {chat.id}: {e}"
-        )
+        general_logger.warning(f"Failed admin check for user {user.id} in chat {chat.id}: {e}")
         return False
 
 
 # ---------------------------------------------------------------------------
 # Rendering
 # ---------------------------------------------------------------------------
-def _build_root(chat_type: str) -> Tuple[str, InlineKeyboardMarkup]:
+def _build_root(chat_type: str) -> tuple[str, InlineKeyboardMarkup]:
     text = ROOT_TEXT
     if chat_type == "group":
         text += "\n\nЗмінювати налаштування можуть лише адміністратори."
     rows = [
-        [
-            InlineKeyboardButton(
-                get_module_label(module, "uk"), callback_data=f"{CB_PREFIX}:c:{module}"
-            )
-        ]
+        [InlineKeyboardButton(get_module_label(module, "uk"), callback_data=f"{CB_PREFIX}:c:{module}")]
         for module in telegram_modules(chat_type)
     ]
     rows.append([InlineKeyboardButton("❌ Закрити", callback_data=f"{CB_PREFIX}:x")])
     return text, InlineKeyboardMarkup(rows)
 
 
-def _stepper_row(field: TelegramField, current: Any, fhash: str) -> List[InlineKeyboardButton]:
+def _stepper_row(field: TelegramField, current: Any, fhash: str) -> list[InlineKeyboardButton]:
     steps = FLOAT_STEPS if field.value_type is float else INT_STEPS
-    buttons: List[InlineKeyboardButton] = []
+    buttons: list[InlineKeyboardButton] = []
     for step in steps:
         target = current + step
         if field.ge is not None:
@@ -154,17 +148,11 @@ def _stepper_row(field: TelegramField, current: Any, fhash: str) -> List[InlineK
         if target == current:
             continue
         label = f"{'+' if step > 0 else '−'}{abs(step):g}"
-        buttons.append(
-            InlineKeyboardButton(
-                label, callback_data=f"{CB_PREFIX}:s:{fhash}:{target:g}"
-            )
-        )
+        buttons.append(InlineKeyboardButton(label, callback_data=f"{CB_PREFIX}:s:{fhash}:{target:g}"))
     return buttons
 
 
-async def _build_category(
-    chat_id: str, chat_type: str, module: str
-) -> Tuple[str, InlineKeyboardMarkup]:
+async def _build_category(chat_id: str, chat_type: str, module: str) -> tuple[str, InlineKeyboardMarkup]:
     mgr = config_manager()
     resolved = await mgr.get_resolved_raw(chat_id, module)
     chat_rows = await mgr.db.get_module_config(chat_id, module)
@@ -176,7 +164,7 @@ async def _build_category(
         lines.append(description)
     lines.append("")
 
-    rows: List[List[InlineKeyboardButton]] = []
+    rows: list[list[InlineKeyboardButton]] = []
     for field in fields:
         fhash = _field_hash(field.module, field.path)
         value = _walk(resolved, field.path)
@@ -189,11 +177,7 @@ async def _build_category(
         if field.description:
             lines.append(f"  {field.description}")
 
-        reset_btn = (
-            [InlineKeyboardButton("↺", callback_data=f"{CB_PREFIX}:r:{fhash}")]
-            if overridden
-            else []
-        )
+        reset_btn = [InlineKeyboardButton("↺", callback_data=f"{CB_PREFIX}:r:{fhash}")] if overridden else []
 
         if field.widget == "toggle" or field.value_type is bool:
             state = "✅" if value else "⬜"
@@ -270,10 +254,15 @@ def _parse_value(field: TelegramField, raw: str) -> Any:
 async def config_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Handle /config and /settings — show the settings menu."""
     chat = update.effective_chat
-    if not chat or not update.message or chat.type not in (
-        "private",
-        "group",
-        "supergroup",
+    if (
+        not chat
+        or not update.message
+        or chat.type
+        not in (
+            "private",
+            "group",
+            "supergroup",
+        )
     ):
         return
 
@@ -282,18 +271,14 @@ async def config_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         return
 
     chat_type = _normalize_chat_type(chat.type)
-    chat_name = chat.title or (
-        update.effective_user.full_name if update.effective_user else ""
-    )
+    chat_name = chat.title or (update.effective_user.full_name if update.effective_user else "")
     await config_manager().ensure_chat(str(chat.id), chat.type, chat_name or "")
 
     text, markup = _build_root(chat_type)
     await update.message.reply_text(text, reply_markup=markup, parse_mode="HTML")
 
 
-async def handle_config_callback(
-    update: Update, context: ContextTypes.DEFAULT_TYPE
-) -> None:
+async def handle_config_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Handle all cfg:* callback presses (admin re-checked on every press)."""
     query = update.callback_query
     chat = update.effective_chat
@@ -315,7 +300,7 @@ async def handle_config_callback(
 
         elif action == "x":
             await query.answer()
-            if query.message:
+            if isinstance(query.message, Message):
                 await query.message.delete()
 
         elif action == "m":
@@ -356,9 +341,7 @@ async def handle_config_callback(
         general_logger.warning(f"Invalid /config callback {query.data}: {e}")
         await query.answer(MSG_STALE_MENU, show_alert=True)
     except Exception as e:
-        error_logger.error(
-            f"Error handling /config callback {query.data}: {e}", exc_info=True
-        )
+        error_logger.error(f"Error handling /config callback {query.data}: {e}", exc_info=True)
         await query.answer("❌ Сталася помилка. Спробуйте ще раз.", show_alert=True)
 
 

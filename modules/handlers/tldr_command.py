@@ -1,21 +1,21 @@
 """TLDR command handler — fetches URL content or summarizes replied message text."""
 
 import re
-from typing import Optional
 from urllib.parse import urlparse
 
 from telegram import Update
 from telegram.ext import ContextTypes
 
+from config_v2.manager import config_manager, get_config
+from config_v2.schema import GPTConfig
 from modules.gpt import GPT_MODEL_TEXT, client
 from modules.link_reader import REDDIT_DOMAIN_PATTERN, fetch_url_text, fetch_x_post_text
-from modules.social_images import is_x_url
 from modules.logger import error_logger
-from config_v2.compat import get_shared_config_manager
+from modules.social_images import is_x_url
 
 CHUNK_SIZE = 4000
 MAX_CONTENT_LENGTH = 40_000
-URL_PATTERN = re.compile(r'https?://\S+')
+URL_PATTERN = re.compile(r"https?://\S+")
 
 # Reddit blocks anonymous requests from server IPs, so its failures get their own explanation
 REDDIT_BLOCKED = "Reddit не пускає бота до постів."
@@ -40,14 +40,14 @@ _MERGE_PROMPTS = {
 }
 
 
-async def _fetch_url_text(url: str) -> Optional[str]:
+async def _fetch_url_text(url: str) -> str | None:
     """Readable text of the linked page (X post, Reddit post or web page), or None."""
     if is_x_url(url):
         return await fetch_x_post_text(url, timeout=15)
     return await fetch_url_text(url, MAX_CONTENT_LENGTH, timeout=15.0)
 
 
-async def _gpt_call(system_prompt: str, user_content: str) -> Optional[str]:
+async def _gpt_call(system_prompt: str, user_content: str) -> str | None:
     """Make a single GPT call and return the response text."""
     try:
         response = await client.chat.completions.create(
@@ -67,7 +67,7 @@ async def _gpt_call(system_prompt: str, user_content: str) -> Optional[str]:
 
 async def _summarize_chunked(text: str, lang: str) -> str:
     """Chunk text, summarize each chunk, then merge into a final summary."""
-    chunks = [text[i:i + CHUNK_SIZE] for i in range(0, len(text), CHUNK_SIZE)]
+    chunks = [text[i : i + CHUNK_SIZE] for i in range(0, len(text), CHUNK_SIZE)]
     system_prompt = _SYSTEM_PROMPTS[lang]
     chunk_prompt = _CHUNK_PROMPTS[lang]
 
@@ -97,10 +97,10 @@ async def _summarize_chunked(text: str, lang: str) -> str:
     return merged or "\n\n".join(chunk_summaries)
 
 
-def _parse_args(args: Optional[list]) -> tuple[str, Optional[str]]:
+def _parse_args(args: list | None) -> tuple[str, str | None]:
     """Language and inline URL from the command's arguments, in any order."""
     lang = "ukrainian"
-    inline_url: Optional[str] = None
+    inline_url: str | None = None
     for arg in args or []:
         lowered = arg.lower()
         if lowered in ("english", "original"):
@@ -130,26 +130,32 @@ async def tldr_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 
     # Respect per-chat GPT enable/disable config
     if update.effective_chat:
-        chat_config = await get_shared_config_manager().get_config(
-            str(update.effective_chat.id),
-            update.effective_chat.type,
-            chat_name=update.effective_chat.title,
-        )
-        gpt_module = chat_config.get("config_modules", {}).get("gpt", {})
-        if gpt_module and not gpt_module.get("enabled", True):
+        chat_id = str(update.effective_chat.id)
+        try:
+            await config_manager().ensure_chat(
+                chat_id,
+                update.effective_chat.type,
+                update.effective_chat.title or "",
+            )
+        except AssertionError:
+            pass
+        gpt_cfg = await get_config(chat_id, GPTConfig)
+        if not gpt_cfg.enabled:
             return
 
     # A link given with the command wins over the replied-to message
     if inline_url:
         replied_text = inline_url
-    else:
+    elif replied:
         replied_text = replied.text or replied.caption or ""
+    else:
+        replied_text = ""
     url_match = URL_PATTERN.search(replied_text)
 
     status_msg = await update.message.reply_text("🔄 Читаю та аналізую...")
 
-    content: Optional[str] = None
-    url_error: Optional[str] = None
+    content: str | None = None
+    url_error: str | None = None
     url_hint = ""
 
     if url_match:
@@ -162,7 +168,7 @@ async def tldr_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
                 url_error = f"Не вдалося завантажити сторінку ({urlparse(url).netloc or url[:60]})."
 
     # Fallback text is the message minus any bare URL (no point asking GPT to summarize a URL string)
-    non_url_text = URL_PATTERN.sub('', replied_text).strip()
+    non_url_text = URL_PATTERN.sub("", replied_text).strip()
     text_to_summarize = content or non_url_text or replied_text
 
     if not text_to_summarize:

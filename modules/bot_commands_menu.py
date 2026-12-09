@@ -7,14 +7,13 @@ under the chat-administrators scope, so regular group members don't see them.
 """
 
 import logging
-from typing import List, Tuple
 
 from telegram import Bot, BotCommand, BotCommandScopeAllChatAdministrators, BotCommandScopeDefault
 
 logger = logging.getLogger(__name__)
 
 # Shown to everyone, most-used first.
-PUBLIC_COMMANDS: List[Tuple[str, str]] = [
+PUBLIC_COMMANDS: list[tuple[str, str]] = [
     ("ask", "Ask the AI anything (searches the web if needed)"),
     ("tldr", "Summarize a message or link (reply, or /tldr <link>)"),
     ("song", "Download a song by name or by Spotify/Apple/Deezer/YouTube link"),
@@ -36,7 +35,7 @@ PUBLIC_COMMANDS: List[Tuple[str, str]] = [
 ]
 
 # Shown additionally to chat administrators.
-ADMIN_COMMANDS: List[Tuple[str, str]] = [
+ADMIN_COMMANDS: list[tuple[str, str]] = [
     ("config", "Chat settings for this bot"),
     ("recap", "Daily chat recap: /recap on|off|time HH:MM"),
     ("speech", "Speech-to-text on/off"),
@@ -47,23 +46,18 @@ ADMIN_COMMANDS: List[Tuple[str, str]] = [
 ]
 
 
-def _to_bot_commands(items: List[Tuple[str, str]]) -> List[BotCommand]:
+def _to_bot_commands(items: list[tuple[str, str]]) -> list[BotCommand]:
     return [BotCommand(name, description) for name, description in items]
 
 
 async def publish_command_menu(bot: Bot) -> None:
     """Publish the command menu. Failures are logged, never raised."""
     try:
-        await bot.set_my_commands(
-            _to_bot_commands(PUBLIC_COMMANDS), scope=BotCommandScopeDefault()
-        )
+        await bot.set_my_commands(_to_bot_commands(PUBLIC_COMMANDS), scope=BotCommandScopeDefault())
         await bot.set_my_commands(
             _to_bot_commands(PUBLIC_COMMANDS + ADMIN_COMMANDS),
             scope=BotCommandScopeAllChatAdministrators(),
         )
-        logger.info(
-            f"Published command menu: {len(PUBLIC_COMMANDS)} public, "
-            f"{len(ADMIN_COMMANDS)} admin-only"
-        )
+        logger.info(f"Published command menu: {len(PUBLIC_COMMANDS)} public, {len(ADMIN_COMMANDS)} admin-only")
     except Exception as e:
         logger.warning(f"Failed to publish command menu: {e}")

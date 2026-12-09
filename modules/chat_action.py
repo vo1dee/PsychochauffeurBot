@@ -3,7 +3,6 @@
 import asyncio
 import logging
 from contextlib import asynccontextmanager
-from typing import Optional
 
 from telegram import Update
 from telegram.constants import ChatAction
