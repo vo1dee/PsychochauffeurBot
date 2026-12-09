@@ -1,133 +1,60 @@
-import os
-from telegram import Update, Message
-from telegram.constants import ParseMode
-from telegram.ext import ContextTypes, MessageHandler, filters, Application
-from typing import Any, List
-from .database import Database
-from .message_processor import (
-    needs_gpt_response, update_message_history,
-    process_message_content, should_restrict_user
-)
-from .url_processor import extract_urls, shorten_url, send_aliexpress_sticker_if_needed
-from .user_management import restrict_user
-from .gpt import gpt_response
-from .const import Stickers
-from .logger import error_logger, general_logger
-from .chat_streamer import chat_streamer
+import logging
+from typing import Any
 
-# TinyURL link shortening is disabled by default for all chats.
-# Set URL_SHORTENING_ENABLED=true to turn it back on.
-URL_SHORTENING_ENABLED = os.getenv('URL_SHORTENING_ENABLED', 'false').lower() in {'1', 'true', 'yes'}
+import orjson
+from telegram import Update
+from telegram.ext import Application, ContextTypes, MessageHandler, filters
+
+from .chat_streamer import chat_streamer
+from .database import Database
+from .logger import error_logger, general_logger
+from .url_processor import send_aliexpress_sticker_if_needed
+
+logger = logging.getLogger(__name__)
+
 
 async def handle_message_logging(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """
-    Handle incoming messages and store them in the database.
-    This handler should be added to the application's message handlers.
-    """
+    """Handle incoming messages, stream them to logs, trigger side-effects, and persist to DB."""
     try:
-        # Log that we received a message
         if update.effective_chat:
-            general_logger.info(f"Received message in chat {update.effective_chat.id}")
+            general_logger.debug(f"Received message in chat {update.effective_chat.id}")
         else:
-            general_logger.info("Received message in unknown chat")
-        
-        # Stream message to log file first - this handles ALL message types
+            general_logger.debug("Received message in unknown chat")
+
         await chat_streamer.stream_message(update, context)
-        general_logger.info("Message streamed to log file")
-        
-        # Only save to database if it's a text message, bot reply, or has image description
+
         if update.message:
             should_save = (
-                update.message.text or  # Text message
-                update.message.caption or  # Image/video caption
-                update.message.sticker or  # Sticker
-                update.message.animation or  # GIF
-                (update.message.from_user and update.message.from_user.is_bot)  # Bot's reply
+                update.message.text
+                or update.message.caption
+                or update.message.sticker
+                or update.message.animation
+                or (update.message.from_user and update.message.from_user.is_bot)
             )
-            
-            # --- AliExpress sticker logic ---
+
             await send_aliexpress_sticker_if_needed(update.message, update.message.text)
-            # --- End AliExpress sticker logic ---
-
-            # --- Reaction to shooshpanchik's messages ---
             await _maybe_react_to_message(update, context)
-            # --- End reaction logic ---
 
-            # --- URL shortening logic ---
-            if URL_SHORTENING_ENABLED and update.message.text:
-                urls = extract_urls(update.message.text)
-                url_map = {}
-                for url in urls:
-                    if len(url) > 123:
-                        try:
-                            short_url = await shorten_url(url)
-                            if short_url != url:
-                                url_map[url] = short_url
-                        except Exception as e:
-                            error_logger.error(f"Failed to shorten URL {url}: {e}")
-                if url_map:
-                    new_text = update.message.text
-                    for orig, short in url_map.items():
-                        new_text = new_text.replace(orig, short)
-                    try:
-                        await update.message.reply_text(new_text)
-                    except Exception as e:
-                        error_logger.error(f"Failed to send shortened message: {e}")
-            # --- End URL shortening logic ---
-            
             if should_save:
-                general_logger.info(f"Attempting to save message: {update.message.text!r}")
+                general_logger.debug(f"Attempting to save message: {update.message.text!r}")
                 await Database.save_message(update.message)
-                general_logger.info("Message saved to database")
-            
+                general_logger.debug("Message saved to database")
+
     except Exception as e:
-        # Log the error but don't interrupt the bot's operation
         error_logger.error(f"Error processing message: {str(e)}", exc_info=True)
 
-async def handle_gpt_reply(
-    message: Message,
-    context_message_ids: List[int],
-    context: ContextTypes.DEFAULT_TYPE
-) -> None:
-    """
-    Handle and store a GPT-generated reply message.
-    This should be called after generating a GPT response.
-    """
-    try:
-        # Store the GPT reply with its context
-        await Database.save_message(
-            message=message,
-            is_gpt_reply=True,
-            gpt_context_message_ids=context_message_ids
-        )
-    except Exception as e:
-        error_logger.error(f"Error storing GPT reply: {e}", exc_info=True)
 
 def setup_message_handlers(application: Application[Any, Any, Any, Any, Any, Any]) -> None:
-    """
-    Set up message handlers for the bot.
-    This function should be called during bot initialization.
-    """
-    # Check if handler is already registered to prevent duplicates
-    if hasattr(application, '_message_logging_handler_set'):
-        import logging
-        logger = logging.getLogger(__name__)
+    """Register the group -1 non-blocking message logging handler."""
+    if application.bot_data.get("_message_logging_handler_set"):
         logger.warning("Message logging handler already registered, skipping duplicate registration")
         return
-    
-    # Add a handler to log all messages and save them to the database.
-    # It's in group -1 to ensure it runs before all other handlers.
-    # block=False allows the update to be processed by other handlers.
-    application.add_handler(MessageHandler(
-        filters.ALL,
-        handle_message_logging,
-        block=False
-    ), group=-1)
-    
-    # Mark as registered to prevent duplicates
-    application._message_logging_handler_set = True
 
-# Duplicate function removed - see above for the actual implementation
+    application.add_handler(
+        MessageHandler(filters.ALL, handle_message_logging, block=False),
+        group=-1,
+    )
+    application.bot_data["_message_logging_handler_set"] = True
 
 
 async def _maybe_react_to_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -136,46 +63,35 @@ async def _maybe_react_to_message(update: Update, context: ContextTypes.DEFAULT_
         return
 
     chat_id = str(update.effective_chat.id)
-    chat_type = update.effective_chat.type
 
-    # Get reactions config from chat config
     service_registry = None
-    if hasattr(context, 'application') and context.application and hasattr(context.application, 'bot_data'):
+    if hasattr(context, "application") and context.application and hasattr(context.application, "bot_data"):
         app: Any = context.application
-        if hasattr(app, 'bot_data'):
-            service_registry = app.bot_data.get('service_registry')
+        if hasattr(app, "bot_data"):
+            service_registry = app.bot_data.get("service_registry")
 
     if not service_registry:
         return
 
     try:
-        config_manager = service_registry.get_service('config_manager')
-        chat_title = update.effective_chat.title if update.effective_chat else None
-        config = await config_manager.get_config(chat_id, chat_type, chat_name=chat_title)
-        reactions_config = config.get("config_modules", {}).get("reactions", {})
+        config_manager = service_registry.get_service("config_manager")
+        reactions_config = await config_manager.get_raw_config(chat_id, "reactions")
     except Exception as e:
         general_logger.warning(f"Could not check reaction config: {e}")
         return
 
-    overrides = reactions_config.get("overrides", {})
-
-    # Check enabled: overrides.enabled takes precedence over top-level enabled
-    enabled = overrides.get("enabled", reactions_config.get("enabled", False))
-    if not enabled:
+    if not reactions_config.get("enabled", False):
         return
-    target_usernames = [u.lower() for u in overrides.get("target_usernames", [])]
-    trigger_keywords = [k.lower() for k in overrides.get("trigger_keywords", [])]
-    emoji = overrides.get("emoji", "👀")
 
-    # Check username match
+    target_usernames = [u.lower() for u in reactions_config.get("target_usernames", [])]
+    trigger_keywords = [k.lower() for k in reactions_config.get("trigger_keywords", [])]
+    emoji = reactions_config.get("emoji", "👀")
+
     from_user = update.message.from_user
     username_match = (
-        from_user is not None
-        and from_user.username is not None
-        and from_user.username.lower() in target_usernames
+        from_user is not None and from_user.username is not None and from_user.username.lower() in target_usernames
     )
 
-    # Check keyword match
     keyword_match = False
     text = update.message.text or update.message.caption or ""
     if text and trigger_keywords:
@@ -186,13 +102,12 @@ async def _maybe_react_to_message(update: Update, context: ContextTypes.DEFAULT_
         return
 
     try:
-        import json
         await context.bot._post(
             "setMessageReaction",
             data={
                 "chat_id": update.effective_chat.id,
                 "message_id": update.message.message_id,
-                "reaction": json.dumps([{"type": "emoji", "emoji": emoji}]),
+                "reaction": orjson.dumps([{"type": "emoji", "emoji": emoji}]).decode(),
             },
         )
     except Exception as e:

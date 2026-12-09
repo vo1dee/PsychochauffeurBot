@@ -1,8 +1,8 @@
 """get_weather tool exposed to the GPT chat flow via OpenAI function calling."""
 
 import json
-from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, Optional, TYPE_CHECKING
+from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING, Any
 
 from modules.logger import error_logger, general_logger
 
@@ -13,7 +13,7 @@ WEATHER_TOOL_NAME = "get_weather"
 # OpenWeatherMap's free forecast covers 5 days in 3-hour steps.
 MAX_FORECAST_DAYS = 5
 
-WEATHER_TOOL: Dict[str, Any] = {
+WEATHER_TOOL: dict[str, Any] = {
     "type": "function",
     "function": {
         "name": WEATHER_TOOL_NAME,
@@ -59,19 +59,15 @@ WEATHER_TOOL_RULES = (
 # Response types that are user-facing conversations and should get the tool.
 WEATHER_TOOL_RESPONSE_TYPES = frozenset({"command", "mention", "private", "random"})
 
-_weather_api: Optional["WeatherAPI"] = None
-
 
 def _get_weather_api() -> "WeatherAPI":
     # Imported lazily: modules.weather imports modules.gpt, which imports this module.
-    global _weather_api
-    if _weather_api is None:
-        from modules.weather import WeatherAPI
-        _weather_api = WeatherAPI()
-    return _weather_api
+    from modules.weather import get_weather_api
+
+    return get_weather_api()
 
 
-async def get_weather_tool_result(city: str) -> Dict[str, Any]:
+async def get_weather_tool_result(city: str) -> dict[str, Any]:
     """Fetch weather for ``city`` and return a JSON-serialisable dict for the model."""
     city = (city or "").strip()
     if not city:
@@ -84,7 +80,7 @@ async def get_weather_tool_result(city: str) -> Dict[str, Any]:
             "suggestion": "Suggest official sources such as KNMI, Buienradar, meteoalarm.org or Ukrhydrometcenter.",
         }
 
-    local_dt = datetime.utcfromtimestamp(data.local_time) + timedelta(seconds=data.timezone_offset)
+    local_dt = datetime.fromtimestamp(data.local_time, tz=UTC) + timedelta(seconds=data.timezone_offset)
     return {
         "city": data.city_name,
         "country": data.country_code,
@@ -104,7 +100,7 @@ async def get_weather_tool_result(city: str) -> Dict[str, Any]:
     }
 
 
-async def get_forecast_tool_result(city: str, days_ahead: int) -> Dict[str, Any]:
+async def get_forecast_tool_result(city: str, days_ahead: int) -> dict[str, Any]:
     """Summarise the forecast for the city's local date ``days_ahead`` days from now."""
     city = (city or "").strip()
     if not city:
@@ -119,15 +115,17 @@ async def get_forecast_tool_result(city: str, days_ahead: int) -> Dict[str, Any]
 
     city_info = data.get("city", {})
     offset = timedelta(seconds=city_info.get("timezone", 0))
-    target_date = (datetime.now(timezone.utc) + offset).date() + timedelta(days=days_ahead)
+    target_date = (datetime.now(UTC) + offset).date() + timedelta(days=days_ahead)
 
     entries = []
     for item in data.get("list", []):
-        local_dt = datetime.fromtimestamp(item.get("dt", 0), timezone.utc) + offset
+        local_dt = datetime.fromtimestamp(item.get("dt", 0), UTC) + offset
         if local_dt.date() == target_date:
             entries.append((local_dt, item))
     if not entries:
-        return {"error": f"No forecast data for {target_date.isoformat()}; the forecast only covers the next {MAX_FORECAST_DAYS} days."}
+        return {
+            "error": f"No forecast data for {target_date.isoformat()}; the forecast only covers the next {MAX_FORECAST_DAYS} days."
+        }
 
     temps = [item.get("main", {}).get("temp", 0.0) for _, item in entries]
     winds = [item.get("wind", {}) for _, item in entries]
@@ -163,7 +161,7 @@ async def get_forecast_tool_result(city: str, days_ahead: int) -> Dict[str, Any]
     }
 
 
-async def execute_tool_call(tool_call: Dict[str, Any]) -> str:
+async def execute_tool_call(tool_call: dict[str, Any]) -> str:
     """Run one tool call from a chat completion and return its content as a JSON string."""
     function = tool_call.get("function", {})
     name = function.get("name")
@@ -191,5 +189,7 @@ async def execute_tool_call(tool_call: Dict[str, Any]) -> str:
     except Exception as e:
         error_logger.error(f"get_weather tool failed: {e}", exc_info=True)
         result = {"error": "Weather lookup failed."}
-    general_logger.info(f"get_weather tool call for {args.get('city')!r} (+{days_ahead}d): {'error' if 'error' in result else 'ok'}")
+    general_logger.info(
+        f"get_weather tool call for {args.get('city')!r} (+{days_ahead}d): {'error' if 'error' in result else 'ok'}"
+    )
     return json.dumps(result, ensure_ascii=False)

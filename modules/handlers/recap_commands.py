@@ -9,7 +9,6 @@ wiring in modules.bot_application). Off by default in every chat.
 import logging
 import re
 from datetime import datetime, timedelta
-from typing import Optional
 
 from telegram import Update
 from telegram.ext import ContextTypes
@@ -43,7 +42,7 @@ async def recap_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         await update.message.reply_text("❌ Тільки адміністратори можуть керувати рекапом.")
         return
 
-    args = context.args if hasattr(context, 'args') and context.args else []
+    args = context.args if hasattr(context, "args") and context.args else []
 
     if not args:
         await _send_status(update, chat_id)
@@ -52,20 +51,16 @@ async def recap_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     subcommand = args[0].lower()
 
     if subcommand == "on":
-        send_time: Optional[str] = None
+        send_time: str | None = None
         if len(args) > 1:
             if not _TIME_RE.match(args[1]):
-                await update.message.reply_text(
-                    "❌ Невірний формат часу. Використовуйте HH:MM, наприклад 09:30."
-                )
+                await update.message.reply_text("❌ Невірний формат часу. Використовуйте HH:MM, наприклад 09:30.")
                 return
             send_time = args[1]
 
         await Database.upsert_recap_settings(chat_id, enabled=True, send_time=send_time)
         effective_time = send_time or DEFAULT_RECAP_TIME
-        await update.message.reply_text(
-            f"✅ Щоденний рекап увімкнено. Надсилатиметься о {effective_time} (Київ)."
-        )
+        await update.message.reply_text(f"✅ Щоденний рекап увімкнено. Надсилатиметься о {effective_time} (Київ).")
 
     elif subcommand == "off":
         await Database.upsert_recap_settings(chat_id, enabled=False)
@@ -73,9 +68,7 @@ async def recap_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 
     elif subcommand == "time":
         if len(args) < 2 or not _TIME_RE.match(args[1]):
-            await update.message.reply_text(
-                "❌ Вкажіть час у форматі HH:MM, наприклад:\n/recap time 09:30"
-            )
+            await update.message.reply_text("❌ Вкажіть час у форматі HH:MM, наприклад:\n/recap time 09:30")
             return
         await Database.upsert_recap_settings(chat_id, send_time=args[1])
         await update.message.reply_text(f"🕒 Час рекапу змінено на {args[1]} (Київ).")
@@ -109,8 +102,8 @@ async def _send_status(update: Update, chat_id: int) -> None:
     if not update.message:
         return
     settings = await Database.get_recap_settings(chat_id)
-    if settings and settings.get('enabled'):
-        send_time = settings.get('send_time') or DEFAULT_RECAP_TIME
+    if settings and settings.get("enabled"):
+        send_time = settings.get("send_time") or DEFAULT_RECAP_TIME
         status_line = f"Рекап зараз увімкнено, надсилається о {send_time} (Київ)."
     else:
         status_line = "Рекап зараз вимкнено."

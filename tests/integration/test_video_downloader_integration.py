@@ -2,21 +2,21 @@
 Integration tests for video downloader functionality.
 """
 
-import pytest
 import asyncio
-from unittest.mock import Mock, AsyncMock, patch
-from telegram import Update, Message, Chat, User
-from telegram.ext import CallbackContext
-from telegram.error import BadRequest
+from unittest.mock import AsyncMock, Mock, patch
 
+import pytest
+from telegram import Chat, Update, User
+from telegram.error import BadRequest
+from telegram.ext import CallbackContext
+
+from modules.video_cache import VideoCache
 from modules.video_downloader import (
-    VideoDownloader,
-    Platform,
     DownloadConfig,
+    Platform,
+    VideoDownloader,
     setup_video_handlers,
 )
-from modules.video_cache import VideoCache
-from modules.error_handler import ErrorHandler
 
 
 class TestVideoDownloaderIntegration:
@@ -45,9 +45,7 @@ class TestVideoDownloaderIntegration:
         message.date = None
         message.chat = chat
         message.from_user = user
-        message.text = (
-            "Check out this video: https://www.tiktok.com/@user/video/123456789"
-        )
+        message.text = "Check out this video: https://www.tiktok.com/@user/video/123456789"
         message.reply_text = AsyncMock()
         message.reply_sticker = AsyncMock()
         message.delete = AsyncMock()
@@ -111,60 +109,45 @@ class TestVideoDownloaderIntegration:
         assert urlparse(urls[0]).hostname == "www.tiktok.com"
 
     @pytest.mark.asyncio
-    async def test_download_process_mock(
-        self, video_downloader, mock_update, mock_context
-    ):
+    async def test_download_process_mock(self, video_downloader, mock_update, mock_context):
         """Test the download process with mocked external calls."""
         # Mock the file existence check
-        with patch("os.path.exists", return_value=True):
-            with patch.object(video_downloader, "download_video") as mock_download:
-                mock_download.return_value = ("/tmp/test_video.mp4", "Test Video")
-
-                with patch.object(video_downloader, "_send_video") as mock_send:
-                    mock_send.return_value = None
-
-                    with patch.object(video_downloader, "_cleanup") as mock_cleanup:
-                        mock_cleanup.return_value = None
-
-                        await video_downloader.handle_video_link(
-                            mock_update, mock_context
-                        )
-
-                        mock_download.assert_called_once()
-                        mock_send.assert_called_once()
+        with (
+            patch("os.path.exists", return_value=True),
+            patch.object(video_downloader, "_try_send_image_post", new=AsyncMock(return_value=False)),
+            patch.object(
+                video_downloader, "download_video", new=AsyncMock(return_value=("/tmp/test_video.mp4", "Test Video"))
+            ) as mock_download,
+            patch.object(video_downloader, "_send_video", new=AsyncMock()) as mock_send,
+            patch.object(video_downloader, "_cleanup", new=AsyncMock()),
+        ):
+            await video_downloader.handle_video_link(mock_update, mock_context)
+            mock_download.assert_called_once()
+            mock_send.assert_called_once()
 
     @pytest.mark.asyncio
-    async def test_error_handling_in_download(
-        self, video_downloader, mock_update, mock_context
-    ):
+    async def test_error_handling_in_download(self, video_downloader, mock_update, mock_context):
         """Test error handling during video download."""
-        with patch.object(video_downloader, "download_video") as mock_download:
-            mock_download.side_effect = Exception("Download failed")
-
-            with patch.object(
-                video_downloader, "_handle_processing_error"
-            ) as mock_error:
-                mock_error.return_value = None
-
-                with patch.object(video_downloader, "_cleanup") as mock_cleanup:
-                    mock_cleanup.return_value = None
-
-                    await video_downloader.handle_video_link(mock_update, mock_context)
-
-                    mock_error.assert_called_once()
+        with (
+            patch.object(video_downloader, "_try_send_image_post", new=AsyncMock(return_value=False)),
+            patch.object(video_downloader, "download_video", side_effect=Exception("Download failed")),
+            patch.object(video_downloader, "_handle_processing_error", new=AsyncMock()) as mock_error,
+            patch.object(video_downloader, "_cleanup", new=AsyncMock()),
+        ):
+            await video_downloader.handle_video_link(mock_update, mock_context)
+            mock_error.assert_called_once()
 
     @pytest.mark.asyncio
-    async def test_cache_hit_skips_download(
-        self, video_downloader, mock_update, mock_context
-    ):
+    async def test_cache_hit_skips_download(self, video_downloader, mock_update, mock_context):
         video_downloader.video_cache.set(
             "https://www.tiktok.com/@user/video/123456789",
             "cached-id",
             "Cached",
             "video",
         )
-        with patch.object(video_downloader, "download_video") as download, patch(
-            "modules.event_tracker.record_bot_event", new_callable=AsyncMock
+        with (
+            patch.object(video_downloader, "download_video") as download,
+            patch("modules.event_tracker.record_bot_event", new_callable=AsyncMock),
         ):
             await video_downloader.handle_video_link(mock_update, mock_context)
         download.assert_not_called()
@@ -172,18 +155,15 @@ class TestVideoDownloaderIntegration:
         assert mock_context.bot.send_video.call_args.kwargs["video"] == "cached-id"
 
     @pytest.mark.asyncio
-    async def test_bad_cached_file_id_falls_back_to_download(
-        self, video_downloader, mock_update, mock_context
-    ):
+    async def test_bad_cached_file_id_falls_back_to_download(self, video_downloader, mock_update, mock_context):
         url = "https://www.tiktok.com/@user/video/123456789"
         video_downloader.video_cache.set(url, "stale-id", "Cached", "video")
         mock_context.bot.send_video.side_effect = BadRequest("stale")
-        with patch.object(
-            video_downloader, "download_video", return_value=(None, None)
-        ) as download, patch.object(
-            video_downloader, "_handle_download_error", new_callable=AsyncMock
-        ), patch(
-            "modules.event_tracker.record_bot_event", new_callable=AsyncMock
+        with (
+            patch.object(video_downloader, "_try_send_image_post", new=AsyncMock(return_value=False)),
+            patch.object(video_downloader, "download_video", return_value=(None, None)) as download,
+            patch.object(video_downloader, "_handle_download_error", new_callable=AsyncMock),
+            patch("modules.event_tracker.record_bot_event", new_callable=AsyncMock),
         ):
             await video_downloader.handle_video_link(mock_update, mock_context)
         download.assert_awaited_once()
@@ -268,11 +248,9 @@ class TestVideoDownloaderPerformance:
 
         async def mock_download(url):
             await asyncio.sleep(0.1)  # Simulate download time
-            return (f'/tmp/{url.split("/")[-1]}.mp4', "Test Video")
+            return (f"/tmp/{url.split('/')[-1]}.mp4", "Test Video")
 
-        with patch.object(
-            video_downloader, "download_video", side_effect=mock_download
-        ):
+        with patch.object(video_downloader, "download_video", side_effect=mock_download):
             tasks = [video_downloader.download_video(url) for url in urls]
             results = await asyncio.gather(*tasks)
 
@@ -287,9 +265,7 @@ class TestVideoDownloaderPerformance:
             await asyncio.sleep(10)  # Very slow download
             return (None, None)
 
-        with patch.object(
-            video_downloader, "download_video", side_effect=slow_download
-        ):
+        with patch.object(video_downloader, "download_video", side_effect=slow_download):
             with pytest.raises(asyncio.TimeoutError):
                 await asyncio.wait_for(
                     video_downloader.download_video("https://example.com/video"),

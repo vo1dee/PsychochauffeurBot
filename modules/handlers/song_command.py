@@ -16,19 +16,18 @@ import re
 import unicodedata
 from difflib import SequenceMatcher
 from pathlib import Path
-from typing import Optional
 from urllib.parse import urlparse
 
-from telegram import CallbackQuery, Update, InlineKeyboardMarkup, InlineKeyboardButton
+from telegram import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ChatAction
 from telegram.error import BadRequest
 from telegram.ext import ContextTypes
 
 from modules import privacy
 from modules.chat_action import chat_action as _chat_action
-from modules.utils import extract_urls
 from modules.const import MusicPlatforms
 from modules.telegram_files import max_upload_bytes, max_upload_label, upload_timeouts
+from modules.utils import extract_urls
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +37,23 @@ logger = logging.getLogger(__name__)
 _SINGLE_STRATEGY_TIMEOUT = 210.0
 _MULTI_STRATEGY_TIMEOUT = 930.0
 _PLATFORM_TIMEOUT = 240.0
+
+
+async def _path_exists(path: str) -> bool:
+    return await asyncio.to_thread(os.path.exists, path)
+
+
+async def _path_getsize(path: str) -> int:
+    return await asyncio.to_thread(os.path.getsize, path)
+
+
+async def _remove_file(path: str | None) -> None:
+    if path and await _path_exists(path):
+        try:
+            await asyncio.to_thread(os.remove, path)
+        except Exception:
+            pass
+
 
 _SPECIAL_CHARS = [
     "_",
@@ -67,24 +83,17 @@ def _escape_md(text: str) -> str:
     return text
 
 
-def build_shorts_caption(title: Optional[str], username: Optional[str], watch_url: str) -> str:
+def build_shorts_caption(title: str | None, username: str | None, watch_url: str) -> str:
     """MarkdownV2 caption for a Shorts video; no "Від" line when username is None (private mode)."""
     from_line = f"👤 Від: @{_escape_md(username)}\n\n" if username else ""
-    return (
-        f"🎬 {_escape_md(title or 'Shorts')}\n\n"
-        f"{from_line}"
-        f"🔗 [Посилання]({_escape_md(watch_url)})"
-    )
+    return f"🎬 {_escape_md(title or 'Shorts')}\n\n{from_line}🔗 [Посилання]({_escape_md(watch_url)})"
 
 
 def is_music_platform_url(url: str) -> bool:
     hostname = (urlparse(url).hostname or "").lower()
     if not hostname:
         return False
-    return any(
-        hostname == domain or hostname.endswith(f".{domain}")
-        for domain in MusicPlatforms.PLATFORM_DOMAINS
-    )
+    return any(hostname == domain or hostname.endswith(f".{domain}") for domain in MusicPlatforms.PLATFORM_DOMAINS)
 
 
 def platform_label_from_url(url: str) -> str:
@@ -102,7 +111,7 @@ def platform_label_from_url(url: str) -> str:
     return "Original"
 
 
-def convert_to_youtube_music_url(url: str) -> Optional[str]:
+def convert_to_youtube_music_url(url: str) -> str | None:
     """Convert a YouTube URL to a YouTube Music URL."""
     youtube_pattern = r"https?://(?:www\.)?youtube\.com/watch\?v=([a-zA-Z0-9_-]+)"
     match = re.search(youtube_pattern, url)
@@ -126,25 +135,18 @@ def convert_to_youtube_music_url(url: str) -> Optional[str]:
     return None
 
 
-def find_youtube_url(text: str) -> Optional[str]:
+def find_youtube_url(text: str) -> str | None:
     urls = extract_urls(text)
     for url in urls:
-        if any(
-            domain in url.lower()
-            for domain in ["youtube.com", "youtu.be", "music.youtube.com"]
-        ):
+        if any(domain in url.lower() for domain in ["youtube.com", "youtu.be", "music.youtube.com"]):
             return url
     return None
 
 
-def normalize_telegram_audio_metadata(
-    title: Optional[str], performer: Optional[str]
-) -> tuple[str, Optional[str]]:
+def normalize_telegram_audio_metadata(title: str | None, performer: str | None) -> tuple[str, str | None]:
     """Ensure Telegram audio card doesn't duplicate performer in title."""
     normalized_title = (title or "Audio").strip() or "Audio"
-    normalized_performer = (
-        performer.strip() if isinstance(performer, str) else performer
-    )
+    normalized_performer = performer.strip() if isinstance(performer, str) else performer
     if normalized_performer:
         pattern = rf"^\s*{re.escape(normalized_performer)}\s*[-–—:]\s*(.+)$"
         match = re.match(pattern, normalized_title, flags=re.IGNORECASE)
@@ -157,25 +159,21 @@ async def _send_audio_reply(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
     filename: str,
-    title: Optional[str],
-    performer: Optional[str] = None,
-    youtube_url: Optional[str] = None,
-    platform_url: Optional[str] = None,
-    video_id: Optional[str] = None,
+    title: str | None,
+    performer: str | None = None,
+    youtube_url: str | None = None,
+    platform_url: str | None = None,
+    video_id: str | None = None,
 ) -> None:
     """Send audio as a reply, then delete the command message."""
-    file_size = os.path.getsize(filename)
+    file_size = await _path_getsize(filename)
     if file_size > max_upload_bytes():
         if update.message:
-            await update.message.reply_text(
-                f"❌ Audio file is too large to send (>{max_upload_label()})."
-            )
+            await update.message.reply_text(f"❌ Audio file is too large to send (>{max_upload_label()}).")
         return
 
     tg_title, tg_performer = normalize_telegram_audio_metadata(title, performer)
-    display_title = (
-        f"{tg_performer} - {tg_title}" if tg_performer else tg_title
-    )  # for caption text
+    display_title = f"{tg_performer} - {tg_title}" if tg_performer else tg_title  # for caption text
     escaped_title = _escape_md(display_title or "Audio")
     username = privacy.sender_name(
         update.effective_user,
@@ -201,27 +199,28 @@ async def _send_audio_reply(
     if buttons:
         reply_markup = InlineKeyboardMarkup([buttons])
 
-    reply_target = (
-        update.message.reply_to_message
-        if update.message and update.message.reply_to_message
-        else None
-    )
+    reply_target = update.message.reply_to_message if update.message and update.message.reply_to_message else None
 
     sent_msg = None
     audio_file = Path(filename)
-    send_kwargs = dict(
-        audio=audio_file,
-        title=tg_title,
-        performer=tg_performer,
-        caption=caption,
-        parse_mode="MarkdownV2",
-        reply_markup=reply_markup,
-    )
     if reply_target:
-        sent_msg = await reply_target.reply_audio(**send_kwargs)
+        sent_msg = await reply_target.reply_audio(
+            audio=audio_file,
+            title=tg_title,
+            performer=tg_performer,
+            caption=caption,
+            parse_mode="MarkdownV2",
+            reply_markup=reply_markup,
+        )
     elif update.effective_chat:
         sent_msg = await context.bot.send_audio(
-            chat_id=update.effective_chat.id, **send_kwargs
+            chat_id=update.effective_chat.id,
+            audio=audio_file,
+            title=tg_title,
+            performer=tg_performer,
+            caption=caption,
+            parse_mode="MarkdownV2",
+            reply_markup=reply_markup,
         )
 
     # Populate song cache if we have a file_id and video_id
@@ -289,9 +288,11 @@ def _format_duration(seconds) -> str:
         return ""
 
 
-async def _show_song_selection(
-    update: Update, candidates: list, query_str: str
-) -> None:
+async def _show_song_selection(update: Update, candidates: list, query_str: str) -> None:
+    message = update.message
+    if not message:
+        return
+
     buttons = []
     for cand in candidates:
         video_id = cand.get("id") or ""
@@ -305,22 +306,20 @@ async def _show_song_selection(
             label += f" ({dur})"
         if len(label) > 60:
             label = label[:57] + "…"
-        buttons.append(
-            [InlineKeyboardButton(label, callback_data=f"song_select:{video_id}")]
-        )
+        buttons.append([InlineKeyboardButton(label, callback_data=f"song_select:{video_id}")])
 
     if not buttons:
-        await update.message.reply_text("❌ No results found.")
+        await message.reply_text("❌ No results found.")
         return
 
     escaped_query = _escape_md(query_str)
-    await update.message.reply_text(
+    await message.reply_text(
         f"🔎 Results for: *{escaped_query}*\nSelect a track:",
         parse_mode="MarkdownV2",
         reply_markup=InlineKeyboardMarkup(buttons),
     )
     try:
-        await update.message.delete()
+        await message.delete()
     except Exception:
         pass
 
@@ -329,13 +328,13 @@ async def _send_audio_from_callback(
     query: CallbackQuery,
     context: ContextTypes.DEFAULT_TYPE,
     filename: str,
-    title: Optional[str],
-    performer: Optional[str],
-    youtube_url: Optional[str],
-    video_id: Optional[str],
+    title: str | None,
+    performer: str | None,
+    youtube_url: str | None,
+    video_id: str | None,
 ) -> None:
     """Send downloaded audio in response to a song-selection inline button press."""
-    file_size = os.path.getsize(filename)
+    file_size = await _path_getsize(filename)
     if file_size > max_upload_bytes():
         await query.edit_message_text(f"❌ Audio file is too large to send (>{max_upload_label()}).")
         return
@@ -345,9 +344,7 @@ async def _send_audio_from_callback(
     escaped_title = _escape_md(display_title or "Audio")
 
     query_chat = query.message.chat if query.message else None
-    username = privacy.sender_name(
-        query.from_user, query_chat.id if query_chat else None
-    )
+    username = privacy.sender_name(query.from_user, query_chat.id if query_chat else None)
 
     caption = f"🎵 {escaped_title}"
     if username:
@@ -360,7 +357,7 @@ async def _send_audio_from_callback(
         buttons.append(InlineKeyboardButton("🔗 YouTube", url=youtube_url))
     reply_markup = InlineKeyboardMarkup([buttons]) if buttons else None
 
-    chat_id = query.message.chat_id if query.message else None
+    chat_id = query_chat.id if query_chat else None
     if not chat_id:
         return
 
@@ -399,9 +396,7 @@ async def _send_audio_from_callback(
         await record_bot_event("song_sent", chat_id, user_id)
 
 
-async def handle_song_selection_callback(
-    update: Update, context: ContextTypes.DEFAULT_TYPE
-) -> None:
+async def handle_song_selection_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Handle a song_select:<video_id> inline button press."""
     query = update.callback_query
     if not query or not query.data:
@@ -423,13 +418,11 @@ async def handle_song_selection_callback(
             video_downloader.download_youtube_music(music_url),
             timeout=_MULTI_STRATEGY_TIMEOUT,
         )
-        if not filename or not os.path.exists(filename):
+        if not filename or not await _path_exists(filename):
             await query.edit_message_text("❌ Failed to download track.")
             return
-        await _send_audio_from_callback(
-            query, context, filename, title, performer, youtube_url, vid_id
-        )
-    except asyncio.TimeoutError:
+        await _send_audio_from_callback(query, context, filename, title, performer, youtube_url, vid_id)
+    except TimeoutError:
         logger.error(f"song selection callback timed out for: {music_url}")
         try:
             await query.edit_message_text("❌ Download timed out. Please try again.")
@@ -442,18 +435,14 @@ async def handle_song_selection_callback(
         except Exception:
             pass
     finally:
-        if filename and os.path.exists(filename):
-            try:
-                os.remove(filename)
-            except Exception:
-                pass
+        await _remove_file(filename)
 
 
 async def _resolve_and_download(
     update: Update,
     context: ContextTypes.DEFAULT_TYPE,
     video_downloader,
-) -> tuple[Optional[dict], Optional[str]]:
+) -> tuple[dict | None, str | None]:
     """Search and download only — no audio upload.
 
     Returns (send_kwargs, filename) when ready to send, or (None, None) when
@@ -471,18 +460,12 @@ async def _resolve_and_download(
         # instead of treating the URL text as a search query.
         direct_youtube_url = find_youtube_url(query_str)
         if direct_youtube_url:
-            return await _download_direct_youtube_url(
-                update, video_downloader, direct_youtube_url
-            )
+            return await _download_direct_youtube_url(update, video_downloader, direct_youtube_url)
 
         # Same for a streaming platform link (Spotify, Shazam, …) passed as args.
-        direct_platform_url = next(
-            (u for u in extract_urls(query_str) if is_music_platform_url(u)), None
-        )
+        direct_platform_url = next((u for u in extract_urls(query_str) if is_music_platform_url(u)), None)
         if direct_platform_url:
-            return await _download_platform_url(
-                update, video_downloader, direct_platform_url
-            )
+            return await _download_platform_url(update, video_downloader, direct_platform_url)
 
         candidates = await video_downloader.fast_youtube_search(query_str, limit=5)
 
@@ -496,20 +479,14 @@ async def _resolve_and_download(
             return None, None
 
         # High-confidence match — download immediately
-        processing_msg = await update.message.reply_text(
-            f"🔎 Searching for: {query_str}…"
-        )
+        processing_msg = await update.message.reply_text(f"🔎 Searching for: {query_str}…")
         filename = None
         try:
-            filename, title, performer, youtube_url, video_id = (
-                await asyncio.wait_for(
-                    video_downloader._download_youtube_by_url(
-                        best_cand.get("webpage_url") or ""
-                    ),
-                    timeout=_SINGLE_STRATEGY_TIMEOUT,
-                )
+            filename, title, performer, youtube_url, video_id = await asyncio.wait_for(
+                video_downloader._download_youtube_by_url(best_cand.get("webpage_url") or ""),
+                timeout=_SINGLE_STRATEGY_TIMEOUT,
             )
-            if not filename or not os.path.exists(filename):
+            if not filename or not await _path_exists(filename):
                 await processing_msg.edit_text("❌ Track not found.")
                 return None, None
             try:
@@ -526,12 +503,10 @@ async def _resolve_and_download(
                 ),
                 filename,
             )
-        except asyncio.TimeoutError:
+        except TimeoutError:
             logger.error(f"song_command search download timed out for: {query_str}")
             try:
-                await processing_msg.edit_text(
-                    "❌ Download timed out. Please try again."
-                )
+                await processing_msg.edit_text("❌ Download timed out. Please try again.")
             except Exception:
                 pass
             return None, None
@@ -541,11 +516,7 @@ async def _resolve_and_download(
                 await processing_msg.edit_text(f"❌ Error: {str(e)[:100]}")
             except Exception:
                 pass
-            if filename and os.path.exists(filename):
-                try:
-                    os.remove(filename)
-                except Exception:
-                    pass
+            await _remove_file(filename)
             return None, None
 
     # ── Modes B & C: reply to a message ──────────────────────────────────────
@@ -568,9 +539,7 @@ async def _resolve_and_download(
     if not platform_url:
         for candidate_url in urls:
             try:
-                normalized_url = await video_downloader.normalize_music_platform_url(
-                    candidate_url
-                )
+                normalized_url = await video_downloader.normalize_music_platform_url(candidate_url)
             except Exception as e:
                 logger.debug(f"Could not normalize music URL '{candidate_url}': {e}")
                 continue
@@ -584,9 +553,7 @@ async def _resolve_and_download(
     # Mode C: YouTube URL (existing behaviour)
     youtube_url = find_youtube_url(reply_text)
     if not youtube_url:
-        await update.message.reply_text(
-            "❌ No supported link found in the replied message."
-        )
+        await update.message.reply_text("❌ No supported link found in the replied message.")
         return None, None
 
     return await _download_direct_youtube_url(update, video_downloader, youtube_url)
@@ -596,23 +563,20 @@ async def _download_platform_url(
     update: Update,
     video_downloader,
     platform_url: str,
-) -> tuple[Optional[dict], Optional[str]]:
+) -> tuple[dict | None, str | None]:
     """Resolve a streaming platform URL to a track and download it (Mode B)."""
-    processing_msg = await update.message.reply_text("⏳ Resolving track…")
+    message = update.message
+    if not message:
+        return None, None
+    processing_msg = await message.reply_text("⏳ Resolving track…")
     filename = None
     try:
-        filename, title, performer, youtube_url, video_id, error_reason = (
-            await asyncio.wait_for(
-                video_downloader.download_music_platform_url(platform_url),
-                timeout=_PLATFORM_TIMEOUT,
-            )
+        filename, title, performer, youtube_url, video_id, error_reason = await asyncio.wait_for(
+            video_downloader.download_music_platform_url(platform_url),
+            timeout=_PLATFORM_TIMEOUT,
         )
-        if not filename or not os.path.exists(filename):
-            msg = (
-                f"❌ {error_reason}"
-                if error_reason
-                else "❌ Failed to download track."
-            )
+        if not filename or not await _path_exists(filename):
+            msg = f"❌ {error_reason}" if error_reason else "❌ Failed to download track."
             await processing_msg.edit_text(msg)
             return None, None
         try:
@@ -630,7 +594,7 @@ async def _download_platform_url(
             ),
             filename,
         )
-    except asyncio.TimeoutError:
+    except TimeoutError:
         logger.error(f"song_command platform download timed out for: {platform_url}")
         try:
             await processing_msg.edit_text("❌ Download timed out. Please try again.")
@@ -643,11 +607,7 @@ async def _download_platform_url(
             await processing_msg.edit_text(f"❌ Error: {str(e)[:100]}")
         except Exception:
             pass
-        if filename and os.path.exists(filename):
-            try:
-                os.remove(filename)
-            except Exception:
-                pass
+        await _remove_file(filename)
         return None, None
 
 
@@ -655,25 +615,24 @@ async def _download_direct_youtube_url(
     update: Update,
     video_downloader,
     youtube_url: str,
-) -> tuple[Optional[dict], Optional[str]]:
+) -> tuple[dict | None, str | None]:
     """Download audio directly from a known YouTube URL (Modes A-direct & C)."""
+    message = update.message
+    if not message:
+        return None, None
     music_url = convert_to_youtube_music_url(youtube_url)
     if not music_url:
-        await update.message.reply_text(
-            "❌ Could not convert the link to a YouTube Music URL."
-        )
+        await message.reply_text("❌ Could not convert the link to a YouTube Music URL.")
         return None, None
 
-    processing_msg = await update.message.reply_text("⏳ Downloading audio…")
+    processing_msg = await message.reply_text("⏳ Downloading audio…")
     filename = None
     try:
-        filename, title, performer, resolved_youtube_url, video_id = (
-            await asyncio.wait_for(
-                video_downloader.download_youtube_music(music_url),
-                timeout=_MULTI_STRATEGY_TIMEOUT,
-            )
+        filename, title, performer, resolved_youtube_url, video_id = await asyncio.wait_for(
+            video_downloader.download_youtube_music(music_url),
+            timeout=_MULTI_STRATEGY_TIMEOUT,
         )
-        if not filename or not os.path.exists(filename):
+        if not filename or not await _path_exists(filename):
             await processing_msg.edit_text("❌ Failed to download audio.")
             return None, None
         try:
@@ -690,7 +649,7 @@ async def _download_direct_youtube_url(
             ),
             filename,
         )
-    except asyncio.TimeoutError:
+    except TimeoutError:
         logger.error(f"song_command youtube download timed out for: {music_url}")
         try:
             await processing_msg.edit_text("❌ Download timed out. Please try again.")
@@ -703,11 +662,7 @@ async def _download_direct_youtube_url(
             await processing_msg.edit_text(f"❌ Error: {str(e)[:100]}")
         except Exception:
             pass
-        if filename and os.path.exists(filename):
-            try:
-                os.remove(filename)
-            except Exception:
-                pass
+        await _remove_file(filename)
         return None, None
 
 
@@ -725,20 +680,14 @@ async def song_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     cleanup_path = None
     try:
         async with _chat_action(update, context, ChatAction.UPLOAD_VOICE):
-            send_kwargs, cleanup_path = await _resolve_and_download(
-                update, context, video_downloader
-            )
+            send_kwargs, cleanup_path = await _resolve_and_download(update, context, video_downloader)
             if send_kwargs is not None:
                 await _send_audio_reply(update, context, **send_kwargs)
     finally:
-        if cleanup_path and os.path.exists(cleanup_path):
-            try:
-                os.remove(cleanup_path)
-            except Exception:
-                pass
+        await _remove_file(cleanup_path)
 
 
-def find_youtube_shorts_url(text: str) -> Optional[str]:
+def find_youtube_shorts_url(text: str) -> str | None:
     urls = extract_urls(text)
     for url in urls:
         if "youtube.com/shorts" in url.lower() or "youtu.be/shorts" in url.lower():
@@ -746,7 +695,7 @@ def find_youtube_shorts_url(text: str) -> Optional[str]:
     return None
 
 
-def convert_shorts_to_regular(url: str) -> Optional[str]:
+def convert_shorts_to_regular(url: str) -> str | None:
     shorts_pattern = r"https?://(?:www\.)?youtube\.com/shorts/([a-zA-Z0-9_-]+)"
     match = re.search(shorts_pattern, url)
     if match:
@@ -767,25 +716,19 @@ async def short_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 
     reply_message = update.message.reply_to_message
     if not reply_message:
-        await update.message.reply_text(
-            "Please use /short as a reply to a message containing a YouTube Shorts link."
-        )
+        await update.message.reply_text("Please use /short as a reply to a message containing a YouTube Shorts link.")
         return
 
     reply_text = reply_message.text or reply_message.caption or ""
 
     shorts_url = find_youtube_shorts_url(reply_text)
     if not shorts_url:
-        await update.message.reply_text(
-            "No YouTube Shorts link found in the replied message."
-        )
+        await update.message.reply_text("No YouTube Shorts link found in the replied message.")
         return
 
     watch_url = convert_shorts_to_regular(shorts_url)
     if not watch_url:
-        await update.message.reply_text(
-            "Could not convert the Shorts link to a watchable format."
-        )
+        await update.message.reply_text("Could not convert the Shorts link to a watchable format.")
         return
 
     video_downloader = context.bot_data.get("video_downloader")
@@ -802,9 +745,7 @@ async def short_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     if cached and cached.get("media_kind") == "video":
         try:
             caption = build_shorts_caption(cached.get("title"), username, watch_url)
-            await reply_message.reply_video(
-                video=cached["file_id"], caption=caption, parse_mode="MarkdownV2"
-            )
+            await reply_message.reply_video(video=cached["file_id"], caption=caption, parse_mode="MarkdownV2")
             try:
                 await update.message.delete()
             except Exception as error:
@@ -819,15 +760,15 @@ async def short_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     try:
         filename, title = await video_downloader.download_video(watch_url)
 
-        if not filename or not os.path.exists(filename):
+        if not filename or not await _path_exists(filename):
             await processing_msg.edit_text("Failed to download Shorts.")
             return
 
-        file_size = os.path.getsize(filename)
+        file_size = await _path_getsize(filename)
         if file_size > max_upload_bytes():
             await processing_msg.edit_text(f"Video file is too large to send (>{max_upload_label()}).")
             try:
-                os.remove(filename)
+                await asyncio.to_thread(os.remove, filename)
             except Exception:
                 pass
             return
@@ -839,17 +780,18 @@ async def short_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 
         caption = build_shorts_caption(title, username, watch_url)
 
+        timeouts = upload_timeouts(file_size)
         video_file = Path(filename)
         sent = await reply_message.reply_video(
             video=video_file,
             caption=caption,
             parse_mode="MarkdownV2",
-            **upload_timeouts(file_size),
+            write_timeout=timeouts["write_timeout"],
+            read_timeout=timeouts["read_timeout"],
+            connect_timeout=timeouts["connect_timeout"],
         )
         if sent.video:
-            video_downloader.video_cache.set(
-                watch_url, sent.video.file_id, title, "video"
-            )
+            video_downloader.video_cache.set(watch_url, sent.video.file_id, title, "video")
 
         try:
             await update.message.delete()
@@ -866,8 +808,8 @@ async def short_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             pass
 
     finally:
-        if filename and os.path.exists(filename):
+        if filename and await _path_exists(filename):
             try:
-                os.remove(filename)
+                await asyncio.to_thread(os.remove, filename)
             except Exception as e:
                 logger.warning(f"Could not remove temporary file {filename}: {e}")

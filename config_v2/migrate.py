@@ -45,8 +45,7 @@ def _extract_module_values(module_data: dict) -> dict:
         result["enabled"] = enabled
 
     overrides = module_data.get("overrides", {})
-    for key, value in overrides.items():
-        result[key] = value
+    result.update(overrides)
 
     return result
 
@@ -100,12 +99,15 @@ async def migrate(db_path: str | None = None) -> None:
                     await db.set_module_config(chat_id, module_name, values)
                 logger.info(
                     "Migrated group %s (%s) — %d modules",
-                    chat_id, chat_name, len(modules),
+                    chat_id,
+                    chat_name,
+                    len(modules),
                 )
             else:
                 logger.info(
                     "Registered group %s (%s) — using global defaults",
-                    chat_id, chat_name,
+                    chat_id,
+                    chat_name,
                 )
             migrated += 1
 
@@ -137,12 +139,15 @@ async def migrate(db_path: str | None = None) -> None:
                     await db.set_module_config(chat_id, module_name, values)
                 logger.info(
                     "Migrated private %s (%s) — %d modules",
-                    chat_id, chat_name, len(modules),
+                    chat_id,
+                    chat_name,
+                    len(modules),
                 )
             else:
                 logger.info(
                     "Registered private %s (%s) — using global defaults",
-                    chat_id, chat_name,
+                    chat_id,
+                    chat_name,
                 )
             migrated += 1
 

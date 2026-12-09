@@ -1,16 +1,16 @@
 import asyncio
+import functools
 import traceback
-from enum import Enum
-from typing import Dict, Optional, Any, Type, Callable, Awaitable, Union, List, TypeVar
+from collections.abc import Awaitable, Callable
 from datetime import datetime
-import pytz
+from enum import Enum
+from typing import Any, TypeVar
+
 from telegram import Update
 from telegram.ext import ContextTypes
-from modules.logger import error_logger, general_logger
-import functools
 
-# Timezone constants
-KYIV_TZ = pytz.timezone("Europe/Kyiv")
+from modules.const import KYIV_TZ
+from modules.logger import error_logger, general_logger
 
 
 class ErrorSeverity(Enum):
@@ -52,8 +52,8 @@ class StandardError(Exception):
         message: str,
         severity: ErrorSeverity = ErrorSeverity.MEDIUM,
         category: ErrorCategory = ErrorCategory.GENERAL,
-        context: Optional[Dict[str, Any]] = None,
-        original_exception: Optional[Exception] = None,
+        context: dict[str, Any] | None = None,
+        original_exception: Exception | None = None,
     ):
         self.message = message
         self.severity = severity
@@ -78,7 +78,7 @@ class StandardError(Exception):
             base += f" (Caused by: {exc_name}: {exc_msg})"
         return base
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         """Convert error to dictionary for logging or serialization"""
         result = {
             "message": self.message,
@@ -96,24 +96,20 @@ class StandardError(Exception):
             }
 
         return result
-    
+
     @classmethod
     def from_exception(
         cls,
         exception: Exception,
-        message: Optional[str] = None,
+        message: str | None = None,
         severity: ErrorSeverity = ErrorSeverity.MEDIUM,
         category: ErrorCategory = ErrorCategory.GENERAL,
-        context: Optional[Dict[str, Any]] = None
-    ) -> 'StandardError':
+        context: dict[str, Any] | None = None,
+    ) -> "StandardError":
         """Create a StandardError from an existing exception."""
         error_message = message or f"Exception occurred: {str(exception)}"
         return cls(
-            message=error_message,
-            severity=severity,
-            category=category,
-            context=context,
-            original_exception=exception
+            message=error_message, severity=severity, category=category, context=context, original_exception=exception
         )
 
 
@@ -126,7 +122,7 @@ class ErrorHandler:
     """
 
     # Mapping from Python exception types to our error categories
-    DEFAULT_EXCEPTION_MAPPING: Dict[Type[Exception], ErrorCategory] = {
+    DEFAULT_EXCEPTION_MAPPING: dict[type[Exception], ErrorCategory] = {
         ConnectionError: ErrorCategory.NETWORK,
         TimeoutError: ErrorCategory.NETWORK,
         asyncio.TimeoutError: ErrorCategory.NETWORK,
@@ -139,9 +135,9 @@ class ErrorHandler:
 
     @staticmethod
     def format_error_message(
-        error: Union[StandardError, Exception],
-        update: Optional[Update] = None,
-        prefix: Optional[str] = None,
+        error: StandardError | Exception,
+        update: Update | None = None,
+        prefix: str | None = None,
     ) -> str:
         """
         Format an error message with consistent structure and emoji for logging.
@@ -207,13 +203,13 @@ class ErrorHandler:
     @staticmethod
     async def handle_error(
         error: Exception,
-        update: Optional[Update] = None,
-        context: Optional[ContextTypes.DEFAULT_TYPE] = None,
-        feedback_message: Optional[str] = None,
-        user_feedback_fn: Optional[Callable[[Update, str], Awaitable[None]]] = None,
-        context_data: Optional[Dict[str, Any]] = None,
+        update: Update | None = None,
+        context: ContextTypes.DEFAULT_TYPE | None = None,
+        feedback_message: str | None = None,
+        user_feedback_fn: Callable[[Update, str], Awaitable[None]] | None = None,
+        context_data: dict[str, Any] | None = None,
         propagate: bool = False,
-    ) -> Optional[StandardError]:
+    ) -> StandardError | None:
         """Handle an exception with consistent logging and user feedback.
 
         Args:
@@ -231,24 +227,23 @@ class ErrorHandler:
         Raises:
             Exception: The original exception if propagate is True
         """
-        # Import error analytics (imported here to avoid circular imports)
-        from modules.error_analytics import track_error
-
         # Convert to StandardError if it's not already
         if not isinstance(error, StandardError):
             # Determine error category based on exception type
-            category = ErrorHandler.DEFAULT_EXCEPTION_MAPPING.get(
-                type(error), ErrorCategory.GENERAL
-            )
+            category = ErrorHandler.DEFAULT_EXCEPTION_MAPPING.get(type(error), ErrorCategory.GENERAL)
 
             # Create base context
             base_context = {
-                "update_id": update.update_id if update and hasattr(update, 'update_id') else None,
+                "update_id": update.update_id if update and hasattr(update, "update_id") else None,
                 "chat_id": (
-                    update.effective_chat.id if (update and hasattr(update, 'effective_chat') and update.effective_chat is not None) else None
+                    update.effective_chat.id
+                    if (update and hasattr(update, "effective_chat") and update.effective_chat is not None)
+                    else None
                 ),
                 "user_id": (
-                    update.effective_user.id if (update and hasattr(update, 'effective_user') and update.effective_user is not None) else None
+                    update.effective_user.id
+                    if (update and hasattr(update, "effective_user") and update.effective_user is not None)
+                    else None
                 ),
             }
 
@@ -270,14 +265,8 @@ class ErrorHandler:
         error_message = ErrorHandler.format_error_message(std_error, update)
         error_logger.error(error_message)
 
-        # Track the error for analytics
-        try:
-            track_error(std_error)
-        except Exception as e:
-            error_logger.error(f"Failed to track error for analytics: {e}")
-
         # Provide user feedback if requested
-        if update and hasattr(update, 'effective_message') and update.effective_message:
+        if update and hasattr(update, "effective_message") and update.effective_message:
             if user_feedback_fn:
                 try:
                     # Use custom feedback function if provided
@@ -302,8 +291,8 @@ class ErrorHandler:
         message: str,
         severity: ErrorSeverity = ErrorSeverity.MEDIUM,
         category: ErrorCategory = ErrorCategory.GENERAL,
-        context: Optional[Dict[str, Any]] = None,
-        original_exception: Optional[Exception] = None,
+        context: dict[str, Any] | None = None,
+        original_exception: Exception | None = None,
     ) -> StandardError:
         """
         Create a new StandardError instance.
@@ -329,21 +318,20 @@ class ErrorHandler:
 
 # Common error handling decorators
 
+F = TypeVar("F", bound=Callable[..., Awaitable[Any]])
 
-from typing import Callable, TypeVar, Awaitable
 
-F = TypeVar('F', bound=Callable[..., Awaitable[Any]])
-
-def handle_errors(feedback_message: Optional[str] = None) -> Callable[[F], F]:
+def handle_errors(feedback_message: str | None = None) -> Callable[[F], F]:
     """
     Decorator for handling errors in async functions.
-    
+
     Args:
         feedback_message: Optional message to send to the user on error
-        
+
     Returns:
         Decorated function with error handling
     """
+
     def decorator(func: F) -> F:
         @functools.wraps(func)
         async def wrapper(*args: Any, **kwargs: Any) -> Any:
@@ -351,34 +339,35 @@ def handle_errors(feedback_message: Optional[str] = None) -> Callable[[F], F]:
                 return await func(*args, **kwargs)
             except Exception as e:
                 from telegram.error import BadRequest
+
                 if isinstance(e, BadRequest) and "message to be replied not found" in str(e).lower():
-                    error_logger.debug(f"Skipping reply to deleted message in {func.__name__}: {e}")
+                    error_logger.debug(
+                        f"Skipping reply to deleted message in {getattr(func, '__name__', repr(func))}: {e}"
+                    )
                     return None
 
                 # Get the update and context objects
                 update = next((arg for arg in args if isinstance(arg, Update)), None)
                 # Fix: Use the actual imported class instead of subscripted generic
                 from telegram.ext import CallbackContext
+
                 context = next((arg for arg in args if isinstance(arg, CallbackContext)), None)
 
                 # Handle the error
                 await ErrorHandler.handle_error(
-                    error=e,
-                    update=update,
-                    context=context,
-                    feedback_message=feedback_message
+                    error=e, update=update, context=context, feedback_message=feedback_message
                 )
                 return None
+
         return wrapper  # type: ignore
+
     return decorator
 
 
 # Helper to send error stickers or messages
 
 
-async def send_error_feedback(
-    update: Update, stickers: Optional[List[str]] = None, message: Optional[str] = None
-) -> None:
+async def send_error_feedback(update: Update, stickers: list[str] | None = None, message: str | None = None) -> None:
     """Send error feedback to the user with either a sticker or message.
 
     Args:

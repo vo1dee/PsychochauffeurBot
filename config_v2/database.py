@@ -11,14 +11,13 @@ No caching — always read from DB. SQLite local reads are sub-millisecond.
 
 from __future__ import annotations
 
-import json
 import logging
 import os
-from datetime import datetime
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 import aiosqlite
+import orjson
 
 logger = logging.getLogger(__name__)
 
@@ -87,13 +86,17 @@ class ConfigDB:
 
     def __init__(self, db_path: str = DB_PATH) -> None:
         self.db_path = db_path
-        self._db: Optional[aiosqlite.Connection] = None
+        self._db: aiosqlite.Connection | None = None
 
     async def initialize(self) -> None:
         """Create DB file, tables, and indexes."""
         os.makedirs(os.path.dirname(self.db_path), exist_ok=True)
         self._db = await aiosqlite.connect(self.db_path)
         self._db.row_factory = aiosqlite.Row
+        await self._db.execute("PRAGMA journal_mode=WAL;")
+        await self._db.execute("PRAGMA synchronous=NORMAL;")
+        await self._db.execute("PRAGMA cache_size=-4000;")
+        await self._db.execute("PRAGMA busy_timeout=5000;")
         await self._db.executescript(_SCHEMA_SQL)
         await self._db.executescript(CREATE_INDEX_SQL)
         await self._db.commit()
@@ -112,9 +115,7 @@ class ConfigDB:
     # ------------------------------------------------------------------
     # Chat management
     # ------------------------------------------------------------------
-    async def upsert_chat(
-        self, chat_id: str, chat_type: str, chat_name: str = ""
-    ) -> None:
+    async def upsert_chat(self, chat_id: str, chat_type: str, chat_name: str = "") -> None:
         await self.db.execute(
             """INSERT INTO chats (chat_id, chat_type, chat_name, updated_at)
                VALUES (?, ?, ?, datetime('now'))
@@ -128,32 +129,26 @@ class ConfigDB:
         await self.db.commit()
 
     async def get_chats(self) -> list[dict[str, Any]]:
-        cursor = await self.db.execute(
-            "SELECT * FROM chats WHERE chat_id != 'global' ORDER BY updated_at DESC"
-        )
+        cursor = await self.db.execute("SELECT * FROM chats WHERE chat_id != 'global' ORDER BY updated_at DESC")
         rows = await cursor.fetchall()
         return [dict(r) for r in rows]
 
-    async def get_chat(self, chat_id: str) -> Optional[dict[str, Any]]:
-        cursor = await self.db.execute(
-            "SELECT * FROM chats WHERE chat_id = ?", (chat_id,)
-        )
+    async def get_chat(self, chat_id: str) -> dict[str, Any] | None:
+        cursor = await self.db.execute("SELECT * FROM chats WHERE chat_id = ?", (chat_id,))
         row = await cursor.fetchone()
         return dict(row) if row else None
 
     # ------------------------------------------------------------------
     # Config values — flat key/value per module per chat
     # ------------------------------------------------------------------
-    async def get_module_config(
-        self, chat_id: str, module: str
-    ) -> dict[str, Any]:
+    async def get_module_config(self, chat_id: str, module: str) -> dict[str, Any]:
         """Get all key/value pairs for a module in a chat."""
         cursor = await self.db.execute(
             "SELECT key, value FROM config_values WHERE chat_id = ? AND module = ?",
             (chat_id, module),
         )
         rows = await cursor.fetchall()
-        return {row["key"]: json.loads(row["value"]) for row in rows}
+        return {row["key"]: orjson.loads(row["value"]) for row in rows}
 
     async def get_all_modules_config(self, chat_id: str) -> dict[str, dict[str, Any]]:
         """Get all modules' config for a chat, keyed by module name."""
@@ -167,12 +162,10 @@ class ConfigDB:
             mod = row["module"]
             if mod not in result:
                 result[mod] = {}
-            result[mod][row["key"]] = json.loads(row["value"])
+            result[mod][row["key"]] = orjson.loads(row["value"])
         return result
 
-    async def find_rows(
-        self, module: str, key: Optional[str] = None
-    ) -> list[dict[str, Any]]:
+    async def find_rows(self, module: str, key: str | None = None) -> list[dict[str, Any]]:
         """Find config rows across all chats for a module (optionally one key)."""
         if key is None:
             cursor = await self.db.execute(
@@ -193,7 +186,7 @@ class ConfigDB:
             (chat_id, module, key),
         )
         row = await cursor.fetchone()
-        return json.loads(row["value"]) if row else None
+        return orjson.loads(row["value"]) if row else None
 
     async def add_audit_entry(
         self,
@@ -202,8 +195,8 @@ class ConfigDB:
         key: str,
         old_value: Any,
         new_value: Any,
-        actor_id: Optional[str] = None,
-        actor_username: Optional[str] = None,
+        actor_id: str | None = None,
+        actor_username: str | None = None,
         source: str = "system",
     ) -> None:
         """Append a config change to the audit ledger. Write-only — nothing reads it back."""
@@ -215,8 +208,8 @@ class ConfigDB:
                 chat_id,
                 module,
                 key,
-                json.dumps(old_value) if old_value is not None else None,
-                json.dumps(new_value) if new_value is not None else None,
+                orjson.dumps(old_value).decode() if old_value is not None else None,
+                orjson.dumps(new_value).decode() if new_value is not None else None,
                 actor_id,
                 actor_username,
                 source,
@@ -224,9 +217,7 @@ class ConfigDB:
         )
         await self.db.commit()
 
-    async def set_value(
-        self, chat_id: str, module: str, key: str, value: Any
-    ) -> None:
+    async def set_value(self, chat_id: str, module: str, key: str, value: Any) -> None:
         """Set a single config value."""
         await self.db.execute(
             """INSERT INTO config_values (chat_id, module, key, value, updated_at)
@@ -235,13 +226,11 @@ class ConfigDB:
                    value = excluded.value,
                    updated_at = datetime('now')
             """,
-            (chat_id, module, key, json.dumps(value)),
+            (chat_id, module, key, orjson.dumps(value).decode()),
         )
         await self.db.commit()
 
-    async def set_module_config(
-        self, chat_id: str, module: str, data: dict[str, Any]
-    ) -> None:
+    async def set_module_config(self, chat_id: str, module: str, data: dict[str, Any]) -> None:
         """Set all values for a module at once (replaces existing)."""
         await self.db.execute(
             "DELETE FROM config_values WHERE chat_id = ? AND module = ?",
@@ -251,15 +240,13 @@ class ConfigDB:
             await self.db.execute(
                 """INSERT INTO config_values (chat_id, module, key, value, updated_at)
                    VALUES (?, ?, ?, ?, datetime('now'))""",
-                (chat_id, module, key, json.dumps(value)),
+                (chat_id, module, key, orjson.dumps(value).decode()),
             )
         await self.db.commit()
 
     async def delete_chat_config(self, chat_id: str) -> None:
         """Delete all config overrides for a chat."""
-        await self.db.execute(
-            "DELETE FROM config_values WHERE chat_id = ?", (chat_id,)
-        )
+        await self.db.execute("DELETE FROM config_values WHERE chat_id = ?", (chat_id,))
         await self.db.commit()
 
     async def delete_module_config(self, chat_id: str, module: str) -> None:
@@ -285,9 +272,7 @@ class ConfigDB:
         """Create a backup. Returns backup ID."""
         if chat_id == "__full__":
             # Full DB backup — all config values
-            cursor = await self.db.execute(
-                "SELECT chat_id, module, key, value FROM config_values"
-            )
+            cursor = await self.db.execute("SELECT chat_id, module, key, value FROM config_values")
             rows = await cursor.fetchall()
             data = [dict(r) for r in rows]
         else:
@@ -301,35 +286,32 @@ class ConfigDB:
 
         cursor = await self.db.execute(
             "INSERT INTO backups (name, chat_id, data) VALUES (?, ?, ?)",
-            (name, chat_id, json.dumps(data)),
+            (name, chat_id, orjson.dumps(data).decode()),
         )
         await self.db.commit()
-        return cursor.lastrowid  # type: ignore[return-value]
+        lastrowid = cursor.lastrowid
+        if lastrowid is None:
+            raise RuntimeError("INSERT into backups did not return a row ID")
+        return lastrowid
 
-    async def list_backups(
-        self, chat_id: Optional[str] = None
-    ) -> list[dict[str, Any]]:
+    async def list_backups(self, chat_id: str | None = None) -> list[dict[str, Any]]:
         if chat_id:
             cursor = await self.db.execute(
                 "SELECT id, name, chat_id, created_at FROM backups WHERE chat_id = ? ORDER BY created_at DESC",
                 (chat_id,),
             )
         else:
-            cursor = await self.db.execute(
-                "SELECT id, name, chat_id, created_at FROM backups ORDER BY created_at DESC"
-            )
+            cursor = await self.db.execute("SELECT id, name, chat_id, created_at FROM backups ORDER BY created_at DESC")
         return [dict(r) for r in await cursor.fetchall()]
 
     async def restore_backup(self, backup_id: int) -> bool:
         """Restore a backup by ID."""
-        cursor = await self.db.execute(
-            "SELECT chat_id, data FROM backups WHERE id = ?", (backup_id,)
-        )
+        cursor = await self.db.execute("SELECT chat_id, data FROM backups WHERE id = ?", (backup_id,))
         row = await cursor.fetchone()
         if not row:
             return False
 
-        data = json.loads(row["data"])
+        data = orjson.loads(row["data"])
         target_chat = row["chat_id"]
 
         if target_chat == "__full__":
@@ -343,9 +325,7 @@ class ConfigDB:
                 )
         else:
             # Per-chat restore
-            await self.db.execute(
-                "DELETE FROM config_values WHERE chat_id = ?", (target_chat,)
-            )
+            await self.db.execute("DELETE FROM config_values WHERE chat_id = ?", (target_chat,))
             for item in data:
                 await self.db.execute(
                     """INSERT INTO config_values (chat_id, module, key, value, updated_at)

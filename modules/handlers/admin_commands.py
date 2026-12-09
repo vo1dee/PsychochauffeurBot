@@ -5,28 +5,22 @@ Contains handlers for administrative commands like mute, ban, etc.
 """
 
 import logging
-import re
 import time
 
-from typing import Optional
-
-from telegram import Update, ChatPermissions
-from telegram.ext import ContextTypes
+from telegram import ChatPermissions, Update
 from telegram.error import TelegramError
+from telegram.ext import ContextTypes
 
 from modules import privacy
-from modules.logger import general_logger, error_logger
+from modules.logger import error_logger, general_logger
 from modules.user_management import _unrestrict_user
 
 logger = logging.getLogger(__name__)
 
 
 async def resolve_user_by_username(
-    update: Update,
-    context: ContextTypes.DEFAULT_TYPE,
-    username: str,
-    chat_id: int
-) -> Optional[int]:
+    update: Update, context: ContextTypes.DEFAULT_TYPE, username: str, chat_id: int
+) -> int | None:
     """
     Resolve a username to a user_id using multiple methods.
 
@@ -55,7 +49,7 @@ async def resolve_user_by_username(
             elif entity.type == "mention":
                 # Regular @mention - extract the username from message text
                 if update.message.text:
-                    mention_text = update.message.text[entity.offset:entity.offset + entity.length]
+                    mention_text = update.message.text[entity.offset : entity.offset + entity.length]
                     if mention_text.lower() == f"@{username_lower}":
                         # Unfortunately, regular mentions don't include user_id
                         # We need to try other methods
@@ -87,7 +81,7 @@ async def mute_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     user = update.effective_user
 
     # Check if command is used in a group/supergroup
-    if not chat or chat.type not in ['group', 'supergroup']:
+    if not chat or chat.type not in ["group", "supergroup"]:
         await update.message.reply_text("❌ This command can only be used in groups.")
         return
 
@@ -97,7 +91,7 @@ async def mute_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         return
     try:
         chat_member = await context.bot.get_chat_member(chat.id, user.id)
-        if chat_member.status not in ['administrator', 'creator']:
+        if chat_member.status not in ["administrator", "creator"]:
             await update.message.reply_text("❌ Only administrators can use this command.")
             return
     except TelegramError as e:
@@ -122,7 +116,7 @@ async def mute_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         # Try to parse first argument as @username or user ID
         first_arg = args[0]
 
-        if first_arg.startswith('@'):
+        if first_arg.startswith("@"):
             # Handle @username mention
             username = first_arg[1:]  # Remove @ symbol
             target_user_id = await resolve_user_by_username(update, context, username, chat.id)
@@ -142,7 +136,9 @@ async def mute_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
                 await update.message.reply_text("❌ Invalid format. Use @username or numeric user ID.")
                 return
     else:
-        await update.message.reply_text("❌ Usage: /mute <@username or user_id> <minutes> or reply to message with /mute <minutes>")
+        await update.message.reply_text(
+            "❌ Usage: /mute <@username or user_id> <minutes> or reply to message with /mute <minutes>"
+        )
         return
 
     # Parse mute duration
@@ -175,11 +171,11 @@ async def mute_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     # Check if target user exists and is not admin
     try:
         target_member = await context.bot.get_chat_member(chat.id, target_user_id)
-        if target_member.status in ['administrator', 'creator']:
+        if target_member.status in ["administrator", "creator"]:
             await update.message.reply_text("❌ Cannot mute administrators or the group owner.")
             return
 
-        if target_member.status == 'left' or target_member.status == 'kicked':
+        if target_member.status == "left" or target_member.status == "kicked":
             await update.message.reply_text("❌ User is not in the group.")
             return
 
@@ -201,15 +197,12 @@ async def mute_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         can_add_web_page_previews=False,
         can_change_info=False,
         can_invite_users=False,
-        can_pin_messages=False
+        can_pin_messages=False,
     )
 
     try:
         await context.bot.restrict_chat_member(
-            chat_id=chat.id,
-            user_id=target_user_id,
-            permissions=permissions,
-            until_date=mute_until
+            chat_id=chat.id, user_id=target_user_id, permissions=permissions, until_date=mute_until
         )
 
         # Get target user info for better message
@@ -220,33 +213,40 @@ async def mute_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
             target_name = privacy.ANON_LABEL  # private mode (/private)
 
         # Schedule auto-unrestrict job
-        context.job_queue.run_once(
-            _unrestrict_user,
-            when=mute_minutes * 60,
-            data={"chat_id": chat.id, "user_id": target_user_id, "user_name": target_name},
-            name=f"unrestrict_{chat.id}_{target_user_id}",
-        )
+        if context.job_queue:
+            context.job_queue.run_once(
+                _unrestrict_user,
+                when=mute_minutes * 60,
+                data={"chat_id": chat.id, "user_id": target_user_id, "user_name": target_name},
+                name=f"unrestrict_{chat.id}_{target_user_id}",
+            )
 
-        await update.message.reply_text(
-            f"✅ {target_name} has been muted for {mute_minutes} minutes."
-        )
+        await update.message.reply_text(f"✅ {target_name} has been muted for {mute_minutes} minutes.")
 
         if user is not None:
-            general_logger.info(f"User {target_user_id} muted by {user.id} for {mute_minutes} minutes in chat {chat.id}")
+            general_logger.info(
+                f"User {target_user_id} muted by {user.id} for {mute_minutes} minutes in chat {chat.id}"
+            )
 
     except TelegramError as e:
-        error_logger.error(f"Failed to mute user {target_user_id}: {e}", extra={
-            'chat_id': update.effective_chat.id if update.effective_chat else 'N/A',
-            'username': update.effective_user.username if update.effective_user else 'N/A',
-            'chat_title': update.effective_chat.title if update.effective_chat else 'N/A'
-        })
+        error_logger.error(
+            f"Failed to mute user {target_user_id}: {e}",
+            extra={
+                "chat_id": update.effective_chat.id if update.effective_chat else "N/A",
+                "username": update.effective_user.username if update.effective_user else "N/A",
+                "chat_title": update.effective_chat.title if update.effective_chat else "N/A",
+            },
+        )
         await update.message.reply_text("❌ Error occurred. This has been reported to the developer.")
     except Exception as e:
-        error_logger.error(f"Unexpected error while muting user {target_user_id}: {e}", extra={
-            'chat_id': update.effective_chat.id if update.effective_chat else 'N/A',
-            'username': update.effective_user.username if update.effective_user else 'N/A',
-            'chat_title': update.effective_chat.title if update.effective_chat else 'N/A'
-        })
+        error_logger.error(
+            f"Unexpected error while muting user {target_user_id}: {e}",
+            extra={
+                "chat_id": update.effective_chat.id if update.effective_chat else "N/A",
+                "username": update.effective_user.username if update.effective_user else "N/A",
+                "chat_title": update.effective_chat.title if update.effective_chat else "N/A",
+            },
+        )
         await update.message.reply_text("❌ Error occurred. This has been reported to the developer.")
 
 
@@ -264,7 +264,7 @@ async def unmute_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     user = update.effective_user
 
     # Check if command is used in a group/supergroup
-    if not chat or chat.type not in ['group', 'supergroup']:
+    if not chat or chat.type not in ["group", "supergroup"]:
         await update.message.reply_text("❌ This command can only be used in groups.")
         return
 
@@ -275,7 +275,7 @@ async def unmute_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 
     try:
         chat_member = await context.bot.get_chat_member(chat.id, user.id)
-        if chat_member.status not in ['administrator', 'creator']:
+        if chat_member.status not in ["administrator", "creator"]:
             await update.message.reply_text("❌ Only administrators can use this command.")
             return
     except TelegramError as e:
@@ -299,7 +299,7 @@ async def unmute_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         # Try to parse first argument as @username or user ID
         first_arg = args[0]
 
-        if first_arg.startswith('@'):
+        if first_arg.startswith("@"):
             # Handle @username mention
             username = first_arg[1:]  # Remove @ symbol
             target_user_id = await resolve_user_by_username(update, context, username, chat.id)
@@ -325,7 +325,7 @@ async def unmute_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     # Check if target user exists
     try:
         target_member = await context.bot.get_chat_member(chat.id, target_user_id)
-        if target_member.status == 'left' or target_member.status == 'kicked':
+        if target_member.status == "left" or target_member.status == "kicked":
             await update.message.reply_text("❌ User is not in the group.")
             return
 
@@ -342,7 +342,7 @@ async def unmute_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         can_add_web_page_previews=True,
         can_change_info=False,  # Keep these restricted for regular users
         can_invite_users=False,
-        can_pin_messages=False
+        can_pin_messages=False,
     )
 
     try:
@@ -350,7 +350,7 @@ async def unmute_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             chat_id=chat.id,
             user_id=target_user_id,
             permissions=permissions,
-            until_date=None  # Remove time limit
+            until_date=None,  # Remove time limit
         )
 
         # Get target user info for better message
@@ -362,8 +362,9 @@ async def unmute_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 
         # Cancel any pending auto-unmute job so it doesn't fire a duplicate notification
         job_name = f"unrestrict_{chat.id}_{target_user_id}"
-        for job in context.job_queue.get_jobs_by_name(job_name):
-            job.schedule_removal()
+        if context.job_queue:
+            for job in context.job_queue.get_jobs_by_name(job_name):
+                job.schedule_removal()
 
         await update.message.reply_text(f"✅ {target_name} has been unmuted.")
 
@@ -371,16 +372,22 @@ async def unmute_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             general_logger.info(f"User {target_user_id} unmuted by {user.id} in chat {chat.id}")
 
     except TelegramError as e:
-        error_logger.error(f"Failed to unmute user {target_user_id}: {e}", extra={
-            'chat_id': update.effective_chat.id if update.effective_chat else 'N/A',
-            'username': update.effective_user.username if update.effective_user else 'N/A',
-            'chat_title': update.effective_chat.title if update.effective_chat else 'N/A'
-        })
+        error_logger.error(
+            f"Failed to unmute user {target_user_id}: {e}",
+            extra={
+                "chat_id": update.effective_chat.id if update.effective_chat else "N/A",
+                "username": update.effective_user.username if update.effective_user else "N/A",
+                "chat_title": update.effective_chat.title if update.effective_chat else "N/A",
+            },
+        )
         await update.message.reply_text("❌ Error occurred. This has been reported to the developer.")
     except Exception as e:
-        error_logger.error(f"Unexpected error while unmuting user {target_user_id}: {e}", extra={
-            'chat_id': update.effective_chat.id if update.effective_chat else 'N/A',
-            'username': update.effective_user.username if update.effective_user else 'N/A',
-            'chat_title': update.effective_chat.title if update.effective_chat else 'N/A'
-        })
+        error_logger.error(
+            f"Unexpected error while unmuting user {target_user_id}: {e}",
+            extra={
+                "chat_id": update.effective_chat.id if update.effective_chat else "N/A",
+                "username": update.effective_user.username if update.effective_user else "N/A",
+                "chat_title": update.effective_chat.title if update.effective_chat else "N/A",
+            },
+        )
         await update.message.reply_text("❌ Error occurred. This has been reported to the developer.")

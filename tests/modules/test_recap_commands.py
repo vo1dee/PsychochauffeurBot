@@ -1,8 +1,8 @@
 """Tests for the /recap command handler."""
 
-import pytest
-from datetime import date
 from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
 
 from modules.handlers import recap_commands
 
@@ -21,8 +21,10 @@ def _make_update_context(args):
 @pytest.mark.asyncio
 async def test_recap_on_default_time() -> None:
     update, context = _make_update_context(["on"])
-    with patch("modules.handlers.recap_commands.is_admin", new=AsyncMock(return_value=True)), \
-         patch.object(recap_commands.Database, "upsert_recap_settings", new=AsyncMock()) as mock_upsert:
+    with (
+        patch("modules.handlers.recap_commands.is_admin", new=AsyncMock(return_value=True)),
+        patch.object(recap_commands.Database, "upsert_recap_settings", new=AsyncMock()) as mock_upsert,
+    ):
         await recap_commands.recap_command(update, context)
 
     mock_upsert.assert_awaited_once_with(-100123, enabled=True, send_time=None)
@@ -33,8 +35,10 @@ async def test_recap_on_default_time() -> None:
 @pytest.mark.asyncio
 async def test_recap_on_with_custom_time() -> None:
     update, context = _make_update_context(["on", "10:15"])
-    with patch("modules.handlers.recap_commands.is_admin", new=AsyncMock(return_value=True)), \
-         patch.object(recap_commands.Database, "upsert_recap_settings", new=AsyncMock()) as mock_upsert:
+    with (
+        patch("modules.handlers.recap_commands.is_admin", new=AsyncMock(return_value=True)),
+        patch.object(recap_commands.Database, "upsert_recap_settings", new=AsyncMock()) as mock_upsert,
+    ):
         await recap_commands.recap_command(update, context)
 
     mock_upsert.assert_awaited_once_with(-100123, enabled=True, send_time="10:15")
@@ -44,8 +48,10 @@ async def test_recap_on_with_custom_time() -> None:
 @pytest.mark.asyncio
 async def test_recap_on_with_invalid_time() -> None:
     update, context = _make_update_context(["on", "25:99"])
-    with patch("modules.handlers.recap_commands.is_admin", new=AsyncMock(return_value=True)), \
-         patch.object(recap_commands.Database, "upsert_recap_settings", new=AsyncMock()) as mock_upsert:
+    with (
+        patch("modules.handlers.recap_commands.is_admin", new=AsyncMock(return_value=True)),
+        patch.object(recap_commands.Database, "upsert_recap_settings", new=AsyncMock()) as mock_upsert,
+    ):
         await recap_commands.recap_command(update, context)
 
     mock_upsert.assert_not_called()
@@ -55,8 +61,10 @@ async def test_recap_on_with_invalid_time() -> None:
 @pytest.mark.asyncio
 async def test_recap_off() -> None:
     update, context = _make_update_context(["off"])
-    with patch("modules.handlers.recap_commands.is_admin", new=AsyncMock(return_value=True)), \
-         patch.object(recap_commands.Database, "upsert_recap_settings", new=AsyncMock()) as mock_upsert:
+    with (
+        patch("modules.handlers.recap_commands.is_admin", new=AsyncMock(return_value=True)),
+        patch.object(recap_commands.Database, "upsert_recap_settings", new=AsyncMock()) as mock_upsert,
+    ):
         await recap_commands.recap_command(update, context)
 
     mock_upsert.assert_awaited_once_with(-100123, enabled=False)
@@ -66,8 +74,10 @@ async def test_recap_off() -> None:
 @pytest.mark.asyncio
 async def test_recap_time_valid() -> None:
     update, context = _make_update_context(["time", "08:00"])
-    with patch("modules.handlers.recap_commands.is_admin", new=AsyncMock(return_value=True)), \
-         patch.object(recap_commands.Database, "upsert_recap_settings", new=AsyncMock()) as mock_upsert:
+    with (
+        patch("modules.handlers.recap_commands.is_admin", new=AsyncMock(return_value=True)),
+        patch.object(recap_commands.Database, "upsert_recap_settings", new=AsyncMock()) as mock_upsert,
+    ):
         await recap_commands.recap_command(update, context)
 
     mock_upsert.assert_awaited_once_with(-100123, send_time="08:00")
@@ -77,8 +87,10 @@ async def test_recap_time_valid() -> None:
 @pytest.mark.asyncio
 async def test_recap_time_missing_arg() -> None:
     update, context = _make_update_context(["time"])
-    with patch("modules.handlers.recap_commands.is_admin", new=AsyncMock(return_value=True)), \
-         patch.object(recap_commands.Database, "upsert_recap_settings", new=AsyncMock()) as mock_upsert:
+    with (
+        patch("modules.handlers.recap_commands.is_admin", new=AsyncMock(return_value=True)),
+        patch.object(recap_commands.Database, "upsert_recap_settings", new=AsyncMock()) as mock_upsert,
+    ):
         await recap_commands.recap_command(update, context)
 
     mock_upsert.assert_not_called()
@@ -87,10 +99,14 @@ async def test_recap_time_missing_arg() -> None:
 @pytest.mark.asyncio
 async def test_recap_status_enabled() -> None:
     update, context = _make_update_context([])
-    with patch("modules.handlers.recap_commands.is_admin", new=AsyncMock(return_value=True)), \
-         patch.object(recap_commands.Database, "get_recap_settings", new=AsyncMock(
-             return_value={"enabled": True, "send_time": "09:30"}
-         )):
+    with (
+        patch("modules.handlers.recap_commands.is_admin", new=AsyncMock(return_value=True)),
+        patch.object(
+            recap_commands.Database,
+            "get_recap_settings",
+            new=AsyncMock(return_value={"enabled": True, "send_time": "09:30"}),
+        ),
+    ):
         await recap_commands.recap_command(update, context)
 
     reply = update.message.reply_text.call_args.args[0]
@@ -103,8 +119,10 @@ async def test_recap_status_enabled() -> None:
 @pytest.mark.asyncio
 async def test_recap_status_disabled_by_default() -> None:
     update, context = _make_update_context([])
-    with patch("modules.handlers.recap_commands.is_admin", new=AsyncMock(return_value=True)), \
-         patch.object(recap_commands.Database, "get_recap_settings", new=AsyncMock(return_value=None)):
+    with (
+        patch("modules.handlers.recap_commands.is_admin", new=AsyncMock(return_value=True)),
+        patch.object(recap_commands.Database, "get_recap_settings", new=AsyncMock(return_value=None)),
+    ):
         await recap_commands.recap_command(update, context)
 
     reply = update.message.reply_text.call_args.args[0]
@@ -114,8 +132,10 @@ async def test_recap_status_disabled_by_default() -> None:
 @pytest.mark.asyncio
 async def test_recap_non_admin_blocked() -> None:
     update, context = _make_update_context(["on"])
-    with patch("modules.handlers.recap_commands.is_admin", new=AsyncMock(return_value=False)), \
-         patch.object(recap_commands.Database, "upsert_recap_settings", new=AsyncMock()) as mock_upsert:
+    with (
+        patch("modules.handlers.recap_commands.is_admin", new=AsyncMock(return_value=False)),
+        patch.object(recap_commands.Database, "upsert_recap_settings", new=AsyncMock()) as mock_upsert,
+    ):
         await recap_commands.recap_command(update, context)
 
     mock_upsert.assert_not_called()
@@ -141,11 +161,14 @@ async def test_recap_now_generates_and_sends() -> None:
     status_message.delete = AsyncMock()
     update.message.reply_text = AsyncMock(return_value=status_message)
 
-    with patch("modules.handlers.recap_commands.is_admin", new=AsyncMock(return_value=True)), \
-         patch.object(recap_commands, "generate_recap", new=AsyncMock(return_value="the recap body")) as mock_generate, \
-         patch.object(recap_commands, "send_recap", new=AsyncMock()) as mock_send:
+    with (
+        patch("modules.handlers.recap_commands.is_admin", new=AsyncMock(return_value=True)),
+        patch.object(recap_commands, "generate_recap", new=AsyncMock(return_value="the recap body")) as mock_generate,
+        patch.object(recap_commands, "send_recap", new=AsyncMock()) as mock_send,
+    ):
         await recap_commands.recap_command(update, context)
 
+    assert mock_generate.await_args is not None
     assert mock_generate.await_args.args[0] == -100123
     assert mock_generate.await_args.kwargs.get("min_messages") == 1
     status_message.delete.assert_awaited_once()
@@ -159,11 +182,14 @@ async def test_recap_now_accepts_day_count() -> None:
     status_message.delete = AsyncMock()
     update.message.reply_text = AsyncMock(return_value=status_message)
 
-    with patch("modules.handlers.recap_commands.is_admin", new=AsyncMock(return_value=True)), \
-         patch.object(recap_commands, "generate_recap", new=AsyncMock(return_value="body")) as mock_generate, \
-         patch.object(recap_commands, "send_recap", new=AsyncMock()):
+    with (
+        patch("modules.handlers.recap_commands.is_admin", new=AsyncMock(return_value=True)),
+        patch.object(recap_commands, "generate_recap", new=AsyncMock(return_value="body")) as mock_generate,
+        patch.object(recap_commands, "send_recap", new=AsyncMock()),
+    ):
         await recap_commands.recap_command(update, context)
 
+    assert mock_generate.await_args is not None
     assert mock_generate.await_args.kwargs.get("days") == 2
 
 
@@ -172,8 +198,10 @@ async def test_recap_now_rejects_too_many_days() -> None:
     update, context = _make_update_context(["now", "30"])
     update.message.reply_text = AsyncMock()
 
-    with patch("modules.handlers.recap_commands.is_admin", new=AsyncMock(return_value=True)), \
-         patch.object(recap_commands, "generate_recap", new=AsyncMock()) as mock_generate:
+    with (
+        patch("modules.handlers.recap_commands.is_admin", new=AsyncMock(return_value=True)),
+        patch.object(recap_commands, "generate_recap", new=AsyncMock()) as mock_generate,
+    ):
         await recap_commands.recap_command(update, context)
 
     mock_generate.assert_not_called()
@@ -186,11 +214,14 @@ async def test_recap_now_generation_failure() -> None:
     status_message.edit_text = AsyncMock()
     update.message.reply_text = AsyncMock(return_value=status_message)
 
-    with patch("modules.handlers.recap_commands.is_admin", new=AsyncMock(return_value=True)), \
-         patch.object(recap_commands, "generate_recap", new=AsyncMock(side_effect=recap_commands.RecapError("boom"))), \
-         patch.object(recap_commands, "send_recap", new=AsyncMock()) as mock_send:
+    with (
+        patch("modules.handlers.recap_commands.is_admin", new=AsyncMock(return_value=True)),
+        patch.object(recap_commands, "generate_recap", new=AsyncMock(side_effect=recap_commands.RecapError("boom"))),
+        patch.object(recap_commands, "send_recap", new=AsyncMock()) as mock_send,
+    ):
         await recap_commands.recap_command(update, context)
 
+    assert status_message.edit_text.await_args is not None
     assert "Не вдалося" in status_message.edit_text.await_args.args[0]
     mock_send.assert_not_called()
 
@@ -203,9 +234,11 @@ async def test_recap_now_no_messages() -> None:
     status_message.delete = AsyncMock()
     update.message.reply_text = AsyncMock(return_value=status_message)
 
-    with patch("modules.handlers.recap_commands.is_admin", new=AsyncMock(return_value=True)), \
-         patch.object(recap_commands, "generate_recap", new=AsyncMock(return_value=None)), \
-         patch.object(recap_commands, "send_recap", new=AsyncMock()) as mock_send:
+    with (
+        patch("modules.handlers.recap_commands.is_admin", new=AsyncMock(return_value=True)),
+        patch.object(recap_commands, "generate_recap", new=AsyncMock(return_value=None)),
+        patch.object(recap_commands, "send_recap", new=AsyncMock()) as mock_send,
+    ):
         await recap_commands.recap_command(update, context)
 
     status_message.edit_text.assert_awaited_once()

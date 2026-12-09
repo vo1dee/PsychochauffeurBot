@@ -12,11 +12,10 @@ import os
 import sqlite3
 from datetime import date, datetime
 from pathlib import Path
-from typing import Any, Iterable, TextIO
+from typing import Any, TextIO
 
 import asyncpg
 from dotenv import load_dotenv
-
 
 DATA_TABLES = ("chats", "users", "messages", "analysis_cache", "bot_events")
 CONFIG_TABLES = ("chats", "config_values", "backups", "config_audit")
@@ -67,11 +66,7 @@ async def export_postgres(output_path: Path) -> dict[str, int]:
                     async for record in connection.cursor(f"SELECT * FROM {table}"):
                         row = dict(record)
                         for key in ("gpt_context_message_ids", "raw_telegram_message"):
-                            if (
-                                key in row
-                                and row[key] is not None
-                                and not isinstance(row[key], str)
-                            ):
+                            if key in row and row[key] is not None and not isinstance(row[key], str):
                                 row[key] = json.dumps(row[key], separators=(",", ":"))
                         write_insert(output, table, row)
                         count += 1
@@ -84,9 +79,7 @@ async def export_postgres(output_path: Path) -> dict[str, int]:
 def export_config(database_path: Path, output_path: Path) -> dict[str, int]:
     """Export the existing local configuration SQLite database as D1 SQL."""
     counts: dict[str, int] = {}
-    with sqlite3.connect(database_path) as connection, output_path.open(
-        "w", encoding="utf-8"
-    ) as output:
+    with sqlite3.connect(database_path) as connection, output_path.open("w", encoding="utf-8") as output:
         output.write("PRAGMA defer_foreign_keys = on;\n")
         connection.row_factory = sqlite3.Row
         for table in CONFIG_TABLES:
@@ -113,9 +106,7 @@ async def main() -> None:
         "data": await export_postgres(data_file),
         "config": export_config(args.config_db, config_file),
     }
-    (args.output_dir / "manifest.json").write_text(
-        json.dumps(counts, indent=2) + "\n", encoding="utf-8"
-    )
+    (args.output_dir / "manifest.json").write_text(json.dumps(counts, indent=2) + "\n", encoding="utf-8")
     print(f"Wrote {data_file}, {config_file}, and {args.output_dir / 'manifest.json'}")
 
 

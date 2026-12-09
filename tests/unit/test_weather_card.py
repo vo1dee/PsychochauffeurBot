@@ -1,7 +1,7 @@
 """Tests for the interactive /weather card and its buttons."""
 
 import random
-from typing import Any, Dict, List
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -9,13 +9,13 @@ from telegram.error import BadRequest
 
 import modules.weather as weather_module
 from modules.weather import (
-    AirQualityData,
-    HeadacheRiskAssessment,
-    PressureTrend,
     VIEW_CLOTHES,
     VIEW_FORECAST,
     VIEW_MAIN,
     VIEW_MIGRAINE,
+    AirQualityData,
+    HeadacheRiskAssessment,
+    PressureTrend,
     WeatherCommand,
     WeatherCommandHandler,
     WeatherData,
@@ -34,10 +34,19 @@ from modules.weather import (
 
 
 def make_weather(**overrides: Any) -> WeatherData:
-    values: Dict[str, Any] = dict(
-        city_name="Київ", country_code="UA", weather_id=801, description="хмарно",
-        temperature=3.4, feels_like=-1.2, humidity=80, pressure=1012,
-        lat=50.4501, lon=30.5234, timezone_offset=7200, local_time=1700000000,
+    values: dict[str, Any] = dict(
+        city_name="Київ",
+        country_code="UA",
+        weather_id=801,
+        description="хмарно",
+        temperature=3.4,
+        feels_like=-1.2,
+        humidity=80,
+        pressure=1012,
+        lat=50.4501,
+        lon=30.5234,
+        timezone_offset=7200,
+        local_time=1700000000,
         wind_speed=5.0,
     )
     values.update(overrides)
@@ -46,15 +55,20 @@ def make_weather(**overrides: Any) -> WeatherData:
 
 @pytest.fixture(autouse=True)
 def fixed_emoji():
+    weather_module._shared_weather_api = None
+    weather_module._active_handler = None
     with patch("modules.weather.get_weather_emoji", AsyncMock(return_value="☁️")):
         yield
+    weather_module._shared_weather_api = None
+    weather_module._active_handler = None
 
 
-def button_texts(markup: Any) -> List[str]:
+def button_texts(markup: Any) -> list[str]:
     return [b.text for row in markup.inline_keyboard for b in row]
 
 
 # --- callback data & keyboard -------------------------------------------------
+
 
 def test_callback_roundtrip_and_size() -> None:
     data = build_weather_callback(VIEW_MIGRAINE, -33.86882, 151.20929)
@@ -63,14 +77,17 @@ def test_callback_roundtrip_and_size() -> None:
     assert parse_weather_callback(data) == ("m", -33.8688, 151.2093)
 
 
-@pytest.mark.parametrize("data", [
-    "wx:h:2:-9:3:n",       # the removed private-popup button
-    "wx:x:50.0:30.0",      # unknown view
-    "wx:c:abc:30.0",
-    "wx:c:95.0:30.0",      # latitude out of range
-    "cfg:c:50.0:30.0",
-    "",
-])
+@pytest.mark.parametrize(
+    "data",
+    [
+        "wx:h:2:-9:3:n",  # the removed private-popup button
+        "wx:x:50.0:30.0",  # unknown view
+        "wx:c:abc:30.0",
+        "wx:c:95.0:30.0",  # latitude out of range
+        "cfg:c:50.0:30.0",
+        "",
+    ],
+)
 def test_parse_rejects_bad_data(data: str) -> None:
     assert parse_weather_callback(data) is None
 
@@ -89,6 +106,7 @@ def test_section_keyboard_has_other_sections_and_back() -> None:
 
 
 # --- views ------------------------------------------------------------------------
+
 
 @pytest.mark.asyncio
 async def test_main_view_escapes_and_shows_conditions() -> None:
@@ -109,12 +127,15 @@ async def test_main_view_imperial_units_and_sun_times() -> None:
     assert "🌅" in text and "🌇" in text
 
 
-@pytest.mark.parametrize("feels_like, expected", [
-    (15, None),
-    (5, "🥶 Дубак-метр: ❄️▫️▫️▫️▫️"),
-    (-20, "🥶 Дубак-метр: ❄️❄️❄️❄️❄️"),
-    (29, "🥵 Спеко-метр: 🔥🔥▫️▫️▫️"),
-])
+@pytest.mark.parametrize(
+    "feels_like, expected",
+    [
+        (15, None),
+        (5, "🥶 Дубак-метр: ❄️▫️▫️▫️▫️"),
+        (-20, "🥶 Дубак-метр: ❄️❄️❄️❄️❄️"),
+        (29, "🥵 Спеко-метр: 🔥🔥▫️▫️▫️"),
+    ],
+)
 def test_temperature_meter(feels_like: float, expected: Any) -> None:
     assert temperature_meter(feels_like) == expected
 
@@ -141,10 +162,12 @@ def test_clothes_view_states() -> None:
 
 def test_migraine_view_breakdown() -> None:
     headache = HeadacheRiskAssessment(
-        risk_level="Високий", risk_score=4,
+        risk_level="Високий",
+        risk_score=4,
         pressure_trend=PressureTrend(current_hpa=1010, forecast_hpa=995, delta_hpa=-15.4),
         air_quality=AirQualityData(aqi=3, pm2_5=20, no2=10, o3=50),
-        k_index=7, explanation="Тиск < норми & бурі",
+        k_index=7,
+        explanation="Тиск < норми & бурі",
     )
     text = format_migraine_view(make_weather(), headache)
     assert "🔴 <b>Високий</b> — 4/6" in text
@@ -161,13 +184,17 @@ def test_migraine_view_breakdown() -> None:
     assert "⏳" in format_migraine_view(make_weather(), None)
 
 
-def forecast_payload() -> Dict[str, Any]:
+def forecast_payload() -> dict[str, Any]:
     return {
         "city": {"timezone": 7200},
         "list": [
-            {"dt": 1700000000 + i * 10800, "main": {"temp": float(i)},
-             "weather": [{"id": 500 if i == 2 else 801}], "pop": 0.7 if i == 2 else 0.0,
-             "sys": {"pod": "d"}}
+            {
+                "dt": 1700000000 + i * 10800,
+                "main": {"temp": float(i)},
+                "weather": [{"id": 500 if i == 2 else 801}],
+                "pop": 0.7 if i == 2 else 0.0,
+                "sys": {"pod": "d"},
+            }
             for i in range(10)
         ],
     }
@@ -184,6 +211,7 @@ async def test_forecast_view() -> None:
 
 
 # --- handler -----------------------------------------------------------------------
+
 
 def make_handler() -> WeatherCommandHandler:
     handler = WeatherCommandHandler()
@@ -260,7 +288,9 @@ async def test_failed_advice_is_retried_on_next_tap() -> None:
     advice = AsyncMock(return_value=WeatherCommand(3, -1, "хмарно", ""))
     with patch.object(WeatherData, "get_clothing_advice", advice):
         for _ in range(2):
-            await handle_weather_callback(make_callback_update(build_weather_callback(VIEW_CLOTHES, 50.4501, 30.5234)), MagicMock())
+            await handle_weather_callback(
+                make_callback_update(build_weather_callback(VIEW_CLOTHES, 50.4501, 30.5234)), MagicMock()
+            )
     assert advice.await_count == 2
     assert handler is weather_module.get_weather_handler()
 
@@ -268,10 +298,16 @@ async def test_failed_advice_is_retried_on_next_tap() -> None:
 @pytest.mark.asyncio
 async def test_migraine_button_shows_score() -> None:
     make_handler()
-    risk = AsyncMock(return_value=HeadacheRiskAssessment(
-        risk_level="Середній", risk_score=2, pressure_trend=None, air_quality=None,
-        k_index=None, explanation="Пий воду",
-    ))
+    risk = AsyncMock(
+        return_value=HeadacheRiskAssessment(
+            risk_level="Середній",
+            risk_score=2,
+            pressure_trend=None,
+            air_quality=None,
+            k_index=None,
+            explanation="Пий воду",
+        )
+    )
     with patch.object(WeatherData, "get_headache_risk", risk):
         update = make_callback_update(build_weather_callback(VIEW_MIGRAINE, 50.4501, 30.5234))
         await handle_weather_callback(update, MagicMock())

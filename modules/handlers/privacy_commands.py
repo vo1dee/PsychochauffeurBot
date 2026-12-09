@@ -65,14 +65,11 @@ async def private_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
                 await message.reply_text(USAGE_TEXT)
                 return
             if not is_group:
-                await message.reply_text(
-                    "У приватному чаті використовуйте /private on або /private off."
-                )
+                await message.reply_text("У приватному чаті використовуйте /private on або /private off.")
                 return
             if not await is_admin(update, context):
                 await message.reply_text(
-                    "❌ Тільки адміністратори можуть вмикати приватний режим для всього чату.\n"
-                    "Для себе: /private on"
+                    "❌ Тільки адміністратори можуть вмикати приватний режим для всього чату.\nДля себе: /private on"
                 )
                 return
             enabled = state in _ON

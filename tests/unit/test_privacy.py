@@ -21,6 +21,7 @@ def _user(uid=1, username="vasya", first_name="Vasya"):
 
 # --- core helpers -----------------------------------------------------------
 
+
 def test_defaults_are_public():
     assert not privacy.is_private(1, -100)
     assert privacy.user_name(_user(), -100, prefer="username") == "vasya"
@@ -52,9 +53,7 @@ def test_user_name_handles_missing_user():
 
 def test_scrub_mentions():
     text = "привіт @Vasya і @vasya_2, @vasyaX"
-    assert privacy.scrub_mentions(text, ["vasya"]) == (
-        f"привіт {privacy.ANON_LABEL} і @vasya_2, @vasyaX"
-    )
+    assert privacy.scrub_mentions(text, ["vasya"]) == (f"привіт {privacy.ANON_LABEL} і @vasya_2, @vasyaX")
     assert privacy.scrub_mentions(text, []) == text
     assert privacy.scrub_mentions("", ["vasya"]) == ""
 
@@ -91,6 +90,7 @@ async def test_load_failure_keeps_unloaded():
 
 # --- /private command -------------------------------------------------------
 
+
 def _update(chat_type="supergroup", chat_id=-100, user_id=1):
     message = MagicMock()
     message.reply_text = AsyncMock()
@@ -118,14 +118,18 @@ async def test_private_all_requires_admin():
     from modules.handlers.privacy_commands import private_command
 
     update = _update()
-    with patch("modules.handlers.privacy_commands.is_admin", AsyncMock(return_value=False)), \
-            patch("modules.database.Database.upsert_privacy_setting", AsyncMock()) as upsert:
+    with (
+        patch("modules.handlers.privacy_commands.is_admin", AsyncMock(return_value=False)),
+        patch("modules.database.Database.upsert_privacy_setting", AsyncMock()) as upsert,
+    ):
         await private_command(update, SimpleNamespace(args=["all"]))
     upsert.assert_not_awaited()
     assert not privacy.is_chat_private(-100)
 
-    with patch("modules.handlers.privacy_commands.is_admin", AsyncMock(return_value=True)), \
-            patch("modules.database.Database.upsert_privacy_setting", AsyncMock()):
+    with (
+        patch("modules.handlers.privacy_commands.is_admin", AsyncMock(return_value=True)),
+        patch("modules.database.Database.upsert_privacy_setting", AsyncMock()),
+    ):
         await private_command(update, SimpleNamespace(args=["all"]))
         assert privacy.is_chat_private(-100)
         await private_command(update, SimpleNamespace(args=["all", "off"]))
@@ -156,6 +160,7 @@ async def test_private_reports_save_failure():
 
 # --- where private mode is applied -----------------------------------------
 
+
 def test_shorts_caption_drops_from_line():
     from modules.handlers.song_command import build_shorts_caption
 
@@ -178,7 +183,7 @@ def test_media_caption_hides_sender():
     assert caption.startswith("🔗 Посилання")
     link = entities[0]
     units = caption.encode("utf-16-le")  # entity offsets are UTF-16 code units
-    linked = units[link.offset * 2:(link.offset + link.length) * 2].decode("utf-16-le")
+    linked = units[link.offset * 2 : (link.offset + link.length) * 2].decode("utf-16-le")
     assert linked == "Посилання"
 
 
@@ -206,9 +211,7 @@ def test_media_caption_has_no_sender_in_direct_chat():
     from modules.video_downloader import VideoDownloader
 
     update = SimpleNamespace(effective_user=_user(), effective_chat=SimpleNamespace(id=1))
-    caption, _ = VideoDownloader._build_media_caption(
-        None, update, "Title", "https://x.com/a/status/1"
-    )
+    caption, _ = VideoDownloader._build_media_caption(None, update, "Title", "https://x.com/a/status/1")
     assert "Від" not in caption and caption.startswith("🔗 Посилання")
 
 

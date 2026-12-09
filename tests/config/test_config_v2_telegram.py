@@ -55,11 +55,7 @@ class TestTelegramSchema:
         assert "image_analysis" not in MODULE_REGISTRY["gpt"].model_fields
 
     def test_group_roster(self):
-        paths = {
-            (f.module, f.path)
-            for m in telegram_modules("group")
-            for f in telegram_fields(m, "group")
-        }
+        paths = {(f.module, f.path) for m in telegram_modules("group") for f in telegram_fields(m, "group")}
         assert paths == {
             ("gpt", "enabled"),
             ("chat_behavior", "enabled"),
@@ -81,9 +77,7 @@ class TestTelegramSchema:
         assert speech_paths == {"enabled"}  # allow_all_users is group-only
 
     def test_supergroup_normalized_to_group(self):
-        assert telegram_fields("chat_behavior", "supergroup") == telegram_fields(
-            "chat_behavior", "group"
-        )
+        assert telegram_fields("chat_behavior", "supergroup") == telegram_fields("chat_behavior", "group")
 
     def test_advanced_fields_detection(self):
         assert module_has_advanced_fields("gpt", "group")  # prompts, temperatures…
@@ -97,9 +91,7 @@ class TestLeafOpsAndAudit:
     @pytest.mark.asyncio
     async def test_set_leaf_nested_and_typed_read(self, mgr):
         actor = telegram_actor(_User())
-        await mgr.set_leaf(
-            "-1", "chat_behavior", "random_response_settings.probability", 0.07, actor=actor
-        )
+        await mgr.set_leaf("-1", "chat_behavior", "random_response_settings.probability", 0.07, actor=actor)
         from config_v2.schema import ChatBehaviorConfig
 
         cfg = await mgr.get_typed_config("-1", ChatBehaviorConfig)
@@ -109,24 +101,16 @@ class TestLeafOpsAndAudit:
     @pytest.mark.asyncio
     async def test_reset_leaf_restores_default_and_prunes_blob(self, mgr):
         actor = telegram_actor(_User())
-        await mgr.set_leaf(
-            "-1", "chat_behavior", "random_response_settings.probability", 0.5, actor=actor
-        )
-        await mgr.reset_leaf(
-            "-1", "chat_behavior", "random_response_settings.probability", actor=actor
-        )
-        assert not await mgr.has_leaf_override(
-            "-1", "chat_behavior", "random_response_settings.probability"
-        )
+        await mgr.set_leaf("-1", "chat_behavior", "random_response_settings.probability", 0.5, actor=actor)
+        await mgr.reset_leaf("-1", "chat_behavior", "random_response_settings.probability", actor=actor)
+        assert not await mgr.has_leaf_override("-1", "chat_behavior", "random_response_settings.probability")
         # empty parent blob row is deleted entirely
         assert await mgr.db.get_value("-1", "chat_behavior", "random_response_settings") is None
 
     @pytest.mark.asyncio
     async def test_audit_records_actor_and_effective_old_value(self, mgr):
         actor = telegram_actor(_User())
-        await mgr.set_leaf(
-            "-1", "chat_behavior", "random_response_settings.probability", 0.07, actor=actor
-        )
+        await mgr.set_leaf("-1", "chat_behavior", "random_response_settings.probability", 0.07, actor=actor)
         rows = await _audit_rows(mgr)
         assert rows[-1] == (
             "-1",
@@ -216,12 +200,7 @@ class TestConfigMenu:
         await mgr.set_leaf("-1", "weather", "units", "imperial", actor=actor)
         text, markup = await _build_category("-1", "group", "weather")
         assert "✏️" in text
-        reset_buttons = [
-            b
-            for row in markup.inline_keyboard
-            for b in row
-            if b.callback_data.startswith("cfg:r:")
-        ]
+        reset_buttons = [b for row in markup.inline_keyboard for b in row if b.callback_data.startswith("cfg:r:")]
         assert len(reset_buttons) == 1
 
     def test_parse_value_clamps_and_validates(self):

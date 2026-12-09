@@ -1,6 +1,9 @@
+from unittest.mock import AsyncMock, MagicMock, patch
+
 import pytest
-from unittest.mock import AsyncMock, patch, MagicMock
+
 from modules.handlers import gpt_commands
+
 
 @pytest.mark.asyncio
 async def test_ask_gpt_command_calls_ask_gpt() -> None:
@@ -9,6 +12,7 @@ async def test_ask_gpt_command_calls_ask_gpt() -> None:
     with patch("modules.handlers.gpt_commands._ask_gpt", new=AsyncMock()) as mock_ask_gpt:
         await gpt_commands.ask_gpt_command(update, context)
         mock_ask_gpt.assert_awaited_once_with(update, context)
+
 
 @pytest.mark.asyncio
 async def test_analyze_command_calls_analyze() -> None:

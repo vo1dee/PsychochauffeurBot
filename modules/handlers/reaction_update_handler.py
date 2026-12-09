@@ -9,20 +9,18 @@ import asyncio
 import os
 from pathlib import Path
 
-from telegram import Update, ReactionTypeEmoji
+from telegram import ReactionTypeEmoji, Update
 from telegram.constants import ChatAction
 from telegram.error import BadRequest
 from telegram.ext import ContextTypes
 
 from modules import privacy
 from modules.chat_action import chat_action_for as _chat_action_for
-from modules.logger import general_logger, error_logger
+from modules.logger import error_logger, general_logger
 from modules.telegram_files import max_upload_bytes, max_upload_label, upload_timeouts
 
 
-async def handle_reaction_update(
-    update: Update, context: ContextTypes.DEFAULT_TYPE
-) -> None:
+async def handle_reaction_update(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Record user-added reactions to the bot_events table."""
     reaction = update.message_reaction
     if not reaction:
@@ -45,21 +43,13 @@ async def handle_reaction_update(
     asyncio.ensure_future(record_bot_event("reaction", chat_id, user_id))
 
     # ⚡ reaction triggers YouTube Shorts download
-    new_emojis = [
-        r.emoji for r in reaction.new_reaction if isinstance(r, ReactionTypeEmoji)
-    ]
-    old_emojis = [
-        r.emoji
-        for r in (reaction.old_reaction or [])
-        if isinstance(r, ReactionTypeEmoji)
-    ]
+    new_emojis = [r.emoji for r in reaction.new_reaction if isinstance(r, ReactionTypeEmoji)]
+    old_emojis = [r.emoji for r in (reaction.old_reaction or []) if isinstance(r, ReactionTypeEmoji)]
     if "⚡" in new_emojis and "⚡" not in old_emojis:
         shorts_cache = context.bot_data.get("shorts_url_cache", {})
         shorts_url = shorts_cache.get((chat_id, reaction.message_id))
         if shorts_url:
-            await _handle_shorts_download(
-                context, chat_id, reaction.message_id, shorts_url, reaction.user
-            )
+            await _handle_shorts_download(context, chat_id, reaction.message_id, shorts_url, reaction.user)
 
 
 async def _handle_shorts_download(context, chat_id, message_id, shorts_url, user):
@@ -67,9 +57,7 @@ async def _handle_shorts_download(context, chat_id, message_id, shorts_url, user
     in_progress = context.bot_data.setdefault("shorts_in_progress", set())
     key = (chat_id, message_id)
     if key in in_progress:
-        general_logger.debug(
-            f"Shorts download already in progress for message {message_id}, skipping duplicate"
-        )
+        general_logger.debug(f"Shorts download already in progress for message {message_id}, skipping duplicate")
         return
     in_progress.add(key)
 
@@ -99,9 +87,7 @@ async def _handle_shorts_download(context, chat_id, message_id, shorts_url, user
                 await context.bot.send_video(
                     chat_id=chat_id,
                     video=cached["file_id"],
-                    caption=build_shorts_caption(
-                        cached.get("title"), username, watch_url
-                    ),
+                    caption=build_shorts_caption(cached.get("title"), username, watch_url),
                     parse_mode="MarkdownV2",
                     reply_to_message_id=message_id,
                 )
@@ -114,27 +100,21 @@ async def _handle_shorts_download(context, chat_id, message_id, shorts_url, user
             reply_to_message_id=message_id,
         )
         async with _chat_action_for(context.bot, chat_id, ChatAction.UPLOAD_VIDEO):
-            filename, title = await asyncio.wait_for(
-                video_downloader.download_video(watch_url), timeout=60
-            )
+            filename, title = await asyncio.wait_for(video_downloader.download_video(watch_url), timeout=60)
 
-            if not filename or not os.path.exists(filename):
+            if not filename or not await asyncio.to_thread(os.path.exists, filename):
                 await processing_msg.edit_text("Failed to download Shorts.")
                 return
 
-            file_size = os.path.getsize(filename)
+            file_size = await asyncio.to_thread(os.path.getsize, filename)
             if file_size > max_upload_bytes():
-                await processing_msg.edit_text(
-                    f"Video file is too large to send (>{max_upload_label()})."
-                )
+                await processing_msg.edit_text(f"Video file is too large to send (>{max_upload_label()}).")
                 return
 
             try:
                 await processing_msg.delete()
             except Exception as del_err:
-                general_logger.warning(
-                    f"Failed to delete processing message: {del_err}"
-                )
+                general_logger.warning(f"Failed to delete processing message: {del_err}")
 
             username = privacy.sender_name(user, chat_id)
             caption = build_shorts_caption(title, username, watch_url)
@@ -148,9 +128,7 @@ async def _handle_shorts_download(context, chat_id, message_id, shorts_url, user
                 **upload_timeouts(file_size),
             )
             if sent.video:
-                video_downloader.video_cache.set(
-                    watch_url, sent.video.file_id, title, "video"
-                )
+                video_downloader.video_cache.set(watch_url, sent.video.file_id, title, "video")
 
             general_logger.info(f"Successfully sent Shorts via ⚡ reaction: {title}")
 
@@ -158,18 +136,14 @@ async def _handle_shorts_download(context, chat_id, message_id, shorts_url, user
         error_logger.error(f"Error in ⚡ shorts download: {e}", exc_info=True)
         if processing_msg:
             try:
-                await processing_msg.edit_text(
-                    f"Error downloading Shorts: {str(e)[:100]}"
-                )
+                await processing_msg.edit_text(f"Error downloading Shorts: {str(e)[:100]}")
             except Exception as edit_err:
-                general_logger.warning(
-                    f"Failed to edit processing message after error: {edit_err}"
-                )
+                general_logger.warning(f"Failed to edit processing message after error: {edit_err}")
 
     finally:
         in_progress.discard(key)
-        if filename and os.path.exists(filename):
+        if filename and await asyncio.to_thread(os.path.exists, filename):
             try:
-                os.remove(filename)
+                await asyncio.to_thread(os.remove, filename)
             except Exception:
                 pass  # cleanup

@@ -2,14 +2,10 @@
 Lightweight event tracking for bot actions (url_modification, video_download).
 """
 
-from typing import Optional
-
 from modules.logger import error_logger
 
 
-async def record_bot_event(
-    event_type: str, chat_id: int, user_id: Optional[int] = None
-) -> None:
+async def record_bot_event(event_type: str, chat_id: int, user_id: int | None = None) -> None:
     """
     Record a bot event to the bot_events table.
 

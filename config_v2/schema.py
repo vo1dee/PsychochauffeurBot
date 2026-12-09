@@ -17,7 +17,7 @@ Telegram exposure:
 from __future__ import annotations
 
 from dataclasses import dataclass
-from enum import Enum
+from enum import StrEnum
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -26,7 +26,7 @@ from pydantic import BaseModel, Field
 # ---------------------------------------------------------------------------
 # UI widget types (used by the web UI to render the right input)
 # ---------------------------------------------------------------------------
-class Widget(str, Enum):
+class Widget(StrEnum):
     TEXT = "text"
     TEXTAREA = "textarea"
     NUMBER = "number"
@@ -93,21 +93,11 @@ class GPTContextConfig(BaseModel):
         label="Model",
         description="Any model name supported by OpenRouter",
     )
-    max_tokens: int = CField(
-        1500, widget=Widget.NUMBER, label="Max tokens", ge=1, le=16000
-    )
-    temperature: float = CField(
-        0.6, widget=Widget.SLIDER, label="Temperature", ge=0.0, le=2.0
-    )
-    presence_penalty: float = CField(
-        0.0, widget=Widget.SLIDER, label="Presence penalty", ge=-2.0, le=2.0
-    )
-    frequency_penalty: float = CField(
-        0.0, widget=Widget.SLIDER, label="Frequency penalty", ge=-2.0, le=2.0
-    )
-    system_prompt: str = CField(
-        "", widget=Widget.TEXTAREA, label="System prompt"
-    )
+    max_tokens: int = CField(1500, widget=Widget.NUMBER, label="Max tokens", ge=1, le=16000)
+    temperature: float = CField(0.6, widget=Widget.SLIDER, label="Temperature", ge=0.0, le=2.0)
+    presence_penalty: float = CField(0.0, widget=Widget.SLIDER, label="Presence penalty", ge=-2.0, le=2.0)
+    frequency_penalty: float = CField(0.0, widget=Widget.SLIDER, label="Frequency penalty", ge=-2.0, le=2.0)
+    system_prompt: str = CField("", widget=Widget.TEXTAREA, label="System prompt")
 
 
 # ---------------------------------------------------------------------------
@@ -138,7 +128,7 @@ class GPTConfig(BaseModel):
                 "You are a helpful assistant answering one-off questions sent with "
                 "the /ask command. Give a concise, direct answer: 1-3 short sentences "
                 "or a brief list. Include the key details the person would obviously "
-                "ask next (e.g. for \"when is the update\": the date and what it "
+                'ask next (e.g. for "when is the update": the date and what it '
                 "brings). Skip preambles, disclaimers and follow-up questions "
                 "unless the user explicitly asks for detail. If the user's request "
                 "appears to be in Russian, respond in Ukrainian instead. Do not reply "
@@ -153,7 +143,7 @@ class GPTConfig(BaseModel):
             system_prompt=(
                 "You are a helpful assistant taking part in a group chat conversation. "
                 "Messages from chat members are prefixed with the author's name "
-                "(\"Name: text\"). Follow the conversation thread: earlier turns are "
+                '("Name: text"). Follow the conversation thread: earlier turns are '
                 "the replies that led to the current message, so keep track of what "
                 "was already said and answer the latest message in that context. "
                 "Keep replies natural and conversational, and do not prefix your own "
@@ -190,10 +180,7 @@ class GPTConfig(BaseModel):
         default_factory=lambda: GPTContextConfig(
             max_tokens=400,
             temperature=0.2,
-            system_prompt=(
-                "You are a weather information assistant. "
-                "Provide concise weather updates and forecasts."
-            ),
+            system_prompt=("You are a weather information assistant. Provide concise weather updates and forecasts."),
         )
     )
     summary: GPTContextConfig = Field(
@@ -215,10 +202,7 @@ class GPTConfig(BaseModel):
             temperature=0.4,
             presence_penalty=0.1,
             frequency_penalty=0.1,
-            system_prompt=(
-                "You are an analytical assistant. Analyze the given information "
-                "and provide insights."
-            ),
+            system_prompt=("You are an analytical assistant. Analyze the given information and provide insights."),
         )
     )
 
@@ -262,9 +246,7 @@ class RandomResponseSettings(BaseModel):
         ge=0.0,
         le=1.0,
     )
-    context_messages_count: int = CField(
-        3, widget=Widget.NUMBER, label="Context messages", ge=1, le=50
-    )
+    context_messages_count: int = CField(3, widget=Widget.NUMBER, label="Context messages", ge=1, le=50)
 
 
 class ChatBehaviorConfig(BaseModel):
@@ -310,12 +292,8 @@ class ChatBehaviorConfig(BaseModel):
         widget=Widget.TAGS,
         label="Banned symbols",
     )
-    random_response_settings: RandomResponseSettings = Field(
-        default_factory=RandomResponseSettings
-    )
-    restriction_sticker_id: str = CField(
-        "", scope="per_chat", widget=Widget.TEXT, label="Restriction sticker ID"
-    )
+    random_response_settings: RandomResponseSettings = Field(default_factory=RandomResponseSettings)
+    restriction_sticker_id: str = CField("", scope="per_chat", widget=Widget.TEXT, label="Restriction sticker ID")
     restriction_sticker_unique_id: str = CField(
         "AgAD6BQAAh-z-FM",
         scope="per_chat",
@@ -425,18 +403,23 @@ def get_module_label(key: str, lang: str = "en") -> str:
     """Return human-readable label for a module key."""
     model = MODULE_REGISTRY.get(key)
     if model:
-        if lang == "uk" and hasattr(model, "__module_label_uk__"):
-            return model.__module_label_uk__  # type: ignore[return-value]
-        if hasattr(model, "__module_label__"):
-            return model.__module_label__  # type: ignore[return-value]
+        if lang == "uk":
+            label_uk = getattr(model, "__module_label_uk__", None)
+            if isinstance(label_uk, str):
+                return label_uk
+        label = getattr(model, "__module_label__", None)
+        if isinstance(label, str):
+            return label
     return key.replace("_", " ").title()
 
 
 def get_module_description(key: str, lang: str = "uk") -> str:
     """Return the module description shown in the Telegram UI."""
     model = MODULE_REGISTRY.get(key)
-    if model and lang == "uk" and hasattr(model, "__module_description_uk__"):
-        return model.__module_description_uk__  # type: ignore[return-value]
+    if model and lang == "uk":
+        desc_uk = getattr(model, "__module_description_uk__", None)
+        if isinstance(desc_uk, str):
+            return desc_uk
     return ""
 
 
@@ -467,16 +450,14 @@ def _iter_model_fields(
         path = f"{prefix}{name}"
         annotation = field_info.annotation
         if isinstance(annotation, type) and issubclass(annotation, BaseModel):
-            fields.extend(
-                _iter_model_fields(module, annotation, chat_type, prefix=f"{path}.")
-            )
+            fields.extend(_iter_model_fields(module, annotation, chat_type, prefix=f"{path}."))
             continue
 
         extra = field_info.json_schema_extra
         if not isinstance(extra, dict):
             continue
         exposure = extra.get("telegram")
-        if not exposure or chat_type not in exposure:
+        if not isinstance(exposure, (list, tuple)) or chat_type not in exposure:
             continue
 
         ge = le = None
@@ -485,6 +466,9 @@ def _iter_model_fields(
                 ge = float(meta.ge)
             if hasattr(meta, "le"):
                 le = float(meta.le)
+
+        raw_choices = extra.get("choices")
+        choices = [str(c) for c in raw_choices] if isinstance(raw_choices, list) and raw_choices else None
 
         fields.append(
             TelegramField(
@@ -497,7 +481,7 @@ def _iter_model_fields(
                 default=field_info.get_default(call_default_factory=True),
                 ge=ge,
                 le=le,
-                choices=list(extra["choices"]) if extra.get("choices") else None,
+                choices=choices,
             )
         )
     return fields

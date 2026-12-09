@@ -8,27 +8,25 @@
 *.env
 .dev.vars*
 cookies.txt
+cookies.txt.example
 .cookies.txt
 .reddit_cookies.txt
 data/
 logs/
 downloads/
-config/private/
-config/group/
-config/private_chats/
-config/group_chats/
-config/chat_config/
-config/backups/
-config/archive/
 config_backup_*/
 
 # Not needed at runtime
 tests/
-archive/
 worker/
 docs/
-python-web-screenshots/*
 .claude/
+CLAUDE.md
+.pre-commit-config.yaml
+.python-version
+justfile
+init-db.sql
+restart_bot.sh
 
 # Python
 __pycache__
@@ -46,12 +44,14 @@ nosetests.xml
 coverage.xml
 *.cover
 *.log
-.mypy_cache
 .pytest_cache
+.ruff_cache
+.ty_cache
 .hypothesis
 
 # Virtual environments
-.venv
+.venv/
+.venv*/
 venv/
 newenv/
 ENV/

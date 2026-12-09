@@ -2,8 +2,9 @@
 Test to verify that pytest-asyncio is properly configured and working.
 """
 
-import pytest
 import asyncio
+
+import pytest
 
 
 @pytest.mark.asyncio
@@ -16,10 +17,11 @@ async def test_async_basic():
 @pytest.mark.asyncio
 async def test_async_coroutine():
     """Test async coroutine execution."""
+
     async def sample_coroutine():
         await asyncio.sleep(0.01)
         return "coroutine_result"
-    
+
     result = await sample_coroutine()
     assert result == "coroutine_result"
 
@@ -27,10 +29,11 @@ async def test_async_coroutine():
 @pytest.mark.asyncio
 async def test_async_exception_handling():
     """Test async exception handling."""
+
     async def failing_coroutine():
         await asyncio.sleep(0.01)
         raise ValueError("Test exception")
-    
+
     with pytest.raises(ValueError, match="Test exception"):
         await failing_coroutine()
 

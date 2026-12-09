@@ -13,13 +13,9 @@ MODULES = Path(__file__).resolve().parents[2] / "modules"
 
 
 def _registered_command_names() -> set:
-    """Command names registered in either registry (parsed from source)."""
-    names = set()
-    handler_src = (MODULES / "handler_registry.py").read_text()
-    names |= set(re.findall(r'register_text_command\(\s*"([a-z_]+)"', handler_src))
-    command_src = (MODULES / "command_registry.py").read_text()
-    names |= set(re.findall(r'CommandInfo\(\s*name="([a-z_]+)"', command_src))
-    return names
+    """Command names registered in handler_registry.py (parsed from source)."""
+    handler_src = (MODULES / "handler_registry.py").read_text(encoding="utf-8")
+    return set(re.findall(r'register_text_command\(\s*"([a-z_]+)"', handler_src))
 
 
 def test_every_menu_command_has_a_handler():
