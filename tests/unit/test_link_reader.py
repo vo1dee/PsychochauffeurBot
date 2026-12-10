@@ -96,6 +96,46 @@ class TestExtractPageText:
         assert link_reader.extract_page_text("<html><body></body></html>") is None
 
 
+class TestSteamNews:
+    BODY = (
+        "[h1]Minor Patch 0.3.3[/h1][p]Hey all, quick update.[/p]"
+        '[p][img src="{STEAM_CLAN_IMAGE}/1/a.jpg"][/img][/p]'
+        "[h2][b]Balance[/b][/h2][list][*][p]DMR damage increased.[/p][/*][*][p]Bipods reduce recoil.[/p][/*][/list]"
+        "[p]See [url=https://example.com]the roadmap[/url].[/p]"
+    )
+
+    def _page(self, body: str) -> str:
+        import html as html_lib
+        import json
+
+        store = json.dumps(
+            [{"event_name": "Patch", "announcement_body": {"headline": "WARDOGS | Minor Patch 0.3.3", "body": body}}]
+        )
+        return (
+            '<html><head><meta property="og:title" content="WARDOGS — Steam News">'
+            '<meta property="og:description" content="Patch 0.3.3 is now live"></head><body>'
+            "<div>STORE Home Discovery Queue Wishlist</div>"
+            f'<div id="application_config" data-partnereventstore="{html_lib.escape(store)}"></div>'
+            "<div>Language Українська English</div></body></html>"
+        )
+
+    def test_reads_announcement_from_embedded_json(self):
+        text = link_reader.extract_page_text(self._page(self.BODY))
+        assert text.splitlines() == [
+            "Title: WARDOGS | Minor Patch 0.3.3",
+            "Minor Patch 0.3.3",
+            "Hey all, quick update.",
+            "Balance",
+            "DMR damage increased.",
+            "Bipods reduce recoil.",
+            "See the roadmap.",
+        ]
+
+    def test_falls_back_to_html_when_event_has_no_body(self):
+        text = link_reader.extract_page_text(self._page(""))
+        assert text is not None and "Discovery Queue" in text
+
+
 class TestFormatTweets:
     def test_fxtwitter_with_quote_and_media(self):
         data = {

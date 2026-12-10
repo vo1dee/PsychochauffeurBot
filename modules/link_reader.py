@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
+import json
 import os
 import re
 import socket
@@ -240,12 +241,55 @@ def html_to_text(html_content: str) -> str:
     return _node_to_text(root) if root is not None else ""
 
 
+# Steam's BBCode: tags that end a line, media tags dropped with their contents, and the rest.
+_BBCODE_BREAK_RE = re.compile(r"\[(?:/?(?:p|h[1-6]|list|olist|quote|table|tr|code)|\*|/\*|br)\]", re.IGNORECASE)
+_BBCODE_MEDIA_RE = re.compile(r"\[(img|video|previewyoutube)[^\]]*\].*?\[/\1\]", re.IGNORECASE | re.DOTALL)
+_BBCODE_TAG_RE = re.compile(r"\[/?[a-z0-9_*]+(?:[= ][^\]]*)?\]", re.IGNORECASE)
+
+
+def bbcode_to_text(bbcode: str) -> str:
+    """Plain text of Steam announcement BBCode, one block per line."""
+    text = _BBCODE_MEDIA_RE.sub("", bbcode)
+    text = _BBCODE_BREAK_RE.sub("\n", text)
+    text = _BBCODE_TAG_RE.sub("", text)
+    lines = (" ".join(line.split()) for line in text.splitlines())
+    return "\n".join(line for line in lines if line)
+
+
+def _steam_event_text(tree: LexborHTMLParser) -> tuple[str | None, str] | None:
+    """(headline, text) of a Steam news/event page, whose article is only in embedded JSON.
+
+    Steam renders these pages with JavaScript; the static HTML holds just the store menus,
+    while the announcement itself is BBCode in the ``data-partnereventstore`` attribute.
+    """
+    node = tree.css_first("[data-partnereventstore]")
+    if node is None:
+        return None
+    try:
+        events = json.loads(node.attributes.get("data-partnereventstore") or "")
+        event = events[0] if isinstance(events, list) else events
+        announcement = event.get("announcement_body") or {}
+        body = bbcode_to_text(announcement.get("body") or "")
+    except (ValueError, TypeError, AttributeError, IndexError, KeyError):
+        return None
+    if not body:
+        return None
+    return announcement.get("headline") or event.get("event_name"), body
+
+
 def extract_page_text(html_content: str, max_chars: int = LINK_CONTEXT_CHARS) -> str | None:
     """Title, description and main text of a page, at most ``max_chars``; None if empty."""
     try:
         tree = LexborHTMLParser(html_content)
         title = _title(tree)
         description = _meta(tree, "og:description", "description", "twitter:description")
+        steam = _steam_event_text(tree)
+        if steam is not None:
+            headline, steam_body = steam
+            text = f"Title: {headline or title}\n{steam_body}" if (headline or title) else steam_body
+            if len(text) > max_chars:
+                text = text[:max_chars].rstrip() + "…"
+            return text
         tree.strip_tags(_DROP_TAGS)
 
         body = ""
