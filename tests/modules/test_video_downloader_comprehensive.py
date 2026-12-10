@@ -582,6 +582,50 @@ class TestVideoDownloaderErrorRecovery:
         assert retry_format == "bestvideo+bestaudio/best"
 
     @async_test(timeout=15.0)
+    async def test_service_download_no_formats_retries_after_fallback(self):
+        """A session with no formats at all is retried after a pause."""
+        self.downloader.service_url = "http://localhost:8000"
+        self.downloader.api_key = "test_api_key"
+        self.downloader.max_retries = 3
+
+        test_url = "https://youtube.com/shorts/dB-itn6CUvk"
+
+        mock_fail_response = Mock()
+        mock_fail_response.status_code = 200
+        mock_fail_response.json = Mock(
+            return_value={
+                "success": False,
+                "error": "[youtube] dB-itn6CUvk: Requested format is not available. "
+                "Use --list-formats for a list of available formats",
+            }
+        )
+        mock_success_response = Mock()
+        mock_success_response.status_code = 200
+        mock_success_response.json = Mock(
+            return_value={"success": True, "file_path": "/tmp/short.mp4", "title": "Short"}
+        )
+        mock_file_response = Mock()
+        mock_file_response.status_code = 200
+        mock_file_response.aiter_bytes = Mock(return_value=AsyncIteratorMock([b"data"]))
+
+        mock_client = Mock()
+        mock_client.post = AsyncMock(side_effect=[mock_fail_response, mock_fail_response, mock_success_response])
+        mock_client.stream = Mock(return_value=AsyncContextManagerMock(mock_file_response))
+        mock_sleep = AsyncMock()
+
+        with (
+            patch("modules.video_downloader.get_http_client", return_value=mock_client),
+            patch("asyncio.sleep", new=mock_sleep),
+        ):
+            result = await self.downloader._download_from_service(test_url)
+
+        assert result[1] == "Short"
+        assert mock_client.post.call_count == 3
+        formats = [c.kwargs["json"]["format"] for c in mock_client.post.call_args_list]
+        assert formats[1:] == ["bestvideo+bestaudio/best", "bestvideo+bestaudio/best"]
+        mock_sleep.assert_awaited_once()
+
+    @async_test(timeout=15.0)
     async def test_service_download_network_error_recovery(self):
         """Test recovery from network errors during service download."""
         self.downloader.service_url = "http://localhost:8000"

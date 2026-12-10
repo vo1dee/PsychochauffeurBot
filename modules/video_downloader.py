@@ -506,20 +506,24 @@ class VideoDownloader:
                                 return await self._fetch_service_file(session, data, headers)
                         else:
                             error_message = data.get("error", "Unknown error")
-                            error_logger.error(f"   Service reported failure: {error_message}")
-
                             # YouTube may expose no mp4 formats (or only muxed
-                            # ones) for a session: retry with any format.
-                            if (
-                                _FORMAT_UNAVAILABLE in error_message
-                                and format != _SERVICE_FALLBACK_VIDEO_FORMAT
-                                and attempt < max_attempts - 1
-                            ):
-                                error_logger.info(
-                                    f"   Format unavailable, retrying with: {_SERVICE_FALLBACK_VIDEO_FORMAT}"
-                                )
-                                format = _SERVICE_FALLBACK_VIDEO_FORMAT
+                            # ones) for a session: retry with any format. If even
+                            # that fails, the session got thumbnails only; a fresh
+                            # request a moment later usually gets real formats.
+                            if _FORMAT_UNAVAILABLE in error_message and attempt < max_attempts - 1:
+                                error_logger.warning(f"   Service reported failure: {error_message}")
+                                if format != _SERVICE_FALLBACK_VIDEO_FORMAT:
+                                    error_logger.info(
+                                        f"   Format unavailable, retrying with: {_SERVICE_FALLBACK_VIDEO_FORMAT}"
+                                    )
+                                    format = _SERVICE_FALLBACK_VIDEO_FORMAT
+                                else:
+                                    retry_delay = self._calculate_retry_delay(attempt)
+                                    error_logger.info(f"   No formats offered, retrying in {retry_delay}s...")
+                                    await asyncio.sleep(retry_delay)
                                 continue
+
+                            error_logger.error(f"   Service reported failure: {error_message}")
 
                             # For Instagram, continue retrying on certain errors
                             if is_instagram and any(
