@@ -40,6 +40,7 @@ class ServiceDescriptor:
     implementation: type[Any] | Callable[..., Any]
     dependencies: list[str] | None = None
     factory: Callable[..., Any] | None = None
+    manage_lifecycle: bool = True
 
     def __post_init__(self) -> None:
         if self.dependencies is None:
@@ -55,12 +56,19 @@ class ServiceRegistry:
         self._initialization_order: list[str] = []
         self._initialized_services: set[str] = set()
 
-    def register_instance(self, name: str, instance: Any) -> "ServiceRegistry":
-        """Register an existing instance as a singleton."""
+    def register_instance(
+        self,
+        name: str,
+        instance: Any,
+        *,
+        manage_lifecycle: bool = True,
+    ) -> "ServiceRegistry":
+        """Register an existing instance, optionally outside registry lifecycle management."""
         self._instances[name] = instance
         self._services[name] = ServiceDescriptor(
             service_type=type(instance),
             implementation=type(instance),
+            manage_lifecycle=manage_lifecycle,
         )
         return self
 
@@ -150,7 +158,8 @@ class ServiceRegistry:
 
             temp_visited.remove(service_name)
             visited.add(service_name)
-            order.append(service_name)
+            if descriptor is None or descriptor.manage_lifecycle:
+                order.append(service_name)
 
         for service_name in self._services:
             visit(service_name)

@@ -24,6 +24,8 @@ from modules.telegram_files import local_bot_api_url
 logger = logging.getLogger(__name__)
 
 DEFAULT_TIMEOUT = 30.0
+# Docker Compose allows 10 seconds for the whole process; leave time for other services.
+SHUTDOWN_STEP_TIMEOUT = 1.0
 
 
 class ApplicationState(Enum):
@@ -221,7 +223,7 @@ class BotApplication(ServiceInterface):
         """Register Telegram instances in the service registry and bot_data."""
         self.service_registry.register_instance("telegram_bot", self.bot)
         self.service_registry.register_instance("telegram_app", self.telegram_app)
-        self.service_registry.register_instance("bot_application", self)
+        self.service_registry.register_instance("bot_application", self, manage_lifecycle=False)
 
         if self.telegram_app and hasattr(self.telegram_app, "bot_data"):
             try:
@@ -361,20 +363,20 @@ class BotApplication(ServiceInterface):
             updater = getattr(self.telegram_app, "updater", None)
             if updater and updater.running:
                 try:
-                    await asyncio.wait_for(updater.stop(), timeout=5.0)
+                    await asyncio.wait_for(updater.stop(), timeout=SHUTDOWN_STEP_TIMEOUT)
                     logger.info("Telegram updater stopped")
                 except TimeoutError:
                     logger.warning("Telegram updater stop timed out")
 
             if self.telegram_app.running:
                 try:
-                    await asyncio.wait_for(self.telegram_app.stop(), timeout=5.0)
+                    await asyncio.wait_for(self.telegram_app.stop(), timeout=SHUTDOWN_STEP_TIMEOUT)
                     logger.info("Telegram application stopped")
                 except TimeoutError:
                     logger.warning("Telegram application stop timed out")
 
             try:
-                await asyncio.wait_for(self.telegram_app.shutdown(), timeout=5.0)
+                await asyncio.wait_for(self.telegram_app.shutdown(), timeout=SHUTDOWN_STEP_TIMEOUT)
                 logger.info("Telegram application shutdown completed")
             except TimeoutError:
                 logger.warning("Telegram application shutdown timed out")

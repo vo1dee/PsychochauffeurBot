@@ -80,7 +80,7 @@ class ApplicationBootstrapper:
 
             # Application orchestrator
             bot_application = BotApplication(service_registry=registry)
-            registry.register_instance("bot_application", bot_application)
+            registry.register_instance("bot_application", bot_application, manage_lifecycle=False)
 
             logger.info("Services configured successfully")
             return registry

@@ -229,6 +229,29 @@ class TestBotApplication:
             assert bot_app.is_running is False
 
     @pytest.mark.asyncio
+    async def test_telegram_shutdown_steps_fit_inside_container_grace_period(self, bot_app):
+        """Worst-case Telegram cleanup must leave time for the remaining services."""
+        mock_app = Mock(spec=Application)
+        mock_app.running = True
+        mock_app.updater = Mock()
+        mock_app.updater.running = True
+        mock_app.updater.stop = AsyncMock()
+        mock_app.stop = AsyncMock()
+        mock_app.shutdown = AsyncMock()
+        bot_app.telegram_app = mock_app
+        observed_timeouts: list[float] = []
+
+        async def timeout_immediately(awaitable, *, timeout):
+            observed_timeouts.append(timeout)
+            awaitable.close()
+            raise TimeoutError
+
+        with patch("modules.bot_application.asyncio.wait_for", side_effect=timeout_immediately):
+            await bot_app._stop_polling_gracefully()
+
+        assert observed_timeouts == [1.0, 1.0, 1.0]
+
+    @pytest.mark.asyncio
     async def test_shutdown_not_running(self, bot_app):
         """Test shutdown when bot is not running."""
         bot_app._running = False
