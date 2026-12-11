@@ -127,6 +127,58 @@ class TestVideoDownloader(unittest.TestCase):
         self.assertEqual(result, ("mirror.mp4", "@creator"))
         self.video_downloader._check_service_health.assert_not_awaited()
 
+    def test_download_video_uses_oginstagram_after_primary_mirror_failure(self):
+        """A failed toinstagram request should fall back to OGInstagram's direct media host."""
+        calls = []
+
+        class PageResponse:
+            status_code = 502
+            text = ""
+
+        class MediaResponse:
+            status_code = 200
+            headers = {"content-type": "video/mp4"}
+
+            async def aiter_bytes(self, _chunk_size):
+                yield b"og-video-bytes"
+
+        class MediaStream:
+            async def __aenter__(self):
+                return MediaResponse()
+
+            async def __aexit__(self, *args):
+                return False
+
+        class MockClient:
+            async def get(self, url, **kwargs):
+                calls.append(("GET", url, kwargs))
+                return PageResponse()
+
+            def stream(self, method, url, **kwargs):
+                calls.append((method, url, kwargs))
+                return MediaStream()
+
+        self.video_downloader._check_service_health = AsyncMock(return_value=False)
+        self.video_downloader._download_instagram_with_strategies = AsyncMock(return_value=(None, None))
+
+        with (
+            tempfile.TemporaryDirectory() as download_dir,
+            patch("modules.video_downloader.get_http_client", return_value=MockClient()),
+        ):
+            self.video_downloader.download_path = download_dir
+            filename, title = asyncio.run(
+                self.video_downloader.download_video("https://www.instagram.com/reel/ABC123/?igsh=tracking")
+            )
+            self.assertEqual(title, "Instagram Video")
+            with open(filename, "rb") as downloaded:
+                self.assertEqual(downloaded.read(), b"og-video-bytes")
+
+        self.assertEqual(calls[0][1], "https://toinstagram.com/reel/ABC123/?igsh=tracking&img_index=1")
+        self.assertEqual(calls[1][1], "https://d.oginstagram.com/reel/ABC123/")
+        self.assertTrue(calls[1][2]["follow_redirects"])
+        self.video_downloader._check_service_health.assert_not_awaited()
+        self.video_downloader._download_instagram_with_strategies.assert_not_awaited()
+
     def test_extract_music_url_from_ffm_cd_payload(self):
         """Should decode ffm-style `cd` payload and extract Spotify URL."""
         spotify_url = "https://open.spotify.com/track/abc123"
