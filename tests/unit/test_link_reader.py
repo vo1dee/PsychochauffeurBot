@@ -238,6 +238,48 @@ class TestFetchHtml:
             ):
                 assert await link_reader.fetch_html("https://example.com/pic") is None
 
+    @pytest.mark.asyncio
+    async def test_impersonated_fetch_retries_transport_failures(self):
+        """curl_cffi should retry transient HTTP/2 resets before giving up."""
+        session_options = {}
+
+        class MockResponse:
+            status_code = 200
+            headers = {"content-type": "text/html"}
+            encoding = "utf-8"
+
+            async def aiter_content(self):
+                yield b"<p>recovered</p>"
+
+        class MockStream:
+            async def __aenter__(self):
+                return MockResponse()
+
+            async def __aexit__(self, *args):
+                return False
+
+        class MockSession:
+            def __init__(self, **kwargs):
+                session_options.update(kwargs)
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+            def stream(self, *_args, **_kwargs):
+                return MockStream()
+
+        with (
+            patch("curl_cffi.requests.AsyncSession", MockSession),
+            patch.object(link_reader, "is_public_url", AsyncMock(return_value=True)),
+        ):
+            html = await link_reader._fetch_html_impersonated("https://www.polygon.com/article", 15)
+
+        assert html == "<p>recovered</p>"
+        assert session_options["retry"] == 2
+
 
 class TestLinkedContentContext:
     @pytest.mark.asyncio

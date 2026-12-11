@@ -367,7 +367,7 @@ async def _fetch_html_impersonated(url: str, timeout: float) -> str | None:
     except ImportError:
         return None
     try:
-        async with AsyncSession(impersonate="chrome", timeout=timeout) as session:
+        async with AsyncSession(impersonate="chrome", timeout=timeout, retry=2) as session:
             for _ in range(MAX_REDIRECTS + 1):
                 if not await is_public_url(url):
                     return None
