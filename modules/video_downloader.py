@@ -1266,6 +1266,13 @@ class VideoDownloader:
             display_title, performer, webpage_url = self._compose_display_title(meta)
             general_logger.info(f"Track downloaded via service: {display_title}")
             return local_file, display_title, performer, webpage_url, meta["id"] or ""
+        except asyncio.CancelledError:
+            if local_file and await _path_exists(local_file):
+                try:
+                    await asyncio.to_thread(os.remove, local_file)
+                except OSError:
+                    pass
+            raise
         except Exception as e:
             general_logger.warning(f"Service audio download error for {url_or_query}: {e!r}")
             if local_file and await _path_exists(local_file):
@@ -2201,7 +2208,59 @@ class VideoDownloader:
     async def _resolve_apple_music(
         self, session: httpx.AsyncClient, url: str
     ) -> tuple[str | None, str | None, int | None]:
-        """Resolve Apple Music track metadata via oEmbed or og:title scraping."""
+        """Resolve an Apple Music song, or select a song from an artist/album page."""
+        parsed = urlparse(url)
+        path_parts = [part for part in parsed.path.split("/") if part]
+        storefront = path_parts[0].upper() if path_parts and len(path_parts[0]) == 2 else None
+        page_match = re.search(r"/(artist|album|song)/[^/]+/(\d+)", parsed.path, re.IGNORECASE)
+        page_kind = page_match.group(1).lower() if page_match else None
+        page_id = page_match.group(2) if page_match else None
+        track_id = parse_qs(parsed.query).get("i", [None])[0]
+
+        lookup_id = track_id or page_id
+        if lookup_id and page_kind:
+            params: dict[str, str | int] = {"id": lookup_id, "entity": "song"}
+            if page_kind == "artist" and not track_id:
+                params.update({"limit": 10, "sort": "recent"})
+            elif page_kind == "album" and not track_id:
+                params["limit"] = 200
+            if storefront:
+                params["country"] = storefront
+
+            try:
+                response = await session.get(
+                    "https://itunes.apple.com/lookup",
+                    params=params,
+                    timeout=10.0,
+                )
+                if response.status_code == 200:
+                    tracks = [
+                        item
+                        for item in response.json().get("results", [])
+                        if item.get("wrapperType") == "track"
+                        and item.get("kind") in (None, "song")
+                        and item.get("trackName")
+                    ]
+                    if tracks:
+                        # Artist lookups are already sorted recent-first. For an album,
+                        # vary the response instead of always returning track one.
+                        selected = random.choice(tracks) if page_kind == "album" and not track_id else tracks[0]
+                        duration_ms = selected.get("trackTimeMillis")
+                        duration_s = int(duration_ms / 1000) if duration_ms else None
+                        title = selected["trackName"]
+                        artist = selected.get("artistName")
+                        general_logger.info(
+                            f"Apple Music {page_kind} resolved to track: '{artist or 'Unknown'} - {title}'"
+                        )
+                        return title, artist, duration_s
+            except Exception as e:
+                general_logger.warning(f"Apple Music lookup failed for {url}: {e}")
+
+            # A collection title is not a song title. Do not feed it to YouTube as
+            # a fallback query when the lookup endpoint has no playable tracks.
+            if page_kind in {"artist", "album"} and not track_id:
+                return None, None, None
+
         try:
             response = await session.get(
                 f"https://music.apple.com/oembed?url={url}",
@@ -2695,9 +2754,14 @@ class VideoDownloader:
         title = performer = youtube_url = video_id = None
         try:
             async with _chat_action(update, context, ChatAction.UPLOAD_VOICE):
-                filename, title, performer, youtube_url, video_id, error_reason = await asyncio.wait_for(
-                    self.download_music_platform_url(music_url), timeout=60
-                )
+                (
+                    filename,
+                    title,
+                    performer,
+                    youtube_url,
+                    video_id,
+                    error_reason,
+                ) = await self.download_music_platform_url(music_url)
 
                 if not filename or not await _path_exists(filename):
                     msg = f"❌ {error_reason}" if error_reason else "❌ Failed to download track."

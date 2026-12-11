@@ -5,6 +5,8 @@ import os
 import sys
 import tempfile
 import unittest
+from contextlib import AbstractAsyncContextManager
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 # Add the project root to the Python path so we can import modules
@@ -114,6 +116,172 @@ class TestVideoDownloader(unittest.TestCase):
         self.assertEqual(title, "ADHD")
         self.assertEqual(artist, "IGORRR")
         self.assertIsNone(duration)
+
+    def test_resolve_apple_artist_selects_a_recent_track(self):
+        """Artist pages should resolve to a real recent song, not the artist page title."""
+
+        class MockResponse:
+            status_code = 200
+
+            @staticmethod
+            def json():
+                return {
+                    "results": [
+                        {"wrapperType": "artist", "artistName": "moon"},
+                        {
+                            "wrapperType": "track",
+                            "kind": "song",
+                            "trackName": "Lithium",
+                            "artistName": "moon",
+                            "trackTimeMillis": 123530,
+                        },
+                    ]
+                }
+
+        session = SimpleNamespace(get=AsyncMock(return_value=MockResponse()))
+        result = asyncio.run(
+            self.video_downloader._resolve_apple_music(
+                session,
+                "https://music.apple.com/us/artist/moon/1821186859",
+            )
+        )
+
+        self.assertEqual(result, ("Lithium", "moon", 123))
+        session.get.assert_awaited_once_with(
+            "https://itunes.apple.com/lookup",
+            params={
+                "id": "1821186859",
+                "entity": "song",
+                "limit": 10,
+                "sort": "recent",
+                "country": "US",
+            },
+            timeout=10.0,
+        )
+
+    def test_resolve_apple_album_selects_a_random_track(self):
+        """Album pages should pick one of the album's songs."""
+        selected = {
+            "wrapperType": "track",
+            "kind": "song",
+            "trackName": "Second Song",
+            "artistName": "Test Artist",
+            "trackTimeMillis": 201000,
+        }
+
+        class MockResponse:
+            status_code = 200
+
+            @staticmethod
+            def json():
+                return {
+                    "results": [
+                        {"wrapperType": "collection", "collectionName": "Test Album"},
+                        {
+                            "wrapperType": "track",
+                            "kind": "song",
+                            "trackName": "First Song",
+                            "artistName": "Test Artist",
+                            "trackTimeMillis": 199000,
+                        },
+                        selected,
+                    ]
+                }
+
+        session = SimpleNamespace(get=AsyncMock(return_value=MockResponse()))
+        with patch("random.choice", return_value=selected):
+            result = asyncio.run(
+                self.video_downloader._resolve_apple_music(
+                    session,
+                    "https://music.apple.com/gb/album/test-album/123456789",
+                )
+            )
+
+        self.assertEqual(result, ("Second Song", "Test Artist", 201))
+        session.get.assert_awaited_once_with(
+            "https://itunes.apple.com/lookup",
+            params={"id": "123456789", "entity": "song", "limit": 200, "country": "GB"},
+            timeout=10.0,
+        )
+
+    def test_resolve_apple_album_track_parameter_keeps_exact_track(self):
+        """An album share URL with ?i=<track> should resolve that exact song."""
+
+        class MockResponse:
+            status_code = 200
+
+            @staticmethod
+            def json():
+                return {
+                    "results": [
+                        {
+                            "wrapperType": "track",
+                            "kind": "song",
+                            "trackName": "Shared Song",
+                            "artistName": "Test Artist",
+                            "trackTimeMillis": 180500,
+                        }
+                    ]
+                }
+
+        session = SimpleNamespace(get=AsyncMock(return_value=MockResponse()))
+        result = asyncio.run(
+            self.video_downloader._resolve_apple_music(
+                session,
+                "https://music.apple.com/us/album/test-album/123456789?i=987654321",
+            )
+        )
+
+        self.assertEqual(result, ("Shared Song", "Test Artist", 180))
+        session.get.assert_awaited_once_with(
+            "https://itunes.apple.com/lookup",
+            params={"id": "987654321", "entity": "song", "country": "US"},
+            timeout=10.0,
+        )
+
+    def test_music_handler_relies_on_bounded_inner_operations(self):
+        """The handler must not cancel a service transfer before its own timeout."""
+        url = "https://music.apple.com/us/artist/moon/1821186859"
+        downloader = VideoDownloader(extract_urls_func=lambda _text: [url])
+        downloader.download_music_platform_url = AsyncMock(
+            return_value=(
+                "/tmp/song.mp3",
+                "Song",
+                "Artist",
+                "https://youtube.test/watch?v=x",
+                "x",
+                None,
+            )
+        )
+        downloader._send_audio = AsyncMock()
+        processing = SimpleNamespace(edit_text=AsyncMock(), delete=AsyncMock())
+        message = SimpleNamespace(text=url, reply_text=AsyncMock(return_value=processing))
+        update = SimpleNamespace(message=message, effective_chat=None, effective_user=None)
+        wait_for_calls = []
+
+        class MockChatAction(AbstractAsyncContextManager):
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+        async def capture_wait_for(awaitable, timeout):
+            wait_for_calls.append(timeout)
+            return await awaitable
+
+        with (
+            patch("modules.video_downloader.asyncio.wait_for", capture_wait_for),
+            patch("modules.video_downloader._chat_action", return_value=MockChatAction()),
+            patch(
+                "modules.video_downloader._path_exists",
+                AsyncMock(side_effect=[True, False]),
+            ),
+            patch("modules.video_downloader._path_getsize", AsyncMock(return_value=1)),
+        ):
+            asyncio.run(downloader.handle_music_platform_link(update, SimpleNamespace()))
+
+        self.assertEqual(wait_for_calls, [])
 
     @staticmethod
     def _shazam_session(responses):
