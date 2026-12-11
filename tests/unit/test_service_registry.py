@@ -215,6 +215,19 @@ class TestServiceRegistry:
 
         assert service.shutdown_called
 
+    @pytest.mark.asyncio
+    async def test_unmanaged_instance_is_excluded_from_lifecycle(self, registry) -> None:
+        """Externally owned instances remain discoverable without duplicate lifecycle calls."""
+        service = MockService()
+        registry.register_instance("external_service", service, manage_lifecycle=False)
+
+        await registry.initialize_services()
+        await registry.shutdown_services()
+
+        assert registry.get_service("external_service") is service
+        assert not service.initialized
+        assert not service.shutdown_called
+
     def test_clear_registry(self, registry) -> None:
         """Test clearing the registry."""
         registry.register_singleton("test_service", MockService)

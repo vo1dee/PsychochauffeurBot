@@ -51,6 +51,9 @@ class TestApplicationBootstrapper:
         ):
             assert registry.is_registered(expected), f"Missing service: {expected}"
 
+        registry._calculate_initialization_order()
+        assert "bot_application" not in registry._initialization_order
+
     @patch("modules.application_bootstrapper.ServiceRegistry")
     @pytest.mark.asyncio
     async def test_configure_services_registry_failure(
@@ -157,6 +160,30 @@ class TestApplicationBootstrapper:
         mock_http_close.assert_awaited_once()
         mock_log_shutdown.assert_awaited_once()
         assert not bootstrapper.is_running
+
+    @pytest.mark.asyncio
+    async def test_shutdown_application_does_not_shutdown_bot_twice(
+        self, bootstrapper: ApplicationBootstrapper
+    ) -> None:
+        """The bootstrapper owns the bot lifecycle; the registry must not repeat it."""
+        registry = ServiceRegistry()
+        mock_bot_application = AsyncMock()
+        registry.register_instance("bot_application", mock_bot_application, manage_lifecycle=False)
+        registry._calculate_initialization_order()
+        registry._initialized_services.update(registry._initialization_order)
+
+        bootstrapper._running = True
+        bootstrapper.bot_application = mock_bot_application
+        bootstrapper.service_registry = registry
+
+        with (
+            patch("modules.application_bootstrapper.close_gpt_client", new=AsyncMock()),
+            patch("modules.application_bootstrapper.close_http_client", new=AsyncMock()),
+            patch("modules.application_bootstrapper.shutdown_logging", new=AsyncMock()),
+        ):
+            await bootstrapper.shutdown_application()
+
+        assert mock_bot_application.shutdown.await_count == 1
 
     @pytest.mark.asyncio
     async def test_shutdown_application_not_running(self, bootstrapper: ApplicationBootstrapper) -> None:
