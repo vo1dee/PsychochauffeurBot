@@ -759,6 +759,79 @@ class VideoDownloader:
                 except OSError:
                     pass
 
+    async def _download_instagram_from_og_mirror(self, url: str) -> tuple[str | None, str | None]:
+        """Download public Instagram media through OGInstagram's direct-media host."""
+        parsed = urlparse(url.strip().strip("\\"))
+        host = (parsed.hostname or "").lower().removeprefix("www.")
+        if host not in {"instagram.com", "toinstagram.com"}:
+            return None, None
+
+        query = parse_qs(parsed.query)
+        mirror_url = f"https://d.oginstagram.com{parsed.path or '/'}"
+        if len(query.get("img_index", [])) == 1:
+            img_index = query["img_index"][0]
+            if img_index.isdigit() and 1 <= int(img_index) <= 50:
+                mirror_url = f"{mirror_url}?{urlencode({'img_index': img_index})}"
+
+        headers = {
+            "User-Agent": "TelegramBot (like TwitterBot)",
+            "Accept": "video/*,image/*,application/octet-stream",
+        }
+        local_file: str | None = None
+        download_complete = False
+
+        try:
+            client = get_http_client()
+            async with client.stream(
+                "GET",
+                mirror_url,
+                headers=headers,
+                follow_redirects=True,
+                timeout=120.0,
+            ) as response:
+                if response.status_code != 200:
+                    general_logger.warning(f"OGInstagram returned HTTP {response.status_code} for {url}")
+                    return None, None
+
+                content_type = response.headers.get("content-type", "").lower()
+                if content_type.startswith("video/"):
+                    media_kind = "video"
+                    extension = ".mp4"
+                elif content_type.startswith("image/"):
+                    media_kind = "image"
+                    extension = ".jpg"
+                else:
+                    general_logger.warning(f"OGInstagram returned unexpected {content_type} media for {url}")
+                    return None, None
+
+                await asyncio.to_thread(os.makedirs, self.download_path, exist_ok=True)
+                local_file = os.path.join(
+                    self.download_path,
+                    f"instagram_og_mirror_{uuid.uuid4().hex[:8]}{extension}",
+                )
+                async with aiofiles.open(local_file, "wb") as output:
+                    async for chunk in response.aiter_bytes(65536):
+                        await output.write(chunk)
+
+            if not await _path_exists(local_file) or await _path_getsize(local_file) == 0:
+                return None, None
+
+            title = "Instagram Video" if media_kind == "video" else "Instagram Photo"
+            general_logger.info(f"Downloaded Instagram {media_kind} through OGInstagram: {url}")
+            download_complete = True
+            return local_file, title
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            general_logger.warning(f"OGInstagram download failed for {url}: {e}")
+            return None, None
+        finally:
+            if not download_complete and local_file and await _path_exists(local_file):
+                try:
+                    await asyncio.to_thread(os.remove, local_file)
+                except OSError:
+                    pass
+
     async def download_video(
         self, url: str, chat_id: str | None = None, chat_type: str | None = None
     ) -> tuple[str | None, str | None]:
@@ -789,6 +862,9 @@ class VideoDownloader:
 
                 if is_instagram:
                     mirror_result = await self._download_instagram_from_mirror(url)
+                    if mirror_result[0]:
+                        return mirror_result
+                    mirror_result = await self._download_instagram_from_og_mirror(url)
                     if mirror_result[0]:
                         return mirror_result
 
