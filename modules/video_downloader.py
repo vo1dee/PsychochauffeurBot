@@ -16,11 +16,12 @@ from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 from typing import Any, TypedDict
-from urllib.parse import parse_qs, unquote, urljoin, urlparse
+from urllib.parse import parse_qs, unquote, urlencode, urljoin, urlparse
 
 import aiofiles
 import httpx
 from dotenv import load_dotenv
+from selectolax.lexbor import LexborHTMLParser
 from telegram import (
     InlineKeyboardButton,
     InlineKeyboardMarkup,
@@ -652,6 +653,112 @@ class VideoDownloader:
             error_logger.error(f"File fetch failed: {e}")
         return None, None
 
+    @staticmethod
+    def _parse_instagram_mirror_media(html: str) -> tuple[str | None, str | None, str]:
+        """Return a safe toinstagram media proxy path, its kind, and display title."""
+        tree = LexborHTMLParser(html)
+        title_node = tree.css_first('meta[name="twitter:title"]')
+        title = ""
+        if title_node is not None:
+            title = html_lib.unescape(title_node.attributes.get("content") or "").strip()
+
+        for selector, prefixes, media_kind in (
+            ('meta[property="og:video:secure_url"]', ("/videos/",), "video"),
+            ('meta[property="og:video"]', ("/videos/",), "video"),
+            ('meta[property="og:image"]', ("/images/", "/grid/"), "image"),
+        ):
+            node = tree.css_first(selector)
+            if node is None:
+                continue
+            content = html_lib.unescape(node.attributes.get("content") or "").strip()
+            parsed = urlparse(content)
+            if parsed.scheme or parsed.netloc:
+                host = (parsed.hostname or "").lower().removeprefix("www.")
+                if parsed.scheme != "https" or host != "toinstagram.com":
+                    continue
+                content = parsed.path
+            if content.startswith(prefixes):
+                return content, media_kind, title
+
+        return None, None, title
+
+    async def _download_instagram_from_mirror(self, url: str) -> tuple[str | None, str | None]:
+        """Download a public post/reel through toinstagram's media proxy."""
+        parsed = urlparse(url.strip().strip("\\"))
+        host = (parsed.hostname or "").lower().removeprefix("www.")
+        if host not in {"instagram.com", "toinstagram.com"}:
+            return None, None
+
+        query = parse_qs(parsed.query, keep_blank_values=True)
+        query["img_index"] = ["1"]
+        mirror_url = f"https://toinstagram.com{parsed.path or '/'}?{urlencode(query, doseq=True)}"
+        headers = {
+            "User-Agent": "TelegramBot (like TwitterBot)",
+            "Accept": "text/html,application/xhtml+xml",
+        }
+        local_file: str | None = None
+        download_complete = False
+
+        try:
+            client = get_http_client()
+            page = await client.get(
+                mirror_url,
+                headers=headers,
+                follow_redirects=False,
+                timeout=15.0,
+            )
+            if page.status_code != 200:
+                general_logger.warning(f"toinstagram page returned HTTP {page.status_code} for {url}")
+                return None, None
+
+            media_path, media_kind, title = self._parse_instagram_mirror_media(page.text)
+            if not media_path or not media_kind:
+                general_logger.warning(f"toinstagram exposed no downloadable media for {url}")
+                return None, None
+
+            media_url = urljoin("https://toinstagram.com", media_path)
+            extension = ".mp4" if media_kind == "video" else ".jpg"
+            await asyncio.to_thread(os.makedirs, self.download_path, exist_ok=True)
+            local_file = os.path.join(self.download_path, f"instagram_mirror_{uuid.uuid4().hex[:8]}{extension}")
+
+            async with client.stream(
+                "GET",
+                media_url,
+                headers=headers,
+                follow_redirects=True,
+                timeout=120.0,
+            ) as response:
+                if response.status_code != 200:
+                    general_logger.warning(f"toinstagram media returned HTTP {response.status_code} for {url}")
+                    return None, None
+                content_type = response.headers.get("content-type", "").lower()
+                expected_prefix = "video/" if media_kind == "video" else "image/"
+                if content_type and not content_type.startswith(expected_prefix) and "octet-stream" not in content_type:
+                    general_logger.warning(f"toinstagram returned unexpected {content_type} media for {url}")
+                    return None, None
+                async with aiofiles.open(local_file, "wb") as output:
+                    async for chunk in response.aiter_bytes(65536):
+                        await output.write(chunk)
+
+            if not await _path_exists(local_file) or await _path_getsize(local_file) == 0:
+                return None, None
+
+            display_title = title or ("Instagram Video" if media_kind == "video" else "Instagram Photo")
+            general_logger.info(f"Downloaded Instagram {media_kind} through toinstagram: {url}")
+            download_complete = True
+            return local_file, display_title
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            general_logger.warning(f"toinstagram download failed for {url}: {e}")
+            return None, None
+        finally:
+            if not download_complete and local_file and await _path_exists(local_file):
+                try:
+                    await asyncio.to_thread(os.remove, local_file)
+                except OSError:
+                    pass
+
     async def download_video(
         self, url: str, chat_id: str | None = None, chat_type: str | None = None
     ) -> tuple[str | None, str | None]:
@@ -679,6 +786,11 @@ class VideoDownloader:
                     or host == "toinstagram.com"
                     or host.endswith(".toinstagram.com")
                 )
+
+                if is_instagram:
+                    mirror_result = await self._download_instagram_from_mirror(url)
+                    if mirror_result[0]:
+                        return mirror_result
 
                 # Prioritize service for YouTube, Instagram, and other problematic platforms
                 if is_youtube or is_instagram:

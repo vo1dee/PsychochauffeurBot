@@ -38,6 +38,95 @@ class TestVideoDownloader(unittest.TestCase):
 
         self.assertEqual(platform, Platform.TIKTOK)
 
+    def test_parse_instagram_mirror_media(self):
+        """Mirror metadata should expose its stable media proxy, not Instagram's CDN URL."""
+        video_html = """
+        <meta name="twitter:title" content="@creator">
+        <meta property="og:video" content="/videos/ABC123/1">
+        """
+        image_html = """
+        <meta name="twitter:title" content="@photographer">
+        <meta property="og:image" content="/images/XYZ789/1">
+        """
+
+        self.assertEqual(
+            self.video_downloader._parse_instagram_mirror_media(video_html),
+            ("/videos/ABC123/1", "video", "@creator"),
+        )
+        self.assertEqual(
+            self.video_downloader._parse_instagram_mirror_media(image_html),
+            ("/images/XYZ789/1", "image", "@photographer"),
+        )
+        self.assertEqual(
+            self.video_downloader._parse_instagram_mirror_media(
+                '<meta property="og:video" content="https://evil.example/video.mp4">'
+            ),
+            (None, None, ""),
+        )
+
+    def test_download_instagram_from_mirror_streams_media_proxy(self):
+        """Instagram URLs should download through toinstagram's working media proxy."""
+        calls = []
+
+        class PageResponse:
+            status_code = 200
+            text = """
+                <meta name="twitter:title" content="@creator">
+                <meta property="og:video" content="/videos/ABC123/1">
+            """
+
+        class MediaResponse:
+            status_code = 200
+            headers = {"content-type": "video/mp4"}
+
+            async def aiter_bytes(self, _chunk_size):
+                yield b"video-bytes"
+
+        class MediaStream:
+            async def __aenter__(self):
+                return MediaResponse()
+
+            async def __aexit__(self, *args):
+                return False
+
+        class MockClient:
+            async def get(self, url, **kwargs):
+                calls.append(("GET", url, kwargs))
+                return PageResponse()
+
+            def stream(self, method, url, **kwargs):
+                calls.append((method, url, kwargs))
+                return MediaStream()
+
+        with (
+            tempfile.TemporaryDirectory() as download_dir,
+            patch("modules.video_downloader.get_http_client", return_value=MockClient()),
+        ):
+            self.video_downloader.download_path = download_dir
+            filename, title = asyncio.run(
+                self.video_downloader._download_instagram_from_mirror("https://www.instagram.com/reel/ABC123/")
+            )
+            self.assertEqual(title, "@creator")
+            with open(filename, "rb") as downloaded:
+                self.assertEqual(downloaded.read(), b"video-bytes")
+
+        self.assertEqual(calls[0][1], "https://toinstagram.com/reel/ABC123/?img_index=1")
+        self.assertEqual(calls[1][1], "https://toinstagram.com/videos/ABC123/1")
+        self.assertFalse(calls[0][2]["follow_redirects"])
+        self.assertTrue(calls[1][2]["follow_redirects"])
+
+    def test_download_video_prefers_instagram_mirror(self):
+        """A working mirror result should bypass the blocked service/direct extractors."""
+        self.video_downloader._download_instagram_from_mirror = AsyncMock(return_value=("mirror.mp4", "@creator"))
+        self.video_downloader._check_service_health = AsyncMock()
+
+        with tempfile.TemporaryDirectory() as download_dir:
+            self.video_downloader.download_path = download_dir
+            result = asyncio.run(self.video_downloader.download_video("https://toinstagram.com/share/valid-token"))
+
+        self.assertEqual(result, ("mirror.mp4", "@creator"))
+        self.video_downloader._check_service_health.assert_not_awaited()
+
     def test_extract_music_url_from_ffm_cd_payload(self):
         """Should decode ffm-style `cd` payload and extract Spotify URL."""
         spotify_url = "https://open.spotify.com/track/abc123"
