@@ -4,22 +4,23 @@ Two people in a group chat play a game of chess. The challenge is made with butt
 the game is played on a board in a Telegram Mini App. Games are asynchronous: each player moves
 whenever they open the board, and the game's card in the chat shows whose turn it is.
 
-Step 1 (this version): challenges in groups, casual games without a clock.
-Planned: time per move and timeouts, private-chat "your turn" notifications, ratings (Glicko-2),
-history and stats, a Mini App lobby, random opponents.
+Done: challenges in groups (step 1); time per move, timeouts and private notifications (step 2).
+Planned: ratings (Glicko-2), history and stats, a Mini App lobby, random opponents.
 
 ## How it works
 
 | Part | File |
 |------|------|
 | `/chess` command, menu, player picker, challenge cards | `modules/handlers/chess_command.py` |
-| Game logic, Mini App API, card updates | `worker/src/chess.ts` |
+| Game logic, Mini App API, chess clock (cron) | `worker/src/chess.ts` |
+| Game card and private messages | `worker/src/chess_telegram.ts` |
 | Board page (`GET /chess`) | `worker/src/chess_page.ts` |
-| Tables `chess_games`, `chess_moves` | `worker/migrations/data/0006_chess.sql` |
+| Tables `chess_games`, `chess_moves` | `worker/migrations/data/0006_chess.sql`, `0007_chess_clock.sql` |
 
 1. `/chess` in a group shows a menu: **👥 Викликати гравця** (pick from people who wrote in the chat
    in the last 60 days) or **📣 Відкритий виклик** (anyone can take it). `/chess @user` or `/chess`
-   as a reply to someone's message skips the picker. Then the challenger picks a colour.
+   as a reply to someone's message skips the picker. Then the challenger picks a colour and a
+   time per move: 1, 3 or 7 days, or no limit (default 1 day).
 2. The challenge is posted as a new message (so the challenged person is notified) with
    Accept/Decline buttons. It is valid for 24 hours. Challenges are stored only in the buttons'
    callback data, so they survive bot restarts.
@@ -29,7 +30,32 @@ history and stats, a Mini App lobby, random opponents.
 4. The board checks moves with chess.js; the worker checks them again, stores them and edits the card
    after every move. Two moves for the same position can't both land (the move's primary key
    guards it). Checkmate, stalemate, threefold repetition, the 50-move rule and insufficient
-   material end the game automatically; players can also resign or agree a draw.
+   material end the game automatically; players can also resign or agree a draw, and either player
+   can cancel the game before both have made their first move.
+
+## Time per move
+
+- Each move must be made before the deadline shown on the card and on the board (Kyiv time).
+  The clock restarts after every move.
+- Running out of time loses the game, except: if a side never made its first move the game is
+  cancelled, and if the opponent has nothing to mate with (a lone king, or king and one minor
+  piece) it is a draw.
+- A cron trigger (`*/10 * * * *` in `worker/wrangler.jsonc`) ends overdue games and sends
+  reminders, so a timeout lands within about 10 minutes. A game opened after its deadline is
+  settled right away.
+
+## Private messages
+
+The worker writes to players in their private chat with the bot:
+
+- your turn (after the opponent's move), with the last move and the deadline;
+- ⏰ time running out, once per move when 20% of the time is left;
+- draw offered or declined;
+- game over (result and reason); on a timeout both players hear about it.
+
+Telegram only lets a bot write to people who have started it, so the card reminds players to tap
+Start in the bot's chat. Players who haven't are skipped (the 403 is ignored); the group card
+still shows whose turn it is.
 
 Bots can't list a group's members, so the picker shows people the bot has seen writing
 (`messages` table). Users with `/private` mode on are left out of the picker (they can still be
@@ -42,6 +68,8 @@ challenged by reply) and are shown anonymously.
    `cd worker && npx wrangler secret put TELEGRAM_BOT_TOKEN`
 2. **BotFather:** `/newapp`, choose the bot, URL
    `https://psychochauffeur-d1-api.<your-subdomain>.workers.dev/chess`, short name e.g. `chess`.
+   The exact worker URL is printed by `wrangler deploy` (and in the CI deploy log); workers.dev
+   subdomains use hyphens, never underscores, so don't build it from an email or account name.
 3. **Bot env** (`~/psychochauffeurbot/.env` on the host): `CHESS_APP_SHORT_NAME=chess`, plus the
    existing `D1_API_URL` / `D1_API_TOKEN`. Then `./restart_bot.sh`.
 4. **Try it:** in a group, `/chess` → pick a player → colour → they tap ✅ → "♟ Відкрити дошку".
@@ -55,7 +83,8 @@ npx wrangler d1 migrations apply DATA_DB --local
 npx wrangler dev --local
 ```
 
-Create a game with `POST /v1/chess/create` (bearer `local`). To open the board in a normal browser,
+Create a game with `POST /v1/chess/create` (bearer `local`). Start `wrangler dev` with
+`--test-scheduled` and open `http://localhost:8787/__scheduled` to run the chess clock by hand. To open the board in a normal browser,
 sign `initData` with the fake token (user + `start_param=<game_id>`) and open
 `http://localhost:8787/chess#tgWebAppData=<url-encoded initData>&tgWebAppVersion=8.0`.
 Card edits fail with the fake token; that is logged and does not affect the game.

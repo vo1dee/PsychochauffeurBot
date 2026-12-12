@@ -56,6 +56,8 @@ export const CHESS_PAGE = `<!doctype html>
   #board { width: 100%; height: 100%; }
   #status { text-align: center; min-height: 22px; margin: 8px 0; font-weight: 600; }
   #status.hint { color: var(--hint); font-weight: 400; }
+  #clock { text-align: center; color: var(--hint); font-size: 14px; margin: -4px 0 8px; font-variant-numeric: tabular-nums; }
+  #clock.low { color: var(--danger); font-weight: 600; }
   .row { display: flex; gap: 8px; margin: 8px 0; }
   .row button { flex: 1; }
   button { padding: 10px 8px; border: none; border-radius: 10px; background: var(--card); color: var(--text); font-size: 15px; }
@@ -85,6 +87,7 @@ export const CHESS_PAGE = `<!doctype html>
   <div id="board-box"><div id="board"></div></div>
   <div class="player" id="bottom"><span class="dot"></span><span class="name"></span><span class="tag"></span></div>
   <div id="status"></div>
+  <div id="clock"></div>
   <div id="draw-offer" hidden>
     <div id="draw-text"></div>
     <div class="row" id="draw-actions"><button class="primary" id="draw-accept">Прийняти</button><button id="draw-decline">Відхилити</button></div>
@@ -94,6 +97,7 @@ export const CHESS_PAGE = `<!doctype html>
   </div>
   <div id="moves"></div>
   <div class="row" id="actions">
+    <button id="abort">🚫 Скасувати</button>
     <button id="offer-draw">🤝 Нічия</button>
     <button class="danger" id="resign">🏳️ Здатися</button>
   </div>
@@ -114,6 +118,9 @@ export const CHESS_PAGE = `<!doctype html>
   let orientation = "white";
   let busy = false;
   let pollTimer = null;
+  let clockTimer = null;
+  let clockOffset = 0;    // server time minus local time
+  let expiredRefresh = false;
 
   function haptic(kind) {
     try { if (tg && tg.HapticFeedback) tg.HapticFeedback.notificationOccurred(kind); } catch (e) {}
@@ -264,6 +271,35 @@ export const CHESS_PAGE = `<!doctype html>
     });
   }
 
+  function timeLeft(ms) {
+    const s = Math.max(0, Math.floor(ms / 1000));
+    const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
+    const pad = (n) => String(n).padStart(2, "0");
+    if (d) return d + " д " + h + " год";
+    if (h) return h + ":" + pad(m) + ":" + pad(sec);
+    return m + ":" + pad(sec);
+  }
+
+  function renderClock() {
+    const el = document.getElementById("clock");
+    clearTimeout(clockTimer);
+    let text = "⏱ " + game.time_control;
+    el.classList.remove("low");
+    if (game.status === "active" && game.turn_deadline) {
+      const left = Date.parse(game.turn_deadline) - (Date.now() + clockOffset);
+      const who = game.you ? (game.turn === game.you ? "у вас" : "у суперника") : "на хід";
+      text += " · ⏳ " + who + " " + timeLeft(left);
+      el.classList.toggle("low", left < game.per_move_secs * 200);
+      if (left > 0) clockTimer = setTimeout(renderClock, 1000);
+      else if (!expiredRefresh) {
+        // The server ends the game when it is next asked about it.
+        expiredRefresh = true;
+        api("game", {}).then(setGame).catch(() => {});
+      }
+    }
+    el.textContent = text;
+  }
+
   function render() {
     const bottomColor = orientation === "white" ? "w" : "b";
     renderPlayer("top", bottomColor === "w" ? "b" : "w");
@@ -274,6 +310,9 @@ export const CHESS_PAGE = `<!doctype html>
     renderBoard();
     const active = game.status === "active" && Boolean(game.you);
     document.getElementById("actions").hidden = !active;
+    document.getElementById("abort").hidden = !game.can_abort;
+    document.getElementById("abort").disabled = busy;
+    renderClock();
     document.getElementById("offer-draw").disabled = busy || Boolean(game.draw_offer_by);
     document.getElementById("resign").disabled = busy;
     document.getElementById("first").disabled = viewPly === 0;
@@ -287,6 +326,8 @@ export const CHESS_PAGE = `<!doctype html>
     const wasLive = !game || viewPly === game.ply;
     const changed = !game || next.ply !== game.ply || next.status !== game.status;
     game = next;
+    if (next.server_time) clockOffset = Date.parse(next.server_time) - Date.now();
+    if (changed) expiredRefresh = false;
     if (wasLive || viewPly > game.ply) viewPly = game.ply;
     if (changed && game.status === "active" && myTurn()) haptic("success");
     render();
@@ -376,6 +417,7 @@ export const CHESS_PAGE = `<!doctype html>
     document.getElementById("next").onclick = () => { viewPly = Math.min(game.ply, viewPly + 1); render(); };
     document.getElementById("last").onclick = () => { viewPly = game.ply; render(); };
     document.getElementById("flip").onclick = () => { orientation = orientation === "white" ? "black" : "white"; render(); };
+    document.getElementById("abort").onclick = () => action("abort", {}, "Скасувати партію? Вона не зарахується.");
     document.getElementById("resign").onclick = () => action("resign", {}, "Здатися в цій партії?");
     document.getElementById("offer-draw").onclick = () => action("draw", { action: "offer" }, "Запропонувати нічию?");
     document.getElementById("draw-accept").onclick = () => action("draw", { action: "accept" }, "Погодитися на нічию?");
