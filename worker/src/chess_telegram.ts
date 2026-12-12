@@ -20,6 +20,7 @@ export const TERMINATION_LABELS: Record<string, string> = {
 };
 
 type Markup = { inline_keyboard: { text: string; url: string }[][] };
+type PrivateButton = { text: string; url: string } | { text: string; web_app: { url: string } };
 
 export function escapeHtml(text: string): string {
   return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -227,13 +228,21 @@ export function privateMessage(game: GameRow, recipient: number, event: ChessEve
   return null;
 }
 
-export async function sendPrivate(token: string, game: GameRow, recipient: number, event: ChessEvent): Promise<void> {
+// A web_app button opens the board without the Mini App terms dialog Telegram shows for t.me
+// direct links; those are only allowed in private chats, so group cards keep the t.me link.
+export function privateButton(game: GameRow, text: string, pageUrl?: string): PrivateButton | null {
+  if (pageUrl) return { text, web_app: { url: `${pageUrl}?game=${game.id}` } };
+  const link = boardLink(game);
+  return link ? { text, url: link } : null;
+}
+
+export async function sendPrivate(token: string, game: GameRow, recipient: number, event: ChessEvent, pageUrl?: string): Promise<void> {
   const message = privateMessage(game, recipient, event);
   if (!message) return;
-  const link = boardLink(game);
+  const button = privateButton(game, message.button, pageUrl);
   const error = await botApi(token, "sendMessage", {
     chat_id: recipient, text: message.text, parse_mode: "HTML", link_preview_options: { is_disabled: true },
-    reply_markup: link ? { inline_keyboard: [[{ text: message.button, url: link }]] } : undefined,
+    reply_markup: button ? { inline_keyboard: [[button]] } : undefined,
   });
   // 403: the player never started the bot (or blocked it); the group card still shows the turn.
   if (error && !error.includes(" 403")) console.error(`chess ${game.id}: private message to ${recipient} failed: ${error}`);
@@ -247,7 +256,7 @@ export function recipients(game: GameRow, event: ChessEvent, actorId: number | n
   return [opponentOf(game, actorId).id];
 }
 
-export async function announce(token: string, game: GameRow, event: ChessEvent, actorId: number | null): Promise<void> {
+export async function announce(token: string, game: GameRow, event: ChessEvent, actorId: number | null, pageUrl?: string): Promise<void> {
   // Bot games are played in the open Mini App: no card, nobody to notify.
   if (game.mode === "bot") return;
   const tasks: Promise<unknown>[] = [];
@@ -256,11 +265,11 @@ export async function announce(token: string, game: GameRow, event: ChessEvent, 
       if (error) console.error(`chess ${game.id}: card update failed: ${error}`);
     }));
   }
-  for (const recipient of recipients(game, event, actorId).filter((id) => id > 0)) tasks.push(sendPrivate(token, game, recipient, event));
+  for (const recipient of recipients(game, event, actorId).filter((id) => id > 0)) tasks.push(sendPrivate(token, game, recipient, event, pageUrl));
   await Promise.all(tasks);
 }
 
 // Private messages only (no card edit): rematch offers and refusals.
-export async function announcePrivate(token: string, game: GameRow, event: ChessEvent, actorId: number | null): Promise<void> {
-  await Promise.all(recipients(game, event, actorId).filter((id) => id > 0).map((id) => sendPrivate(token, game, id, event)));
+export async function announcePrivate(token: string, game: GameRow, event: ChessEvent, actorId: number | null, pageUrl?: string): Promise<void> {
+  await Promise.all(recipients(game, event, actorId).filter((id) => id > 0).map((id) => sendPrivate(token, game, id, event, pageUrl)));
 }

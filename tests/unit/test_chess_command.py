@@ -10,7 +10,7 @@ from telegram.constants import ChatType
 from modules.handlers import chess_command as chess
 from modules.handlers.chess_command import chess_command, handle_chess_callback
 
-ENV = {"CHESS_APP_SHORT_NAME": "chess"}
+ENV = {"CHESS_APP_SHORT_NAME": "chess", "CHESS_APP_URL": "", "D1_API_URL": ""}
 OWNER, TARGET, OTHER = 100, 200, 300
 CHAT = -1001
 
@@ -379,6 +379,44 @@ async def test_private_chat_lists_all_games(d1_client) -> None:
     urls = [b.url for row in rows for b in row if b.url]
     assert "https://t.me/TestBot/chess" in urls  # the full list in the Mini App
     assert "https://t.me/TestBot/chess?startapp=new" in urls  # play the bot
+
+
+@pytest.mark.asyncio
+async def test_private_chat_uses_web_app_buttons(d1_client) -> None:
+    d1_client.list_chess_games.return_value = {"active": GAMES, "finished": []}
+    update = _command_update(ChatType.PRIVATE)
+    with patch.dict("os.environ", {**ENV, "D1_API_URL": "https://w.example.dev/"}):
+        await chess_command(update, _context())
+    rows = update.message.reply_text.call_args.kwargs["reply_markup"].inline_keyboard
+    apps = [b.web_app.url for row in rows for b in row if b.web_app]
+    assert apps == [
+        "https://w.example.dev/chess?game=1111111111111111",
+        "https://w.example.dev/chess?game=2222222222222222",
+        "https://w.example.dev/chess?tab=games",  # all games
+        "https://w.example.dev/chess?tab=games",  # play the bot
+        "https://w.example.dev/chess?tab=profile",
+    ]
+    assert not [b.url for row in rows for b in row if b.url]
+
+
+@pytest.mark.asyncio
+async def test_group_menu_keeps_direct_links(d1_client) -> None:
+    d1_client.list_chess_games.return_value = {"active": GAMES, "finished": []}
+    update = _command_update()
+    with patch.dict("os.environ", {**ENV, "D1_API_URL": "https://w.example.dev"}):
+        await chess_command(update, _context())
+    rows = update.message.reply_text.call_args.kwargs["reply_markup"].inline_keyboard
+    assert not [b for row in rows for b in row if b.web_app]
+
+
+def test_page_url_and_query() -> None:
+    with patch.dict("os.environ", {"CHESS_APP_URL": "https://x.dev/board", "D1_API_URL": "https://w.dev"}):
+        assert chess._page_url() == "https://x.dev/board"
+    assert chess._page_query("p_42") == "?profile=42"
+    assert chess._page_query("p_0") == "?tab=profile"
+    assert chess._page_query("new") == "?tab=games"
+    assert chess._page_query("") == "?tab=games"
+    assert chess._page_query("abcdef0123456789") == "?game=abcdef0123456789"
 
 
 def test_time_left_labels() -> None:

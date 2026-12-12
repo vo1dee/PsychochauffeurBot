@@ -75,6 +75,11 @@ and Telegram's back button walks back through them.
 Entry points: `startapp=<game_id>` (a game card), `startapp=p_<user_id>` (a profile; `p_0` = your
 own), nothing (the games tab). Inside the app: `/chess?game=<id>`, `?profile=<id>`, `?tab=games|profile`.
 
+Private chats use `web_app` buttons that open the page URL directly (`/chess?game=…` etc.), so
+Telegram skips the Mini App terms dialog it shows for t.me direct links. Groups can't have
+`web_app` buttons and keep the `startapp` links. The page URL is `CHESS_APP_URL` on the bot (default
+`<D1_API_URL>/chess`) and `CHESS_PAGE_URL` on the worker (default: the request's https origin + `/chess`).
+
 ## Playing the bot
 
 "🤖 Гра з ботом" (in `/chess`, in the private chat, or "Нова гра" on the games tab) opens the

@@ -43,7 +43,7 @@ import random
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Message, Update, User
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Message, Update, User, WebAppInfo
 from telegram.constants import ChatType, ParseMode
 from telegram.error import BadRequest
 from telegram.ext import ContextTypes
@@ -75,6 +75,39 @@ def _app_link(bot_username: str) -> str:
     return f"https://t.me/{bot_username}/{_short_name()}"
 
 
+def _page_url() -> str:
+    """The board page itself, for web_app buttons: CHESS_APP_URL, else <D1_API_URL>/chess."""
+    explicit = os.getenv("CHESS_APP_URL", "").strip()
+    if explicit:
+        return explicit
+    base = os.getenv("D1_API_URL", "").strip().rstrip("/")
+    return f"{base}/chess" if base else ""
+
+
+def _page_query(start: str) -> str:
+    """The page's own URL parameters for a t.me startapp value (see routeFromUrl in chess_page.ts)."""
+    if start.startswith("p_"):
+        user_id = start[2:]
+        return f"?profile={user_id}" if user_id not in {"", "0"} else "?tab=profile"
+    if start and start != "new":
+        return f"?game={start}"
+    return "?tab=games"
+
+
+def app_button(text: str, bot_username: str, start: str = "", private: bool = False) -> InlineKeyboardButton:
+    """A button that opens the Mini App.
+
+    Private chats get a web_app button, which Telegram opens without the Mini App terms
+    dialog it shows for t.me direct links. Groups can't have web_app buttons, so they get
+    the t.me/<bot>/<app>?startapp= link.
+    """
+    page = _page_url() if private else ""
+    if page:
+        return InlineKeyboardButton(text, web_app=WebAppInfo(url=page + _page_query(start)))
+    link = _app_link(bot_username) + (f"?startapp={start}" if start else "")
+    return InlineKeyboardButton(text, url=link)
+
+
 def _mention(user_id: int, name: str) -> str:
     return f'<a href="tg://user?id={user_id}">{html.escape(name)}</a>'
 
@@ -91,16 +124,6 @@ def _button(text: str, data: str) -> InlineKeyboardButton:
 # ── Screens ──────────────────────────────────────────────────────────────────
 
 
-def profile_link(bot_username: str, user_id: int = 0) -> str:
-    """Mini App link to a profile; 0 = whoever opens it."""
-    return f"{_app_link(bot_username)}?startapp=p_{user_id}"
-
-
-def new_game_link(bot_username: str) -> str:
-    """Mini App link to the new-game screen (bot games are set up there)."""
-    return f"{_app_link(bot_username)}?startapp=new"
-
-
 def menu_markup(owner: int, bot_username: str | None = None) -> InlineKeyboardMarkup:
     rows = [
         [_button("👥 Викликати гравця", f"ch:p:{owner}:0")],
@@ -108,11 +131,11 @@ def menu_markup(owner: int, bot_username: str | None = None) -> InlineKeyboardMa
     ]
     other = [_button("🌍 Випадковий суперник", f"ch:r:{owner}")]
     if bot_username:
-        other.insert(0, InlineKeyboardButton("🤖 Гра з ботом", url=new_game_link(bot_username)))
+        other.insert(0, app_button("🤖 Гра з ботом", bot_username, "new"))
     rows.append(other)
     extras = [_button("🏆 Топ чату", f"ch:k:{owner}")]
     if bot_username:
-        extras.insert(0, InlineKeyboardButton("👤 Мій профіль", url=profile_link(bot_username)))
+        extras.insert(0, app_button("👤 Мій профіль", bot_username, "p_0"))
     rows.append(extras)
     rows.append([_button("✖ Закрити", f"ch:x:{owner}")])
     return InlineKeyboardMarkup(rows)
@@ -158,14 +181,10 @@ def game_button_label(game: dict[str, Any], with_chat: bool = False) -> str:
 
 
 def game_rows(
-    games: list[dict[str, Any]], bot_username: str, with_chat: bool = False
+    games: list[dict[str, Any]], bot_username: str, with_chat: bool = False, private: bool = False
 ) -> list[list[InlineKeyboardButton]]:
     return [
-        [
-            InlineKeyboardButton(
-                game_button_label(game, with_chat), url=f"{_app_link(bot_username)}?startapp={game['id']}"
-            )
-        ]
+        [app_button(game_button_label(game, with_chat), bot_username, str(game["id"]), private)]
         for game in games[:MAX_GAME_BUTTONS]
     ]
 
@@ -353,7 +372,16 @@ async def _stats_reply(message: Message, context: ContextTypes.DEFAULT_TYPE, cha
         return
     name = _name(subject_id, chat_id, subject_name)
     markup = InlineKeyboardMarkup(
-        [[InlineKeyboardButton("👤 Профіль і історія", url=profile_link(context.bot.username, subject_id))]]
+        [
+            [
+                app_button(
+                    "👤 Профіль і історія",
+                    context.bot.username,
+                    f"p_{subject_id}",
+                    private=message.chat.type == ChatType.PRIVATE,
+                )
+            ]
+        ]
     )
     await message.reply_text(stats_text(stats, name), parse_mode=ParseMode.HTML, reply_markup=markup)
 
@@ -424,10 +452,10 @@ PRIVATE_HELP = (
 def private_markup(owner: int, bot_username: str) -> list[list[InlineKeyboardButton]]:
     return [
         [
-            InlineKeyboardButton("🤖 Гра з ботом", url=new_game_link(bot_username)),
+            app_button("🤖 Гра з ботом", bot_username, "new", private=True),
             _button("🌍 Випадковий суперник", f"ch:r:{owner}"),
         ],
-        [InlineKeyboardButton("👤 Мій профіль", url=profile_link(bot_username))],
+        [app_button("👤 Мій профіль", bot_username, "p_0", private=True)],
     ]
 
 
@@ -443,8 +471,8 @@ async def _private_games(message: Message, context: ContextTypes.DEFAULT_TYPE, u
     text = f"♟ <b>Твої партії</b> ({len(games)}" + (f", твій хід у {mine}" if mine else "") + ")"
     if len(games) > MAX_GAME_BUTTONS:
         text += f"\nТут перші {MAX_GAME_BUTTONS}; усі — у «📋 Усі партії»."
-    rows = game_rows(games, bot_username, with_chat=True)
-    rows.append([InlineKeyboardButton("📋 Усі партії", url=_app_link(bot_username))])
+    rows = game_rows(games, bot_username, with_chat=True, private=True)
+    rows.append([app_button("📋 Усі партії", bot_username, private=True)])
     rows.extend(private_markup(user_id, bot_username))
     await message.reply_text(text, parse_mode=ParseMode.HTML, reply_markup=InlineKeyboardMarkup(rows))
 
@@ -603,9 +631,11 @@ async def _seek(update: Update, context: ContextTypes.DEFAULT_TYPE, owner: int) 
     bot_username = context.bot.username
     if result.get("status") == "matched":
         game = result.get("game") or {}
-        link = f"{_app_link(bot_username)}?startapp={game.get('id')}"
+        button = app_button(
+            "♟ Відкрити дошку", bot_username, str(game.get("id")), private=message.chat.type == ChatType.PRIVATE
+        )
         text = f"🌍 Суперника знайдено: <b>{html.escape(str(game.get('opponent_name') or 'Гравець'))}</b>! Деталі — в особистих."
-        await _edit(message, text, InlineKeyboardMarkup([[InlineKeyboardButton("♟ Відкрити дошку", url=link)]]))
+        await _edit(message, text, InlineKeyboardMarkup([[button]]))
         return
     await _edit(
         message,

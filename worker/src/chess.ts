@@ -412,7 +412,7 @@ export async function runChessClock(env: WebAppEnv): Promise<{ timeouts: number;
     timeouts++;
     await applyPendingRatings(db);
     const finished = await loadGame(db, game.id);
-    if (finished && token) await announce(token, finished, "timeout", null);
+    if (finished && token) await announce(token, finished, "timeout", null, env.CHESS_PAGE_URL);
   }
 
   const due = await db.prepare(`SELECT * FROM chess_games WHERE status = 'active' AND per_move_secs IS NOT NULL AND reminder_sent = 0
@@ -423,7 +423,7 @@ export async function runChessClock(env: WebAppEnv): Promise<{ timeouts: number;
       .bind(game.id, game.ply).run();
     if (!claimed.meta.changes) continue;
     reminders++;
-    if (token) await announce(token, game, "reminder", null);
+    if (token) await announce(token, game, "reminder", null, env.CHESS_PAGE_URL);
   }
   // Also rates games from before ratings existed (the first run after the upgrade) and any game
   // whose rating did not get applied when it ended.
@@ -452,7 +452,7 @@ export async function chessBotOperation(path: string, body: Record<string, unkno
   if (path === "/v1/chess/seek") {
     const userId = positiveInteger(body.user_id, "user_id");
     const result = await seek(env.DATA_DB, userId, typeof body.name === "string" ? body.name : "");
-    if (result.status === "matched" && env.TELEGRAM_BOT_TOKEN) await announce(env.TELEGRAM_BOT_TOKEN, result.game, "start", userId);
+    if (result.status === "matched" && env.TELEGRAM_BOT_TOKEN) await announce(env.TELEGRAM_BOT_TOKEN, result.game, "start", userId, env.CHESS_PAGE_URL);
     return result.status === "matched" ? { status: "matched", game: summarize(result.game, userId) } : result;
   }
   if (path === "/v1/chess/seek/cancel") return { cancelled: await cancelSeek(env.DATA_DB, positiveInteger(body.user_id, "user_id")) };
@@ -492,7 +492,7 @@ async function engineFile(name: string): Promise<Response> {
 }
 
 function announceStart(env: WebAppEnv, ctx: ExecutionContext, game: GameRow, actorId: number): void {
-  if (env.TELEGRAM_BOT_TOKEN) ctx.waitUntil(announce(env.TELEGRAM_BOT_TOKEN, game, "start", actorId));
+  if (env.TELEGRAM_BOT_TOKEN) ctx.waitUntil(announce(env.TELEGRAM_BOT_TOKEN, game, "start", actorId, env.CHESS_PAGE_URL));
 }
 
 // Returns a Response for /chess routes, or null so the caller handles the request.
@@ -549,7 +549,7 @@ export async function handleChess(request: Request, env: WebAppEnv, ctx: Executi
 
   const token = env.TELEGRAM_BOT_TOKEN;
   const announceLater = (current: GameRow, event: ChessEvent, actorId: number | null) => {
-    if (token) ctx.waitUntil(announce(token, current, event, actorId));
+    if (token) ctx.waitUntil(announce(token, current, event, actorId, env.CHESS_PAGE_URL));
   };
 
   // A game opened after its deadline is settled now rather than at the next clock run.
@@ -582,7 +582,7 @@ export async function handleChess(request: Request, env: WebAppEnv, ctx: Executi
     } else if (path === "/chess/api/rematch") {
       const result = await rematch(env.DATA_DB, token, game, user.id, body.action);
       if (result.newGame) announceLater(result.newGame, "rematch", user.id);
-      else if (token) ctx.waitUntil(announcePrivate(token, result.game, result.event, user.id));
+      else if (token) ctx.waitUntil(announcePrivate(token, result.game, result.event, user.id, env.CHESS_PAGE_URL));
       return json({ ok: true, game: await gameView(env.DATA_DB, result.game, user.id), new_game_id: result.newGame?.id ?? null });
     }
   } catch (error) {
