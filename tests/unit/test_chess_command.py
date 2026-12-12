@@ -48,6 +48,7 @@ def _callback_update(data: str, presser: int, age: timedelta = timedelta(0)) -> 
     message = MagicMock(spec=Message)
     message.chat = MagicMock()
     message.chat.id = CHAT
+    message.chat.title = "Test chat"
     message.message_id = 77
     message.date = datetime.now(UTC) - age
     message.edit_text = AsyncMock()
@@ -107,7 +108,8 @@ async def test_reply_challenges_the_author(d1_client) -> None:
     with patch.dict("os.environ", ENV):
         await chess_command(update, _context())
     data = _callbacks(update.message.reply_text.call_args.kwargs["reply_markup"])
-    assert f"ch:c:{OWNER}:{TARGET}:w" in data and f"ch:c:{OWNER}:{TARGET}:b" in data
+    assert f"ch:s:{OWNER}:{TARGET}:w:1" in data and f"ch:s:{OWNER}:{TARGET}:b:1" in data
+    assert f"ch:c:{OWNER}:{TARGET}:r:1" in data  # send with the defaults
 
 
 @pytest.mark.asyncio
@@ -138,7 +140,7 @@ async def test_known_username_goes_to_colour_choice(d1_client) -> None:
         patch.object(chess.Database, "find_chat_member_by_username", AsyncMock(return_value=found)),
     ):
         await chess_command(update, _context(["@target"]))
-    assert f"ch:c:{OWNER}:{TARGET}:r" in _callbacks(update.message.reply_text.call_args.kwargs["reply_markup"])
+    assert f"ch:c:{OWNER}:{TARGET}:r:1" in _callbacks(update.message.reply_text.call_args.kwargs["reply_markup"])
 
 
 # ── Menu buttons ─────────────────────────────────────────────────────────────
@@ -169,15 +171,30 @@ async def test_picker_lists_members_without_the_owner_and_pages() -> None:
 
 
 @pytest.mark.asyncio
+async def test_settings_screen_keeps_both_choices() -> None:
+    update = _callback_update(f"ch:s:{OWNER}:{TARGET}:b:7", presser=OWNER)
+    with patch.object(chess.Database, "get_user_first_names", AsyncMock(return_value={TARGET: "Target"})):
+        await handle_chess_callback(update, _context())
+    markup = update.callback_query.message.edit_text.call_args.kwargs["reply_markup"]
+    labels = [button.text for row in markup.inline_keyboard for button in row]
+    assert "✓ ⚫ Чорні" in labels and "✓ 7 днів" in labels
+    data = _callbacks(markup)
+    assert f"ch:c:{OWNER}:{TARGET}:b:7" in data
+    assert f"ch:s:{OWNER}:{TARGET}:w:7" in data  # picking a colour keeps the time
+    assert f"ch:s:{OWNER}:{TARGET}:b:3" in data  # picking a time keeps the colour
+
+
+@pytest.mark.asyncio
 async def test_colour_choice_posts_a_challenge_and_removes_the_menu() -> None:
-    update = _callback_update(f"ch:c:{OWNER}:{TARGET}:w", presser=OWNER)
+    update = _callback_update(f"ch:c:{OWNER}:{TARGET}:w:3", presser=OWNER)
     with patch.object(chess.Database, "get_user_first_names", AsyncMock(return_value={TARGET: "Target"})):
         await handle_chess_callback(update, _context())
     message = update.callback_query.message
     text = message.reply_text.call_args.args[0]
     assert f"tg://user?id={TARGET}" in text
+    assert "3 дні на хід" in text
     assert _callbacks(message.reply_text.call_args.kwargs["reply_markup"]) == [
-        f"ch:a:{OWNER}:{TARGET}:w",
+        f"ch:a:{OWNER}:{TARGET}:w:3",
         f"ch:d:{OWNER}:{TARGET}",
     ]
     message.delete.assert_awaited_once()
@@ -215,7 +232,7 @@ async def test_expired_challenge(d1_client) -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("color", "white", "black"), [("w", OWNER, TARGET), ("b", TARGET, OWNER)])
 async def test_accept_creates_the_game_with_colours(d1_client, color: str, white: int, black: int) -> None:
-    update = _callback_update(f"ch:a:{OWNER}:{TARGET}:{color}", presser=TARGET)
+    update = _callback_update(f"ch:a:{OWNER}:{TARGET}:{color}:3", presser=TARGET)
     with (
         patch.dict("os.environ", ENV),
         patch.object(chess.Database, "get_user_first_names", AsyncMock(return_value={OWNER: "Owner"})),
@@ -225,8 +242,22 @@ async def test_accept_creates_the_game_with_colours(d1_client, color: str, white
     assert (kwargs["white_id"], kwargs["black_id"]) == (white, black)
     assert kwargs["chat_id"] == CHAT and kwargs["card_message_id"] == 77
     assert kwargs["app_link"] == "https://t.me/TestBot/chess"
+    assert kwargs["per_move_secs"] == 3 * 86400
+    assert kwargs["chat_title"] == "Test chat"
     # The worker edited the card itself.
     update.callback_query.message.edit_text.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("data", "secs"), [(f"ch:a:{OWNER}:{TARGET}:w:0", None), (f"ch:a:{OWNER}:{TARGET}:w", None)])
+async def test_no_limit_and_cards_from_before_time_limits(d1_client, data: str, secs: int | None) -> None:
+    update = _callback_update(data, presser=TARGET)
+    with (
+        patch.dict("os.environ", ENV),
+        patch.object(chess.Database, "get_user_first_names", AsyncMock(return_value={})),
+    ):
+        await handle_chess_callback(update, _context())
+    assert d1_client.create_chess_game.call_args.kwargs["per_move_secs"] is secs
 
 
 @pytest.mark.asyncio
@@ -271,5 +302,5 @@ async def test_decline_by_target_and_cancel_by_owner() -> None:
 
 def test_callback_data_fits_telegram_limit() -> None:
     big = 9_999_999_999_999
-    for data in (f"ch:a:{big}:{big}:w", f"ch:c:{big}:{big}:r", f"ch:p:{big}:99"):
+    for data in (f"ch:a:{big}:{big}:w:7", f"ch:s:{big}:{big}:r:7", f"ch:p:{big}:99"):
         assert len(data.encode()) <= 64

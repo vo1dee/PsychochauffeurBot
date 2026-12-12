@@ -193,8 +193,12 @@ class D1ApiClient:
         black_id: int,
         white_name: str,
         black_name: str,
+        per_move_secs: int | None = None,
+        chat_title: str | None = None,
     ) -> dict[str, Any]:
         """Start a chess game; the worker also edits the card message into the game card.
+
+        per_move_secs None = no time limit.
 
         Returns {"id", "card_updated", "card_error"}.
         """
@@ -208,6 +212,8 @@ class D1ApiClient:
                 "black_id": black_id,
                 "white_name": white_name,
                 "black_name": black_name,
+                "per_move_secs": per_move_secs,
+                "chat_title": chat_title,
             },
         )
 
