@@ -1,3 +1,4 @@
+import { ChessError, chessBotOperation, handleChess } from "./chess";
 import { getLocation, HOME_CHAT_ID, normalizeCity, setLocation } from "./locations";
 import { handleWebApp, type WebAppEnv } from "./webapp";
 
@@ -149,7 +150,9 @@ async function dataOperation(path: string, body: JsonRecord, db: D1Database): Pr
 }
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    const chess = await handleChess(request, env, ctx);
+    if (chess) return chess;
     const webApp = await handleWebApp(request, env);
     if (webApp) return webApp;
     if (request.method !== "POST") return response({ error: "Not found" }, 404);
@@ -158,8 +161,10 @@ export default {
       const path = new URL(request.url).pathname;
       const body = await requestBody(request);
       if (path.startsWith("/v1/data/")) return response(await dataOperation(path, body, env.DATA_DB));
+      if (path.startsWith("/v1/chess/")) return response(await chessBotOperation(path, body, env));
       return response({ error: "Not found" }, 404);
     } catch (error) {
+      if (error instanceof ChessError) return response({ error: error.message }, error.status);
       const message = error instanceof Error ? error.message : "Invalid request";
       return response({ error: message }, 400);
     }

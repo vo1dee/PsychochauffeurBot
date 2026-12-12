@@ -88,6 +88,7 @@ class HandlerRegistry(ServiceInterface):
             ping_command,
             start_command,
         )
+        from modules.handlers.chess_command import chess_command
         from modules.handlers.gpt_commands import (
             analyze_command,
             ask_gpt_command,
@@ -144,6 +145,12 @@ class HandlerRegistry(ServiceInterface):
             "webapp",
             webapp_command,
             "Open the demo weather Web App",
+            chat_action=None,
+        )
+        self.command_processor.register_text_command(
+            "chess",
+            chess_command,
+            "Challenge someone in the chat to chess",
             chat_action=None,
         )
         self.command_processor.register_text_command(

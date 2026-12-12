@@ -183,6 +183,34 @@ class D1ApiClient:
         city = data.get("city")
         return city if isinstance(city, str) else None
 
+    async def create_chess_game(
+        self,
+        *,
+        chat_id: int,
+        card_message_id: int,
+        app_link: str,
+        white_id: int,
+        black_id: int,
+        white_name: str,
+        black_name: str,
+    ) -> dict[str, Any]:
+        """Start a chess game; the worker also edits the card message into the game card.
+
+        Returns {"id", "card_updated", "card_error"}.
+        """
+        return await self._post(
+            "/v1/chess/create",
+            {
+                "chat_id": chat_id,
+                "card_message_id": card_message_id,
+                "app_link": app_link,
+                "white_id": white_id,
+                "black_id": black_id,
+                "white_name": white_name,
+                "black_name": black_name,
+            },
+        )
+
     async def record_event(self, event_type: str, chat_id: int, user_id: int | None) -> None:
         """Append an event record."""
         await self._post(

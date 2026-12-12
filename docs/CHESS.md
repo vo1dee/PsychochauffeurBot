@@ -1,0 +1,67 @@
+# Chess (/chess)
+
+Two people in a group chat play a game of chess. The challenge is made with buttons in the chat;
+the game is played on a board in a Telegram Mini App. Games are asynchronous: each player moves
+whenever they open the board, and the game's card in the chat shows whose turn it is.
+
+Step 1 (this version): challenges in groups, casual games without a clock.
+Planned: time per move and timeouts, private-chat "your turn" notifications, ratings (Glicko-2),
+history and stats, a Mini App lobby, random opponents.
+
+## How it works
+
+| Part | File |
+|------|------|
+| `/chess` command, menu, player picker, challenge cards | `modules/handlers/chess_command.py` |
+| Game logic, Mini App API, card updates | `worker/src/chess.ts` |
+| Board page (`GET /chess`) | `worker/src/chess_page.ts` |
+| Tables `chess_games`, `chess_moves` | `worker/migrations/data/0006_chess.sql` |
+
+1. `/chess` in a group shows a menu: **👥 Викликати гравця** (pick from people who wrote in the chat
+   in the last 60 days) or **📣 Відкритий виклик** (anyone can take it). `/chess @user` or `/chess`
+   as a reply to someone's message skips the picker. Then the challenger picks a colour.
+2. The challenge is posted as a new message (so the challenged person is notified) with
+   Accept/Decline buttons. It is valid for 24 hours. Challenges are stored only in the buttons'
+   callback data, so they survive bot restarts.
+3. On Accept the bot calls the worker (`POST /v1/chess/create`), which creates the game and edits
+   the challenge message into the game card with an "♟ Відкрити дошку" button
+   (`https://t.me/<bot>/<CHESS_APP_SHORT_NAME>?startapp=<game_id>`).
+4. The board checks moves with chess.js; the worker checks them again, stores them and edits the card
+   after every move. Two moves for the same position can't both land (the move's primary key
+   guards it). Checkmate, stalemate, threefold repetition, the 50-move rule and insufficient
+   material end the game automatically; players can also resign or agree a draw.
+
+Bots can't list a group's members, so the picker shows people the bot has seen writing
+(`messages` table). Users with `/private` mode on are left out of the picker (they can still be
+challenged by reply) and are shown anonymously.
+
+## Setup
+
+1. **Worker:** the migration and code deploy with the worker (CI on pushes to `main` that touch
+   `worker/`). The worker needs the bot token, which also authenticates Mini App users:
+   `cd worker && npx wrangler secret put TELEGRAM_BOT_TOKEN`
+2. **BotFather:** `/newapp`, choose the bot, URL
+   `https://psychochauffeur-d1-api.<your-subdomain>.workers.dev/chess`, short name e.g. `chess`.
+3. **Bot env** (`~/psychochauffeurbot/.env` on the host): `CHESS_APP_SHORT_NAME=chess`, plus the
+   existing `D1_API_URL` / `D1_API_TOKEN`. Then `./restart_bot.sh`.
+4. **Try it:** in a group, `/chess` → pick a player → colour → they tap ✅ → "♟ Відкрити дошку".
+
+## Local testing
+
+```bash
+cd worker
+printf 'TELEGRAM_BOT_TOKEN=123456:FAKE\nD1_API_TOKEN=local\n' > .dev.vars
+npx wrangler d1 migrations apply DATA_DB --local
+npx wrangler dev --local
+```
+
+Create a game with `POST /v1/chess/create` (bearer `local`). To open the board in a normal browser,
+sign `initData` with the fake token (user + `start_param=<game_id>`) and open
+`http://localhost:8787/chess#tgWebAppData=<url-encoded initData>&tgWebAppVersion=8.0`.
+Card edits fail with the fake token; that is logged and does not affect the game.
+
+## Licences
+
+The board uses [chessground](https://github.com/lichess-org/chessground) (GPL-3.0-or-later) and
+[chess.js](https://github.com/jhlywa/chess.js) (BSD-2-Clause), loaded from jsDelivr in the page;
+the worker bundles chess.js.

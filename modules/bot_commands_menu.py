@@ -20,6 +20,7 @@ PUBLIC_COMMANDS: list[tuple[str, str]] = [
     ("short", "Download a YouTube Short (reply to a message with the link)"),
     ("analyze", "Summarize today's chat"),
     ("weather", "Current weather: /weather <city>"),
+    ("chess", "Play chess: challenge someone in the chat"),
     ("gm", "Geomagnetic storm forecast"),
     ("flares", "Current solar flare activity"),
     ("nasa", "NASA Astronomy Picture of the Day"),
