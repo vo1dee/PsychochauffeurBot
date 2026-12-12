@@ -403,6 +403,22 @@ async def _decline(update: Update, owner: int, target: int) -> None:
         await query.answer("Скасувати може лише автор виклику.", show_alert=True)
 
 
+async def chess_clock_tick(context: ContextTypes.DEFAULT_TYPE) -> None:
+    """JobQueue callback, every 10 minutes: the worker ends overdue games and sends reminders."""
+    if not _short_name():
+        return
+    client = await get_d1_api_client(require_dual_write=False)
+    if client is None:
+        return
+    try:
+        done = await client.run_chess_clock()
+    except D1ApiError as error:
+        logger.warning("chess clock: %s", error)
+        return
+    if done.get("timeouts") or done.get("reminders"):
+        logger.info("chess clock: %s timeouts, %s reminders", done.get("timeouts"), done.get("reminders"))
+
+
 async def _edit(message: Message, text: str, markup: InlineKeyboardMarkup | None) -> None:
     try:
         await message.edit_text(text, parse_mode=ParseMode.HTML, reply_markup=markup)

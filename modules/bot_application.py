@@ -244,6 +244,7 @@ class BotApplication(ServiceInterface):
             raise
 
         self._schedule_recap_job()
+        self._schedule_chess_clock_job()
         await self._load_privacy_settings()
 
     async def _load_privacy_settings(self) -> None:
@@ -276,6 +277,16 @@ class BotApplication(ServiceInterface):
             logger.info("Daily recap job scheduled")
         except Exception as e:
             logger.error(f"Failed to schedule daily recap job: {e}")
+
+    def _schedule_chess_clock_job(self) -> None:
+        """Schedule the chess clock: ends games whose time per move ran out, sends reminders."""
+        from modules.handlers.chess_command import chess_clock_tick
+
+        job_queue = getattr(self.telegram_app, "job_queue", None)
+        if job_queue is None:
+            logger.warning("JobQueue is not available, chess timeouts will only be settled when a board is opened")
+            return
+        job_queue.run_repeating(chess_clock_tick, interval=600, first=60, name="chess_clock")
 
     async def _cleanup_partial_initialization(self) -> None:
         """Clean up partial initialization on failure."""
