@@ -304,3 +304,29 @@ def test_callback_data_fits_telegram_limit() -> None:
     big = 9_999_999_999_999
     for data in (f"ch:a:{big}:{big}:w:7", f"ch:s:{big}:{big}:r:7", f"ch:p:{big}:99"):
         assert len(data.encode()) <= 64
+
+
+# ── Chess clock job ──────────────────────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_clock_tick_calls_the_worker(d1_client) -> None:
+    d1_client.run_chess_clock = AsyncMock(return_value={"timeouts": 1, "reminders": 0})
+    with patch.dict("os.environ", ENV):
+        await chess.chess_clock_tick(_context())
+    d1_client.run_chess_clock.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_clock_tick_skipped_when_not_configured(d1_client) -> None:
+    d1_client.run_chess_clock = AsyncMock()
+    with patch.dict("os.environ", {"CHESS_APP_SHORT_NAME": ""}):
+        await chess.chess_clock_tick(_context())
+    d1_client.run_chess_clock.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_clock_tick_survives_worker_errors(d1_client) -> None:
+    d1_client.run_chess_clock = AsyncMock(side_effect=chess.D1ApiError("boom"))
+    with patch.dict("os.environ", ENV):
+        await chess.chess_clock_tick(_context())

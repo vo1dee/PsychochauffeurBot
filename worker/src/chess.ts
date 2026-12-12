@@ -6,8 +6,9 @@
 // - The bot creates a game when a challenge is accepted: POST /v1/chess/create (bearer token).
 // - The Mini App (GET /chess) plays: POST /chess/api/{game,move,resign,draw,abort}, authenticated
 //   by Telegram initData.
-// - A cron trigger (runChessClock) ends games whose time ran out and sends reminders; a game
-//   that is opened after its deadline is settled on the spot as well.
+// - The bot calls POST /v1/chess/clock every 10 minutes (runChessClock): it ends games whose time
+//   ran out and sends reminders. (Not a Cloudflare cron trigger: the free plan allows 5 per
+//   account and they are taken.) A game opened after its deadline is settled on the spot as well.
 
 import { Chess } from "chess.js";
 import { CHESS_PAGE } from "./chess_page";
@@ -286,9 +287,9 @@ export async function gameView(db: D1Database, game: GameRow, userId: number) {
   };
 }
 
-// ── Clock (cron) ─────────────────────────────────────────────────────────────
+// ── Clock ─────────────────────────────────────────────────────────────
 
-// Ends overdue games and reminds players whose time is running out. Runs from the cron trigger.
+// Ends overdue games and reminds players whose time is running out. The bot calls it every 10 minutes.
 export async function runChessClock(env: WebAppEnv): Promise<{ timeouts: number; reminders: number }> {
   const db = env.DATA_DB;
   const token = env.TELEGRAM_BOT_TOKEN;
@@ -328,6 +329,7 @@ export async function chessBotOperation(path: string, body: Record<string, unkno
     if (cardError) console.error(`chess ${game.id}: card update failed: ${cardError}`);
     return { id: game.id, card_updated: cardError === null, card_error: cardError };
   }
+  if (path === "/v1/chess/clock") return runChessClock(env);
   throw new ChessError("Unknown chess operation", 404);
 }
 
@@ -364,7 +366,7 @@ export async function handleChess(request: Request, env: WebAppEnv, ctx: Executi
     if (token) ctx.waitUntil(announce(token, current, event, actorId));
   };
 
-  // A game opened after its deadline is settled now rather than at the next cron run.
+  // A game opened after its deadline is settled now rather than at the next clock run.
   if (await settleTimeout(env.DATA_DB, game)) {
     game = (await loadGame(env.DATA_DB, game.id)) ?? game;
     announceLater(game, "timeout", null);

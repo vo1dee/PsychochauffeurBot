@@ -1,4 +1,4 @@
-import { ChessError, chessBotOperation, handleChess, runChessClock } from "./chess";
+import { ChessError, chessBotOperation, handleChess } from "./chess";
 import { getLocation, HOME_CHAT_ID, normalizeCity, setLocation } from "./locations";
 import { handleWebApp, type WebAppEnv } from "./webapp";
 
@@ -150,13 +150,6 @@ async function dataOperation(path: string, body: JsonRecord, db: D1Database): Pr
 }
 
 export default {
-  // Cron trigger (wrangler.jsonc): chess games whose time ran out, and "time is running out" reminders.
-  async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
-    ctx.waitUntil(runChessClock(env).then((done) => {
-      if (done.timeouts || done.reminders) console.log(`chess clock: ${done.timeouts} timeouts, ${done.reminders} reminders`);
-    }));
-  },
-
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const chess = await handleChess(request, env, ctx);
     if (chess) return chess;

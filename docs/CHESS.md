@@ -12,7 +12,7 @@ Planned: ratings (Glicko-2), history and stats, a Mini App lobby, random opponen
 | Part | File |
 |------|------|
 | `/chess` command, menu, player picker, challenge cards | `modules/handlers/chess_command.py` |
-| Game logic, Mini App API, chess clock (cron) | `worker/src/chess.ts` |
+| Game logic, Mini App API, chess clock | `worker/src/chess.ts` |
 | Game card and private messages | `worker/src/chess_telegram.ts` |
 | Board page (`GET /chess`) | `worker/src/chess_page.ts` |
 | Tables `chess_games`, `chess_moves` | `worker/migrations/data/0006_chess.sql`, `0007_chess_clock.sql` |
@@ -40,9 +40,10 @@ Planned: ratings (Glicko-2), history and stats, a Mini App lobby, random opponen
 - Running out of time loses the game, except: if a side never made its first move the game is
   cancelled, and if the opponent has nothing to mate with (a lone king, or king and one minor
   piece) it is a draw.
-- A cron trigger (`*/10 * * * *` in `worker/wrangler.jsonc`) ends overdue games and sends
-  reminders, so a timeout lands within about 10 minutes. A game opened after its deadline is
-  settled right away.
+- Every 10 minutes the bot calls the worker's `POST /v1/chess/clock`, which ends overdue games and
+  sends reminders, so a timeout lands within about 10 minutes. A game opened after its deadline is
+  settled right away. (This is a bot job rather than a Cloudflare cron trigger because the
+  account's free plan allows only 5 cron triggers and they are in use.)
 
 ## Private messages
 
@@ -83,8 +84,8 @@ npx wrangler d1 migrations apply DATA_DB --local
 npx wrangler dev --local
 ```
 
-Create a game with `POST /v1/chess/create` (bearer `local`). Start `wrangler dev` with
-`--test-scheduled` and open `http://localhost:8787/__scheduled` to run the chess clock by hand. To open the board in a normal browser,
+Create a game with `POST /v1/chess/create` (bearer `local`); run the chess clock by hand with
+`POST /v1/chess/clock` (same bearer, body `{}`). To open the board in a normal browser,
 sign `initData` with the fake token (user + `start_param=<game_id>`) and open
 `http://localhost:8787/chess#tgWebAppData=<url-encoded initData>&tgWebAppVersion=8.0`.
 Card edits fail with the fake token; that is logged and does not affect the game.

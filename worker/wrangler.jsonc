@@ -3,8 +3,6 @@
   "name": "psychochauffeur-d1-api",
   "main": "src/index.ts",
   "compatibility_date": "2026-07-23",
-  // Chess clock: ends games whose time per move ran out and sends reminders (src/chess.ts).
-  "triggers": { "crons": ["*/10 * * * *"] },
   "d1_databases": [
     {
       "binding": "DATA_DB",

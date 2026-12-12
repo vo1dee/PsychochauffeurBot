@@ -217,6 +217,10 @@ class D1ApiClient:
             },
         )
 
+    async def run_chess_clock(self) -> dict[str, Any]:
+        """End chess games whose time ran out and send reminders. Returns {"timeouts", "reminders"}."""
+        return await self._post("/v1/chess/clock", {})
+
     async def record_event(self, event_type: str, chat_id: int, user_id: int | None) -> None:
         """Append an event record."""
         await self._post(
