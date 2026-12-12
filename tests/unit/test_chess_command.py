@@ -63,7 +63,7 @@ def _callback_update(data: str, presser: int, age: timedelta = timedelta(0)) -> 
 
 
 def _callbacks(markup) -> list[str]:
-    return [button.callback_data for row in markup.inline_keyboard for button in row]
+    return [button.callback_data for row in markup.inline_keyboard for button in row if button.callback_data]
 
 
 @pytest.fixture
@@ -100,7 +100,7 @@ async def test_menu_offers_picker_and_open_challenge(d1_client) -> None:
     with patch.dict("os.environ", ENV):
         await chess_command(update, _context())
     data = _callbacks(update.message.reply_text.call_args.kwargs["reply_markup"])
-    assert data == [f"ch:p:{OWNER}:0", f"ch:t:{OWNER}:0", f"ch:x:{OWNER}"]
+    assert data == [f"ch:p:{OWNER}:0", f"ch:t:{OWNER}:0", f"ch:k:{OWNER}", f"ch:x:{OWNER}"]
 
 
 @pytest.mark.asyncio
@@ -109,8 +109,8 @@ async def test_reply_challenges_the_author(d1_client) -> None:
     with patch.dict("os.environ", ENV):
         await chess_command(update, _context())
     data = _callbacks(update.message.reply_text.call_args.kwargs["reply_markup"])
-    assert f"ch:s:{OWNER}:{TARGET}:w:1" in data and f"ch:s:{OWNER}:{TARGET}:b:1" in data
-    assert f"ch:c:{OWNER}:{TARGET}:r:1" in data  # send with the defaults
+    assert f"ch:s:{OWNER}:{TARGET}:w:1:1" in data and f"ch:s:{OWNER}:{TARGET}:b:1:1" in data
+    assert f"ch:c:{OWNER}:{TARGET}:r:1:1" in data  # send with the defaults
 
 
 @pytest.mark.asyncio
@@ -141,7 +141,7 @@ async def test_known_username_goes_to_colour_choice(d1_client) -> None:
         patch.object(chess.Database, "find_chat_member_by_username", AsyncMock(return_value=found)),
     ):
         await chess_command(update, _context(["@target"]))
-    assert f"ch:c:{OWNER}:{TARGET}:r:1" in _callbacks(update.message.reply_text.call_args.kwargs["reply_markup"])
+    assert f"ch:c:{OWNER}:{TARGET}:r:1:1" in _callbacks(update.message.reply_text.call_args.kwargs["reply_markup"])
 
 
 # ── Menu buttons ─────────────────────────────────────────────────────────────
@@ -180,9 +180,9 @@ async def test_settings_screen_keeps_both_choices() -> None:
     labels = [button.text for row in markup.inline_keyboard for button in row]
     assert "✓ ⚫ Чорні" in labels and "✓ 7 днів" in labels
     data = _callbacks(markup)
-    assert f"ch:c:{OWNER}:{TARGET}:b:7" in data
-    assert f"ch:s:{OWNER}:{TARGET}:w:7" in data  # picking a colour keeps the time
-    assert f"ch:s:{OWNER}:{TARGET}:b:3" in data  # picking a time keeps the colour
+    assert f"ch:c:{OWNER}:{TARGET}:b:7:1" in data
+    assert f"ch:s:{OWNER}:{TARGET}:w:7:1" in data  # picking a colour keeps the time
+    assert f"ch:s:{OWNER}:{TARGET}:b:3:1" in data  # picking a time keeps the colour
 
 
 @pytest.mark.asyncio
@@ -195,7 +195,7 @@ async def test_colour_choice_posts_a_challenge_and_removes_the_menu() -> None:
     assert f"tg://user?id={TARGET}" in text
     assert "3 дні на хід" in text
     assert _callbacks(message.reply_text.call_args.kwargs["reply_markup"]) == [
-        f"ch:a:{OWNER}:{TARGET}:w:3",
+        f"ch:a:{OWNER}:{TARGET}:w:3:1",
         f"ch:d:{OWNER}:{TARGET}",
     ]
     message.delete.assert_awaited_once()
@@ -364,7 +364,7 @@ async def test_menu_still_works_when_the_worker_fails(d1_client) -> None:
     with patch.dict("os.environ", ENV):
         await chess_command(update, _context())
     data = _callbacks(update.message.reply_text.call_args.kwargs["reply_markup"])
-    assert data == [f"ch:p:{OWNER}:0", f"ch:t:{OWNER}:0", f"ch:x:{OWNER}"]
+    assert data == [f"ch:p:{OWNER}:0", f"ch:t:{OWNER}:0", f"ch:k:{OWNER}", f"ch:x:{OWNER}"]
 
 
 @pytest.mark.asyncio
@@ -387,3 +387,83 @@ def test_time_left_labels() -> None:
     assert chess._time_left(hours) == "5 год"
     assert chess._time_left(days) == "3 д"
     assert chess._time_left(None) == ""
+
+
+# ── Rated / casual, stats, leaderboard ───────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_casual_choice_reaches_the_card_and_the_game(d1_client) -> None:
+    update = _callback_update(f"ch:s:{OWNER}:{TARGET}:w:3:0", presser=OWNER)
+    with (
+        patch.dict("os.environ", ENV),
+        patch.object(chess.Database, "get_user_first_names", AsyncMock(return_value={})),
+    ):
+        await handle_chess_callback(update, _context())
+    data = _callbacks(update.callback_query.message.edit_text.call_args.kwargs["reply_markup"])
+    assert f"ch:c:{OWNER}:{TARGET}:w:3:0" in data
+    assert f"ch:s:{OWNER}:{TARGET}:w:3:1" in data  # switch back to rated
+
+    accept = _callback_update(f"ch:a:{OWNER}:{TARGET}:w:3:0", presser=TARGET)
+    with (
+        patch.dict("os.environ", ENV),
+        patch.object(chess.Database, "get_user_first_names", AsyncMock(return_value={})),
+    ):
+        await handle_chess_callback(accept, _context())
+    assert d1_client.create_chess_game.call_args.kwargs["rated"] is False
+
+
+@pytest.mark.asyncio
+async def test_old_cards_without_the_flag_are_rated(d1_client) -> None:
+    update = _callback_update(f"ch:a:{OWNER}:{TARGET}:w:3", presser=TARGET)
+    with (
+        patch.dict("os.environ", ENV),
+        patch.object(chess.Database, "get_user_first_names", AsyncMock(return_value={})),
+    ):
+        await handle_chess_callback(update, _context())
+    assert d1_client.create_chess_game.call_args.kwargs["rated"] is True
+
+
+def test_challenge_text_names_the_kind() -> None:
+    assert "товариська" in chess.challenge_text(OWNER, "A", TARGET, "B", "w", 1, rated=False)
+    assert "рейтингова" in chess.challenge_text(OWNER, "A", TARGET, "B", "w", 1)
+
+
+def test_stats_text() -> None:
+    text = chess.stats_text(
+        {
+            "rating_label": "1624?",
+            "games": 4,
+            "wins": 2,
+            "losses": 1,
+            "draws": 1,
+            "provisional": True,
+            "streak": {"outcome": "win", "count": 2},
+        },
+        "Аня <3",
+    )
+    assert "1624?" in text and "Аня &lt;3" in text and "63%" in text and "2 перемог поспіль" in text
+    assert "Ще жодної" in chess.stats_text({"rating_label": "1500?", "games": 0}, "X")
+
+
+@pytest.mark.asyncio
+async def test_stats_command(d1_client) -> None:
+    d1_client.chess_stats = AsyncMock(return_value={"rating_label": "1700", "games": 1, "wins": 1})
+    update = _command_update()
+    with patch.dict("os.environ", ENV):
+        await chess_command(update, _context(args=["stats"]))
+    d1_client.chess_stats.assert_awaited_once_with(OWNER)
+    kwargs = update.message.reply_text.call_args.kwargs
+    assert kwargs["reply_markup"].inline_keyboard[0][0].url == f"https://t.me/TestBot/chess?startapp=p_{OWNER}"
+
+
+@pytest.mark.asyncio
+async def test_top_command(d1_client) -> None:
+    d1_client.chess_top = AsyncMock(
+        return_value={"players": [{"user_id": 1, "name": "Аня", "rating_label": "1624?", "games": 3}]}
+    )
+    update = _command_update()
+    with patch.dict("os.environ", ENV):
+        await chess_command(update, _context(args=["top"]))
+    d1_client.chess_top.assert_awaited_once_with(CHAT)
+    assert "🥇 Аня — <b>1624?</b>" in update.message.reply_text.call_args.args[0]

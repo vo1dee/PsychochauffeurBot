@@ -195,6 +195,7 @@ class D1ApiClient:
         black_name: str,
         per_move_secs: int | None = None,
         chat_title: str | None = None,
+        rated: bool = True,
     ) -> dict[str, Any]:
         """Start a chess game; the worker also edits the card message into the game card.
 
@@ -214,12 +215,21 @@ class D1ApiClient:
                 "black_name": black_name,
                 "per_move_secs": per_move_secs,
                 "chat_title": chat_title,
+                "rated": rated,
             },
         )
 
     async def list_chess_games(self, user_id: int, chat_id: int | None = None) -> dict[str, Any]:
         """A player's games: {"active": [...], "finished": [...]}, optionally only in one chat."""
         return await self._post("/v1/chess/games", {"user_id": user_id, "chat_id": chat_id})
+
+    async def chess_stats(self, user_id: int) -> dict[str, Any]:
+        """A player's chess profile: rating, record, streak, opponents."""
+        return await self._post("/v1/chess/stats", {"user_id": user_id})
+
+    async def chess_top(self, chat_id: int) -> dict[str, Any]:
+        """Best-rated players who finished a rated game in this chat: {"players": [...]}."""
+        return await self._post("/v1/chess/top", {"chat_id": chat_id})
 
     async def run_chess_clock(self) -> dict[str, Any]:
         """End chess games whose time ran out and send reminders. Returns {"timeouts", "reminders"}."""

@@ -7,12 +7,15 @@
 // - The Mini App (GET /chess) plays: POST /chess/api/{game,move,resign,draw,abort}, and lists the
 //   player's games: POST /chess/api/games; all authenticated by Telegram initData.
 // - The bot lists a player's games for /chess: POST /v1/chess/games.
+// - Ratings (chess_ratings.ts): profile, history and leaderboard via POST /chess/api/{profile,history}
+//   and POST /v1/chess/{stats,top}.
 // - The bot calls POST /v1/chess/clock every 10 minutes (runChessClock): it ends games whose time
 //   ran out and sends reminders. (Not a Cloudflare cron trigger: the free plan allows 5 per
 //   account and they are taken.) A game opened after its deadline is settled on the spot as well.
 
 import { Chess } from "chess.js";
 import { CHESS_PAGE } from "./chess_page";
+import { applyPendingRatings, currentRatings, history as gameHistory, leaderboard, profile } from "./chess_ratings";
 import { announce, type ChessEvent, TERMINATION_LABELS, timeControlLabel, turnOf, updateCard } from "./chess_telegram";
 import { authenticate, type WebAppEnv } from "./webapp";
 
@@ -39,6 +42,12 @@ export interface GameRow {
   per_move_secs: number | null;    // null = no time limit
   turn_deadline: string | null;
   reminder_sent: number;
+  rated: number;                   // 1 = the result changes ratings
+  white_rating_before: number | null;
+  black_rating_before: number | null;
+  white_delta: number | null;      // set when ratings are applied after the game
+  black_delta: number | null;
+  rating_applied: number;
   created_at: string;
   updated_at: string;
   finished_at: string | null;
@@ -146,6 +155,8 @@ export async function createGame(db: D1Database, body: Record<string, unknown>):
   }
   const appLink = typeof body.app_link === "string" && body.app_link.startsWith("https://t.me/") ? body.app_link : null;
   const chatTitle = typeof body.chat_title === "string" && body.chat_title.trim() ? body.chat_title.trim().slice(0, MAX_TITLE_LENGTH) : null;
+  const rated = body.rated === undefined ? true : body.rated === true;
+  const ratings = await currentRatings(db, whiteId, blackId);
   const now = new Date();
   const iso = now.toISOString();
   const game: GameRow = {
@@ -153,12 +164,15 @@ export async function createGame(db: D1Database, body: Record<string, unknown>):
     white_id: whiteId, black_id: blackId, white_name: cleanName(body.white_name, "white_name"), black_name: cleanName(body.black_name, "black_name"),
     status: "active", result: null, termination: null, fen: new Chess().fen(), ply: 0, last_san: null, draw_offer_by: null,
     per_move_secs: perMoveSecs, turn_deadline: deadlineAfter(now, perMoveSecs), reminder_sent: 0,
-    created_at: iso, updated_at: iso, finished_at: null,
+    rated: rated ? 1 : 0, white_rating_before: ratings.white, black_rating_before: ratings.black, white_delta: null, black_delta: null,
+    rating_applied: 0, created_at: iso, updated_at: iso, finished_at: null,
   };
   await db.prepare(`INSERT INTO chess_games (id, chat_id, chat_title, card_message_id, app_link, white_id, black_id, white_name, black_name, fen,
-    per_move_secs, turn_deadline, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).bind(
+    per_move_secs, turn_deadline, rated, white_rating_before, black_rating_before, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).bind(
     game.id, game.chat_id, game.chat_title, game.card_message_id, game.app_link, game.white_id, game.black_id,
-    game.white_name, game.black_name, game.fen, game.per_move_secs, game.turn_deadline, iso, iso).run();
+    game.white_name, game.black_name, game.fen, game.per_move_secs, game.turn_deadline, game.rated,
+    game.white_rating_before, game.black_rating_before, iso, iso).run();
   return game;
 }
 
@@ -258,6 +272,10 @@ export async function draw(db: D1Database, game: GameRow, userId: number, action
   return event;
 }
 
+function roundOrNull(value: number | null): number | null {
+  return value === null ? null : Math.round(value);
+}
+
 // What the Mini App needs to draw the board, for a player or a spectator.
 export async function gameView(db: D1Database, game: GameRow, userId: number) {
   const moves = await loadMoves(db, game.id);
@@ -265,8 +283,9 @@ export async function gameView(db: D1Database, game: GameRow, userId: number) {
   const you = colorOf(game, userId);
   return {
     id: game.id,
-    white: { id: game.white_id, name: game.white_name },
-    black: { id: game.black_id, name: game.black_name },
+    white: { id: game.white_id, name: game.white_name, rating: roundOrNull(game.white_rating_before), delta: roundOrNull(game.white_delta) },
+    black: { id: game.black_id, name: game.black_name, rating: roundOrNull(game.black_rating_before), delta: roundOrNull(game.black_delta) },
+    rated: game.rated === 1,
     status: game.status,
     result: game.result,
     termination: game.termination,
@@ -299,6 +318,7 @@ export interface GameSummary {
   chat_title: string | null;
   status: "active" | "finished";
   color: Color;
+  opponent_id: number;
   opponent_name: string;
   your_turn: boolean;
   turn_deadline: string | null;
@@ -307,6 +327,8 @@ export interface GameSummary {
   outcome: "win" | "loss" | "draw" | "aborted" | null;   // for finished games, from the player's side
   termination_label: string | null;
   time_control: string;
+  rated: boolean;
+  rating_delta: number | null;     // your rating change, once applied
 }
 
 export function summarize(game: GameRow, userId: number): GameSummary {
@@ -323,6 +345,7 @@ export function summarize(game: GameRow, userId: number): GameSummary {
     chat_title: game.chat_title,
     status: game.status,
     color,
+    opponent_id: color === "w" ? game.black_id : game.white_id,
     opponent_name: color === "w" ? game.black_name : game.white_name,
     your_turn: game.status === "active" && turnOf(game.fen) === color,
     turn_deadline: game.status === "active" ? game.turn_deadline : null,
@@ -331,6 +354,9 @@ export function summarize(game: GameRow, userId: number): GameSummary {
     outcome,
     termination_label: game.termination ? TERMINATION_LABELS[game.termination] ?? game.termination : null,
     time_control: timeControlLabel(game.per_move_secs),
+    rated: game.rated === 1,
+    rating_delta: (color === "w" ? game.white_delta : game.black_delta) === null ? null
+      : Math.round((color === "w" ? game.white_delta : game.black_delta) as number),
   };
 }
 
@@ -356,7 +382,7 @@ export async function listGames(db: D1Database, userId: number, chatId: number |
 // ── Clock ─────────────────────────────────────────────────────────────
 
 // Ends overdue games and reminds players whose time is running out. The bot calls it every 10 minutes.
-export async function runChessClock(env: WebAppEnv): Promise<{ timeouts: number; reminders: number }> {
+export async function runChessClock(env: WebAppEnv): Promise<{ timeouts: number; reminders: number; rated: number }> {
   const db = env.DATA_DB;
   const token = env.TELEGRAM_BOT_TOKEN;
   let timeouts = 0;
@@ -367,6 +393,7 @@ export async function runChessClock(env: WebAppEnv): Promise<{ timeouts: number;
   for (const game of overdue.results) {
     if (!(await settleTimeout(db, game))) continue;
     timeouts++;
+    await applyPendingRatings(db);
     const finished = await loadGame(db, game.id);
     if (finished && token) await announce(token, finished, "timeout", null);
   }
@@ -381,7 +408,10 @@ export async function runChessClock(env: WebAppEnv): Promise<{ timeouts: number;
     reminders++;
     if (token) await announce(token, game, "reminder", null);
   }
-  return { timeouts, reminders };
+  // Also rates games from before ratings existed (the first run after the upgrade) and any game
+  // whose rating did not get applied when it ended.
+  const rated = (await applyPendingRatings(db)).length;
+  return { timeouts, reminders, rated };
 }
 
 // ── Routes ───────────────────────────────────────────────────────────────────
@@ -396,6 +426,11 @@ export async function chessBotOperation(path: string, body: Record<string, unkno
     return { id: game.id, card_updated: cardError === null, card_error: cardError };
   }
   if (path === "/v1/chess/clock") return runChessClock(env);
+  if (path === "/v1/chess/stats") return profile(env.DATA_DB, positiveInteger(body.user_id, "user_id"));
+  if (path === "/v1/chess/top") {
+    if (typeof body.chat_id !== "number" || !Number.isSafeInteger(body.chat_id)) throw new ChessError("chat_id must be an integer");
+    return leaderboard(env.DATA_DB, body.chat_id);
+  }
   if (path === "/v1/chess/games") {
     const userId = positiveInteger(body.user_id, "user_id");
     const chatId = typeof body.chat_id === "number" && Number.isSafeInteger(body.chat_id) ? body.chat_id : null;
@@ -408,7 +443,8 @@ function json(body: unknown, status = 200): Response {
   return Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
 }
 
-const API_PATHS = new Set(["/chess/api/game", "/chess/api/move", "/chess/api/resign", "/chess/api/draw", "/chess/api/abort", "/chess/api/games"]);
+const API_PATHS = new Set(["/chess/api/game", "/chess/api/move", "/chess/api/resign", "/chess/api/draw", "/chess/api/abort", "/chess/api/games",
+  "/chess/api/profile", "/chess/api/history"]);
 
 // Returns a Response for /chess routes, or null so the caller handles the request.
 export async function handleChess(request: Request, env: WebAppEnv, ctx: ExecutionContext): Promise<Response | null> {
@@ -429,6 +465,13 @@ export async function handleChess(request: Request, env: WebAppEnv, ctx: Executi
   const user = await authenticate(body, env);
   if (user instanceof Response) return user;
   if (path === "/chess/api/games") return json({ ok: true, ...(await listGames(env.DATA_DB, user.id, null)) });
+  // Profiles are visible to every signed-in player (names come from shared group chats).
+  const subject = typeof body.user_id === "number" && Number.isSafeInteger(body.user_id) && body.user_id > 0 ? body.user_id : user.id;
+  if (path === "/chess/api/profile") return json({ ok: true, profile: await profile(env.DATA_DB, subject), you: user.id });
+  if (path === "/chess/api/history") {
+    const before = typeof body.before === "string" ? body.before : null;
+    return json({ ok: true, ...(await gameHistory(env.DATA_DB, subject, before)) });
+  }
   if (typeof body.game_id !== "string" || !/^[0-9a-f]{16}$/.test(body.game_id)) return json({ ok: false, reason: "game_id missing" }, 400);
   let game = await loadGame(env.DATA_DB, body.game_id);
   if (!game) return json({ ok: false, reason: "Партію не знайдено" }, 404);
@@ -440,6 +483,7 @@ export async function handleChess(request: Request, env: WebAppEnv, ctx: Executi
 
   // A game opened after its deadline is settled now rather than at the next clock run.
   if (await settleTimeout(env.DATA_DB, game)) {
+    await applyPendingRatings(env.DATA_DB);
     game = (await loadGame(env.DATA_DB, game.id)) ?? game;
     announceLater(game, "timeout", null);
   }
@@ -466,6 +510,10 @@ export async function handleChess(request: Request, env: WebAppEnv, ctx: Executi
 
   if (event) {
     game = (await loadGame(env.DATA_DB, game.id)) ?? game;
+    if (game.status === "finished" && game.rated) {
+      await applyPendingRatings(env.DATA_DB);
+      game = (await loadGame(env.DATA_DB, game.id)) ?? game;
+    }
     announceLater(game, event, user.id);
   }
   return json({ ok: true, game: await gameView(env.DATA_DB, game, user.id) });

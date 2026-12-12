@@ -12,15 +12,19 @@ Ways in:
     /chess in private      all your games
     /chess @username       challenge that user
     /chess (as a reply)    challenge the author of that message
+    /chess stats [@user]   rating and record (yours, or that user's)
+    /chess top             the chat's leaderboard
 
 Challenges are stateless: everything is in the callback data, so they survive restarts.
 Callback data (all under 64 bytes):
     ch:m:<owner>                    back to the menu
     ch:p:<owner>:<page>             player picker page
     ch:t:<owner>:<target>                 challenge settings, defaults (target 0 = open challenge)
-    ch:s:<owner>:<target>:<w|b|r>:<days>  challenge settings with a colour and a time per move picked
-    ch:c:<owner>:<target>:<w|b|r>:<days>  post the challenge card (colour is the challenger's)
-    ch:a:<owner>:<target>:<w|b|r>:<days>  accept a challenge (cards from before time limits have no <days>)
+    ch:s:<owner>:<target>:<w|b|r>:<days>:<rated>  settings with colour, time per move and rated (1) / casual (0)
+    ch:c:<owner>:<target>:<w|b|r>:<days>:<rated>  post the challenge card (colour is the challenger's)
+    ch:a:<owner>:<target>:<w|b|r>:<days>:<rated>  accept a challenge (older cards lack <days> / <rated>:
+                                                  no time limit / rated)
+    ch:k:<owner>                    the chat's leaderboard
     ch:d:<owner>:<target>           decline (target) / cancel (challenger)
     ch:x:<owner>                    close the menu
     ch:n                            no-op (label buttons)
@@ -83,14 +87,22 @@ def _button(text: str, data: str) -> InlineKeyboardButton:
 # ── Screens ──────────────────────────────────────────────────────────────────
 
 
-def menu_markup(owner: int) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(
-        [
-            [_button("👥 Викликати гравця", f"ch:p:{owner}:0")],
-            [_button("📣 Відкритий виклик", f"ch:t:{owner}:0")],
-            [_button("✖ Закрити", f"ch:x:{owner}")],
-        ]
-    )
+def profile_link(bot_username: str, user_id: int = 0) -> str:
+    """Mini App link to a profile; 0 = whoever opens it."""
+    return f"{_app_link(bot_username)}?startapp=p_{user_id}"
+
+
+def menu_markup(owner: int, bot_username: str | None = None) -> InlineKeyboardMarkup:
+    rows = [
+        [_button("👥 Викликати гравця", f"ch:p:{owner}:0")],
+        [_button("📣 Відкритий виклик", f"ch:t:{owner}:0")],
+    ]
+    extras = [_button("🏆 Топ чату", f"ch:k:{owner}")]
+    if bot_username:
+        extras.insert(0, InlineKeyboardButton("👤 Мій профіль", url=profile_link(bot_username)))
+    rows.append(extras)
+    rows.append([_button("✖ Закрити", f"ch:x:{owner}")])
+    return InlineKeyboardMarkup(rows)
 
 
 MENU_TEXT = "♟ <b>Шахи</b>\n\nКого викликати на партію?"
@@ -162,7 +174,7 @@ async def _active_games(user_id: int, chat_id: int | None) -> list[dict[str, Any
 async def _menu(owner: int, chat_id: int, bot_username: str) -> tuple[str, InlineKeyboardMarkup]:
     """The /chess menu: the owner's games in this chat on top, then the challenge options."""
     games = await _active_games(owner, chat_id)
-    rows = game_rows(games, bot_username) + list(menu_markup(owner).inline_keyboard)
+    rows = game_rows(games, bot_username) + list(menu_markup(owner, bot_username).inline_keyboard)
     if not games:
         return MENU_TEXT, InlineKeyboardMarkup(rows)
     mine = sum(1 for game in games if game.get("your_turn"))
@@ -207,42 +219,143 @@ def days_label(days: int) -> str:
 
 def settings_text(target: int, target_name: str | None) -> str:
     who = f"Виклик для {html.escape(target_name or 'Гравець')}" if target else "Відкритий виклик"
-    return f"♟ {who}\nОбери свій колір і час на хід:"
+    return f"♟ {who}\nОбери свій колір, час на хід і тип партії:"
 
 
-def settings_markup(owner: int, target: int, color: str, days: int) -> InlineKeyboardMarkup:
+def settings_markup(owner: int, target: int, color: str, days: int, rated: bool = True) -> InlineKeyboardMarkup:
     def mark(selected: bool, text: str) -> str:
         return f"✓ {text}" if selected else text
 
     base = f"ch:s:{owner}:{target}"
+    r = int(rated)
     colors = [("w", "⚪ Білі"), ("r", "🎲"), ("b", "⚫ Чорні")]
     times = {1: "1 день", 3: "3 дні", 7: "7 днів", 0: "∞"}
     return InlineKeyboardMarkup(
         [
-            [_button(mark(c == color, label), f"{base}:{c}:{days}") for c, label in colors],
-            [_button(mark(d == days, times[d]), f"{base}:{color}:{d}") for d in DAY_OPTIONS],
-            [_button("✅ Надіслати виклик", f"ch:c:{owner}:{target}:{color}:{days}")],
+            [_button(mark(c == color, label), f"{base}:{c}:{days}:{r}") for c, label in colors],
+            [_button(mark(d == days, times[d]), f"{base}:{color}:{d}:{r}") for d in DAY_OPTIONS],
+            [
+                _button(mark(rated, "🏆 Рейтингова"), f"{base}:{color}:{days}:1"),
+                _button(mark(not rated, "🤝 Товариська"), f"{base}:{color}:{days}:0"),
+            ],
+            [_button("✅ Надіслати виклик", f"ch:c:{owner}:{target}:{color}:{days}:{r}")],
             [_button("⬅ Назад", f"ch:m:{owner}")],
         ]
     )
 
 
-def challenge_text(owner: int, owner_name: str, target: int, target_name: str | None, color: str, days: int) -> str:
+def challenge_text(
+    owner: int, owner_name: str, target: int, target_name: str | None, color: str, days: int, rated: bool = True
+) -> str:
     if target:
         head = "♟ <b>Виклик на шахи</b>"
         who = f"{_mention(owner, owner_name)} викликає {_mention(target, target_name or 'Гравець')}"
     else:
         head = "♟ <b>Відкритий виклик</b>"
         who = f"{_mention(owner, owner_name)} шукає суперника — хто зіграє?"
-    return f"{head}\n{who}\nВиклик грає {COLOR_LABELS[color]} · ⏱ {days_label(days)}.\n\n<i>Дійсний 24 години.</i>"
+    kind = "🏆 рейтингова" if rated else "🤝 товариська"
+    return (
+        f"{head}\n{who}\nВиклик грає {COLOR_LABELS[color]} · ⏱ {days_label(days)} · {kind}.\n\n"
+        "<i>Дійсний 24 години.</i>"
+    )
 
 
-def challenge_markup(owner: int, target: int, color: str, days: int) -> InlineKeyboardMarkup:
+def challenge_markup(owner: int, target: int, color: str, days: int, rated: bool = True) -> InlineKeyboardMarkup:
     accept = "✅ Прийняти" if target else "✅ Зіграти"
     decline = "❌ Відхилити" if target else "✖ Скасувати"
     return InlineKeyboardMarkup(
-        [[_button(accept, f"ch:a:{owner}:{target}:{color}:{days}"), _button(decline, f"ch:d:{owner}:{target}")]]
+        [
+            [
+                _button(accept, f"ch:a:{owner}:{target}:{color}:{days}:{int(rated)}"),
+                _button(decline, f"ch:d:{owner}:{target}"),
+            ]
+        ]
     )
+
+
+# ── Stats ────────────────────────────────────────────────────────────────────
+
+OUTCOME_WORDS = {"win": "перемог", "loss": "поразок", "draw": "нічиїх"}
+
+
+def stats_text(stats: dict[str, Any], name: str) -> str:
+    """/chess stats answer from the worker's profile."""
+    lines = [f"♟ <b>{html.escape(name)}</b>: рейтинг <b>{stats.get('rating_label', '1500?')}</b>"]
+    games = int(stats.get("games") or 0)
+    if not games:
+        lines.append("Ще жодної завершеної партії.")
+        return "\n".join(lines)
+    wins, losses, draws = (int(stats.get(k) or 0) for k in ("wins", "losses", "draws"))
+    score = int((wins + draws / 2) / games * 100 + 0.5)  # half up, like the Mini App
+    lines.append(f"Партій: {games} · ✅ {wins} · ❌ {losses} · 🤝 {draws} · {score}%")
+    if stats.get("provisional"):
+        lines.append("<i>Рейтинг попередній: ще кілька рейтингових партій, і він стане точнішим.</i>")
+    elif stats.get("best_rating"):
+        lines.append(f"Найкращий рейтинг: {stats['best_rating']}")
+    streak = stats.get("streak")
+    if streak and int(streak.get("count") or 0) > 1:
+        lines.append(f"Серія: {streak['count']} {OUTCOME_WORDS.get(streak.get('outcome'), '')} поспіль")
+    return "\n".join(lines)
+
+
+def top_text(players: list[dict[str, Any]], chat_id: int) -> str:
+    if not players:
+        return "🏆 <b>Топ шахістів</b>\n\nЩе ніхто тут не зіграв рейтингової партії. Надішли /chess!"
+    medals = ["🥇", "🥈", "🥉"]
+    lines = ["🏆 <b>Топ шахістів чату</b>", ""]
+    for i, player in enumerate(players):
+        place = medals[i] if i < len(medals) else f"{i + 1}."
+        name = html.escape(_name(int(player["user_id"]), chat_id, player.get("name")))
+        lines.append(f"{place} {name} — <b>{player.get('rating_label')}</b> ({player.get('games')} парт.)")
+    lines.append("")
+    lines.append("<i>«?» — попередній рейтинг (мало партій).</i>")
+    return "\n".join(lines)
+
+
+async def _stats_reply(message: Message, context: ContextTypes.DEFAULT_TYPE, chat_id: int, user: User) -> None:
+    args = context.args or []
+    subject_id, subject_name = user.id, user.first_name
+    if len(args) > 1 and args[1].startswith("@"):
+        found = await Database.find_chat_member_by_username(chat_id, args[1])
+        if not found:
+            await message.reply_text(f"Не знаю {args[1]} у цьому чаті.")
+            return
+        subject_id, subject_name = found["user_id"], found["first_name"] or found["username"]
+    elif (
+        message.reply_to_message
+        and message.reply_to_message.from_user
+        and not message.reply_to_message.forum_topic_created
+    ):
+        replied = message.reply_to_message.from_user
+        if not replied.is_bot:
+            subject_id, subject_name = replied.id, replied.first_name
+    client = await get_d1_api_client(require_dual_write=False)
+    if client is None:
+        return
+    try:
+        stats = await client.chess_stats(subject_id)
+    except D1ApiError as error:
+        logger.warning("chess: stats failed: %s", error)
+        await message.reply_text("⚠️ Не вдалося отримати статистику, спробуй пізніше.")
+        return
+    name = _name(subject_id, chat_id, subject_name)
+    markup = InlineKeyboardMarkup(
+        [[InlineKeyboardButton("👤 Профіль і історія", url=profile_link(context.bot.username, subject_id))]]
+    )
+    await message.reply_text(stats_text(stats, name), parse_mode=ParseMode.HTML, reply_markup=markup)
+
+
+async def _top(chat_id: int) -> str:
+    client = await get_d1_api_client(require_dual_write=False)
+    if client is None:
+        return "Шахи не налаштовано."
+    try:
+        data = await client.chess_top(chat_id)
+    except D1ApiError as error:
+        logger.warning("chess: leaderboard failed: %s", error)
+        return "⚠️ Не вдалося отримати топ, спробуй пізніше."
+    players = data.get("players")
+    return top_text(players if isinstance(players, list) else [], chat_id)
 
 
 # ── /chess ───────────────────────────────────────────────────────────────────
@@ -264,6 +377,14 @@ async def chess_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         await message.reply_text("Шахи не налаштовано (потрібні CHESS_APP_SHORT_NAME і D1_API_URL).")
         return
 
+    subcommand = (context.args or [""])[0].lower()
+    if subcommand in {"stats", "стат", "статистика"}:
+        await _stats_reply(message, context, chat.id, user)
+        return
+    if subcommand in {"top", "топ"}:
+        await message.reply_text(await _top(chat.id), parse_mode=ParseMode.HTML)
+        return
+
     target = await _target_from_message(message, context, chat.id, user)
     if target is None:
         text, markup = await _menu(user.id, chat.id, context.bot.username)
@@ -276,7 +397,7 @@ async def chess_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     await message.reply_text(
         settings_text(target_id, _name(target_id, chat.id, target_name)),
         parse_mode=ParseMode.HTML,
-        reply_markup=settings_markup(user.id, target_id, "r", DEFAULT_DAYS),
+        reply_markup=settings_markup(user.id, target_id, "r", DEFAULT_DAYS, True),
     )
 
 
@@ -352,8 +473,9 @@ async def handle_chess_callback(update: Update, context: ContextTypes.DEFAULT_TY
     if not owner:
         await query.answer("Застаріла кнопка")
         return
-    # ch:<action>:<owner>:<target or page>:<colour>:<days>
+    # ch:<action>:<owner>:<target or page>:<colour>:<days>:<rated>
     second = number(3)
+    rated = number(6, 1) != 0
     color = parts[4] if len(parts) > 4 and parts[4] in COLOR_LABELS else "r"
     days = number(5, DEFAULT_DAYS)
     if days not in DAY_OPTIONS:
@@ -362,7 +484,7 @@ async def handle_chess_callback(update: Update, context: ContextTypes.DEFAULT_TY
     if action in {"a", "d"}:
         if action == "a":
             # Cards posted before time limits existed carry no <days>: those games have no limit.
-            await _accept(update, context, owner, second, color, number(5, 0) if len(parts) > 5 else 0)
+            await _accept(update, context, owner, second, color, number(5, 0) if len(parts) > 5 else 0, rated)
         else:
             await _decline(update, owner, second)
         return
@@ -379,6 +501,9 @@ async def handle_chess_callback(update: Update, context: ContextTypes.DEFAULT_TY
         await query.answer()
         text, markup = await _menu(owner, chat_id, context.bot.username)
         await _edit(message, text, markup)
+    elif action == "k":
+        await query.answer()
+        await _edit(message, await _top(chat_id), InlineKeyboardMarkup([[_button("⬅ Назад", f"ch:m:{owner}")]]))
     elif action == "p":
         await query.answer()
         members = await Database.get_recent_chat_members(chat_id, limit=MAX_MEMBERS + 1)
@@ -395,10 +520,10 @@ async def handle_chess_callback(update: Update, context: ContextTypes.DEFAULT_TY
         await query.answer()
         target = second
         if action == "t":
-            color, days = "r", DEFAULT_DAYS
+            color, days, rated = "r", DEFAULT_DAYS, True
         names = await Database.get_user_first_names([target]) if target else {}
         target_name = _name(target, chat_id, names.get(target)) if target else None
-        await _edit(message, settings_text(target, target_name), settings_markup(owner, target, color, days))
+        await _edit(message, settings_text(target, target_name), settings_markup(owner, target, color, days, rated))
     elif action == "c":
         await query.answer()
         target = second
@@ -408,9 +533,9 @@ async def handle_chess_callback(update: Update, context: ContextTypes.DEFAULT_TY
         # A new message (in the same forum topic), so the challenged player gets a notification;
         # edits notify nobody.
         await message.reply_text(
-            challenge_text(owner, owner_name, target, target_name, color, days),
+            challenge_text(owner, owner_name, target, target_name, color, days, rated),
             parse_mode=ParseMode.HTML,
-            reply_markup=challenge_markup(owner, target, color, days),
+            reply_markup=challenge_markup(owner, target, color, days, rated),
             do_quote=False,
         )
         await _delete_or_clear(message)
@@ -419,7 +544,13 @@ async def handle_chess_callback(update: Update, context: ContextTypes.DEFAULT_TY
 
 
 async def _accept(
-    update: Update, context: ContextTypes.DEFAULT_TYPE, owner: int, target: int, color: str, days: int
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    owner: int,
+    target: int,
+    color: str,
+    days: int,
+    rated: bool = True,
 ) -> None:
     query = update.callback_query
     assert query is not None and isinstance(query.message, Message)
@@ -467,6 +598,7 @@ async def _accept(
                 black_name=black[1],
                 per_move_secs=days * 86400 if days else None,
                 chat_title=message.chat.title,
+                rated=rated,
             )
         except D1ApiError as error:
             logger.error("chess: could not create a game: %s", error)

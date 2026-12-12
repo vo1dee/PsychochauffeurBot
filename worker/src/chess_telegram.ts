@@ -76,11 +76,22 @@ function resultLine(game: GameRow): string {
 
 // ── The card in the group ────────────────────────────────────────────────────
 
+// "Аня (1532)", or "Аня (1532 +14)" once the game's ratings are applied.
+function playerWithRating(name: string, rating: number | null, delta: number | null): string {
+  if (rating === null || rating === undefined) return escapeHtml(name);
+  if (delta === null || delta === undefined) return `${escapeHtml(name)} (${Math.round(rating)})`;
+  const d = Math.round(delta);
+  return `${escapeHtml(name)} (${Math.round(rating + delta)} ${d >= 0 ? "+" : "−"}${Math.abs(d)})`;
+}
+
 export function cardText(game: GameRow): string {
+  const showRatings = game.rated === 1;
+  const white = showRatings ? playerWithRating(game.white_name, game.white_rating_before, game.white_delta) : escapeHtml(game.white_name);
+  const black = showRatings ? playerWithRating(game.black_name, game.black_rating_before, game.black_delta) : escapeHtml(game.black_name);
   const lines = [
     "♟ <b>Шахова партія</b>",
-    `⚪ ${escapeHtml(game.white_name)}  —  ⚫ ${escapeHtml(game.black_name)}`,
-    `⏱ ${timeControlLabel(game.per_move_secs)}`,
+    `⚪ ${white}  —  ⚫ ${black}`,
+    `⏱ ${timeControlLabel(game.per_move_secs)} · ${game.rated === 1 ? "🏆 рейтингова" : "🤝 товариська"}`,
     "",
   ];
   const last = lastMoveText(game);
@@ -156,7 +167,11 @@ export function privateMessage(game: GameRow, recipient: number, event: ChessEve
   const deadline = game.turn_deadline ? `\n⏳ Хід до ${formatDeadline(game.turn_deadline)} (Київ)` : "";
   if (game.status === "finished") {
     const label = TERMINATION_LABELS[game.termination ?? ""] ?? "";
-    return { text: `♟ ${outcomeFor(game, recipient)} у партії проти <b>${opponent}</b>${where(game)}\n${label}`, button: "🔍 Переглянути партію" };
+    const delta = recipient === game.white_id ? game.white_delta : game.black_delta;
+    const before = recipient === game.white_id ? game.white_rating_before : game.black_rating_before;
+    const ratingLine = game.rated === 1 && delta !== null && before !== null
+      ? `\nРейтинг: ${Math.round(before + delta)} (${Math.round(delta) >= 0 ? "+" : "−"}${Math.abs(Math.round(delta))})` : "";
+    return { text: `♟ ${outcomeFor(game, recipient)} у партії проти <b>${opponent}</b>${where(game)}\n${label}${ratingLine}`, button: "🔍 Переглянути партію" };
   }
   if (event === "move") {
     const last = lastMoveText(game);
