@@ -42,6 +42,8 @@ export const CHESS_PAGE = `<!doctype html>
     --danger: var(--tg-theme-destructive-text-color, #e53935);
   }
   * { box-sizing: border-box; }
+  /* The hidden attribute must win over display rules such as .row { display: flex }. */
+  [hidden] { display: none !important; }
   body { margin: 0; padding: 12px; background: var(--bg); color: var(--text);
          font: 15px/1.4 -apple-system, system-ui, "Segoe UI", Roboto, sans-serif;
          -webkit-user-select: none; user-select: none; }
