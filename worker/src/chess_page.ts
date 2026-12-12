@@ -105,7 +105,11 @@ export const CHESS_PAGE = `<!doctype html>
   .player.turn { box-shadow: inset 0 0 0 2px var(--accent); }
   #board-box { position: relative; width: 100%; aspect-ratio: 1; margin: 8px 0; }
   #board { width: 100%; height: 100%; }
-  #status { text-align: center; min-height: 22px; margin: 8px 0; font-weight: 600; }
+  #status { text-align: center; min-height: 22px; margin: 6px 0; font-weight: 600; }
+  #nav button { padding: 7px 4px; }
+  /* Live game: one scrolling line of moves so the action buttons stay on screen. */
+  #moves.line { white-space: nowrap; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
+  #moves.line::-webkit-scrollbar { display: none; }
   #status.hint { color: var(--hint); font-weight: 400; }
   #clock { text-align: center; color: var(--hint); font-size: 14px; margin: -4px 0 8px; font-variant-numeric: tabular-nums; }
   #clock.low { color: var(--danger); font-weight: 600; }
@@ -181,16 +185,18 @@ export const CHESS_PAGE = `<!doctype html>
     <div id="draw-text"></div>
     <div class="row" id="draw-actions"><button class="primary" id="draw-accept">Прийняти</button><button id="draw-decline">Відхилити</button></div>
   </div>
-  <div class="row">
+  <div class="row" id="nav">
     <button id="first">⏮</button><button id="prev">◀</button><button id="next">▶</button><button id="last">⏭</button><button id="flip">🔄</button>
   </div>
   <div id="moves"></div>
   <div class="row" id="actions">
+    <button id="hint" hidden>💡 Підказка</button>
     <button id="abort">🚫 Скасувати</button>
     <button id="offer-draw">🤝 Нічия</button>
     <button class="danger" id="resign">🏳️ Здатися</button>
+    <button id="analyse" hidden>🔍 Аналіз</button>
+    <button id="pgn">📋 Копіювати PGN</button>
   </div>
-  <div class="row"><button id="hint" hidden>💡 Підказка</button><button id="analyse" hidden>🔍 Аналіз</button><button id="pgn">📋 PGN</button></div>
 </template>
 
 <script type="module">
@@ -651,7 +657,7 @@ export const CHESS_PAGE = `<!doctype html>
       box.append(m);
     });
     const cur = box.querySelector(".cur");
-    if (cur) cur.scrollIntoView({ block: "nearest" });
+    if (cur) cur.scrollIntoView({ block: "nearest", inline: "nearest" });
   }
   function renderDrawOffer() {
     const box = document.getElementById("draw-offer");
@@ -696,11 +702,13 @@ export const CHESS_PAGE = `<!doctype html>
     renderDrawOffer();
     renderBoard();
     const active = game.status === "active" && Boolean(game.you);
-    document.getElementById("actions").hidden = !active;
-    document.getElementById("abort").hidden = !game.can_abort;
+    document.getElementById("moves").classList.toggle("line", active);
+    document.getElementById("resign").hidden = !active;
+    document.getElementById("pgn").hidden = active;
+    document.getElementById("abort").hidden = !active || !game.can_abort;
     document.getElementById("abort").disabled = busy;
     document.getElementById("offer-draw").disabled = busy || Boolean(game.draw_offer_by);
-    document.getElementById("offer-draw").hidden = game.mode === "bot";
+    document.getElementById("offer-draw").hidden = !active || game.mode === "bot";
     document.getElementById("resign").disabled = busy;
     document.getElementById("first").disabled = viewPly === 0;
     document.getElementById("prev").disabled = viewPly === 0;
@@ -975,7 +983,7 @@ export const CHESS_PAGE = `<!doctype html>
     const pgn = chess.pgn();
     const copied = navigator.clipboard ? navigator.clipboard.writeText(pgn).then(() => true, () => false) : Promise.resolve(false);
     copied.then((ok) => {
-      if (ok) { haptic("success"); alertMsg("PGN скопійовано"); return; }
+      if (ok) { haptic("success"); alertMsg("Запис партії (PGN) скопійовано. Його можна вставити в Lichess або Chess.com для аналізу."); return; }
       const overlay = el("div");
       overlay.id = "pgn-box";
       const box = el("div", "box");
