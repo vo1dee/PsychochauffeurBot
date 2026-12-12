@@ -20,6 +20,7 @@ export const TERMINATION_LABELS: Record<string, string> = {
 };
 
 type Markup = { inline_keyboard: { text: string; url: string }[][] };
+type PrivateButton = { text: string; url: string } | { text: string; web_app: { url: string } };
 
 export function escapeHtml(text: string): string {
   return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -134,6 +135,26 @@ export async function botApi(token: string, method: string, payload: Record<stri
   return `Telegram returned ${response.status}: ${detail.slice(0, 200)}`;
 }
 
+// Posts a new card in the game's chat (a rematch), as a reply to `replyTo` so it lands in the same
+// forum topic. Returns the new message id, or null if Telegram refused.
+export async function postCard(token: string, game: GameRow, replyTo: number | null): Promise<number | null> {
+  const response = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      chat_id: game.chat_id, text: cardText(game), parse_mode: "HTML", reply_markup: cardMarkup(game),
+      link_preview_options: { is_disabled: true },
+      reply_parameters: replyTo ? { message_id: replyTo, allow_sending_without_reply: true } : undefined,
+    }),
+  }).catch(() => null);
+  if (!response || !response.ok) {
+    console.error(`chess ${game.id}: rematch card failed: ${response ? (await response.text()).slice(0, 200) : "network"}`);
+    return null;
+  }
+  const data = (await response.json()) as { result?: { message_id?: number } };
+  return data.result?.message_id ?? null;
+}
+
 // Edits the card; returns an error description, or null when the card is up to date.
 export async function updateCard(token: string, game: GameRow): Promise<string | null> {
   if (!game.card_message_id) return null;
@@ -145,7 +166,8 @@ export async function updateCard(token: string, game: GameRow): Promise<string |
 
 // ── Private messages ─────────────────────────────────────────────────────────
 
-export type ChessEvent = "move" | "resign" | "draw_offer" | "draw_decline" | "draw_accept" | "abort" | "timeout" | "reminder" | "start";
+export type ChessEvent = "move" | "resign" | "draw_offer" | "draw_decline" | "draw_accept" | "abort" | "timeout" | "reminder" | "start"
+  | "rematch_offer" | "rematch_decline" | "rematch";
 
 function opponentOf(game: GameRow, userId: number): { id: number; name: string } {
   return userId === game.white_id ? { id: game.black_id, name: game.black_name } : { id: game.white_id, name: game.white_name };
@@ -166,6 +188,16 @@ function outcomeFor(game: GameRow, userId: number): string {
 export function privateMessage(game: GameRow, recipient: number, event: ChessEvent): { text: string; button: string } | null {
   const opponent = escapeHtml(opponentOf(game, recipient).name);
   const deadline = game.turn_deadline ? `\n⏳ Хід до ${formatDeadline(game.turn_deadline)} (Київ)` : "";
+  if (event === "rematch_offer") return { text: `🔁 <b>${opponent}</b> пропонує реванш${where(game)}`, button: "Відповісти" };
+  if (event === "rematch_decline") return { text: `🔁 <b>${opponent}</b> відмовився(-лась) від реваншу${where(game)}.`, button: "🔍 Переглянути партію" };
+  if (event === "rematch") {
+    const you = recipient === game.white_id ? "⚪ білими" : "⚫ чорними";
+    const yourTurn = turnOf(game.fen) === (recipient === game.white_id ? "w" : "b");
+    return {
+      text: `🔁 Реванш з <b>${opponent}</b>${where(game)}! Ти граєш ${you}.\n${yourTurn ? "Твій хід!" : "Перший хід за суперником."}${yourTurn ? deadline : ""}`,
+      button: yourTurn ? "♟ Зробити хід" : "♟ Відкрити дошку",
+    };
+  }
   if (game.status === "finished") {
     const label = TERMINATION_LABELS[game.termination ?? ""] ?? "";
     const delta = recipient === game.white_id ? game.white_delta : game.black_delta;
@@ -196,13 +228,21 @@ export function privateMessage(game: GameRow, recipient: number, event: ChessEve
   return null;
 }
 
-export async function sendPrivate(token: string, game: GameRow, recipient: number, event: ChessEvent): Promise<void> {
+// A web_app button opens the board without the Mini App terms dialog Telegram shows for t.me
+// direct links; those are only allowed in private chats, so group cards keep the t.me link.
+export function privateButton(game: GameRow, text: string, pageUrl?: string): PrivateButton | null {
+  if (pageUrl) return { text, web_app: { url: `${pageUrl}?game=${game.id}` } };
+  const link = boardLink(game);
+  return link ? { text, url: link } : null;
+}
+
+export async function sendPrivate(token: string, game: GameRow, recipient: number, event: ChessEvent, pageUrl?: string): Promise<void> {
   const message = privateMessage(game, recipient, event);
   if (!message) return;
-  const link = boardLink(game);
+  const button = privateButton(game, message.button, pageUrl);
   const error = await botApi(token, "sendMessage", {
     chat_id: recipient, text: message.text, parse_mode: "HTML", link_preview_options: { is_disabled: true },
-    reply_markup: link ? { inline_keyboard: [[{ text: message.button, url: link }]] } : undefined,
+    reply_markup: button ? { inline_keyboard: [[button]] } : undefined,
   });
   // 403: the player never started the bot (or blocked it); the group card still shows the turn.
   if (error && !error.includes(" 403")) console.error(`chess ${game.id}: private message to ${recipient} failed: ${error}`);
@@ -210,13 +250,13 @@ export async function sendPrivate(token: string, game: GameRow, recipient: numbe
 
 // Who hears about an event: the other player after an action, both players on a timeout.
 export function recipients(game: GameRow, event: ChessEvent, actorId: number | null): number[] {
-  if (event === "timeout" || event === "start") return [game.white_id, game.black_id];
+  if (event === "timeout" || event === "start" || event === "rematch") return [game.white_id, game.black_id];
   if (event === "reminder") return [turnOf(game.fen) === "w" ? game.white_id : game.black_id];
   if (actorId === null) return [];
   return [opponentOf(game, actorId).id];
 }
 
-export async function announce(token: string, game: GameRow, event: ChessEvent, actorId: number | null): Promise<void> {
+export async function announce(token: string, game: GameRow, event: ChessEvent, actorId: number | null, pageUrl?: string): Promise<void> {
   // Bot games are played in the open Mini App: no card, nobody to notify.
   if (game.mode === "bot") return;
   const tasks: Promise<unknown>[] = [];
@@ -225,6 +265,11 @@ export async function announce(token: string, game: GameRow, event: ChessEvent, 
       if (error) console.error(`chess ${game.id}: card update failed: ${error}`);
     }));
   }
-  for (const recipient of recipients(game, event, actorId).filter((id) => id > 0)) tasks.push(sendPrivate(token, game, recipient, event));
+  for (const recipient of recipients(game, event, actorId).filter((id) => id > 0)) tasks.push(sendPrivate(token, game, recipient, event, pageUrl));
   await Promise.all(tasks);
+}
+
+// Private messages only (no card edit): rematch offers and refusals.
+export async function announcePrivate(token: string, game: GameRow, event: ChessEvent, actorId: number | null, pageUrl?: string): Promise<void> {
+  await Promise.all(recipients(game, event, actorId).filter((id) => id > 0).map((id) => sendPrivate(token, game, id, event, pageUrl)));
 }

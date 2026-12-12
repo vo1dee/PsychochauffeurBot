@@ -6,7 +6,7 @@ whenever they open the board, and the game's card in the chat shows whose turn i
 
 Done: challenges in groups (step 1); time per move, timeouts and private notifications (step 2);
 ratings, profiles, history and a one-window Mini App (step 3); games against the bot and random
-opponents from any chat (step 4).
+opponents from any chat (step 4); rematch, analysis and hints (step 5).
 
 ## How it works
 
@@ -75,6 +75,11 @@ and Telegram's back button walks back through them.
 Entry points: `startapp=<game_id>` (a game card), `startapp=p_<user_id>` (a profile; `p_0` = your
 own), nothing (the games tab). Inside the app: `/chess?game=<id>`, `?profile=<id>`, `?tab=games|profile`.
 
+Private chats use `web_app` buttons that open the page URL directly (`/chess?game=…` etc.), so
+Telegram skips the Mini App terms dialog it shows for t.me direct links. Groups can't have
+`web_app` buttons and keep the `startapp` links. The page URL is `CHESS_APP_URL` on the bot (default
+`<D1_API_URL>/chess`) and `CHESS_PAGE_URL` on the worker (default: the request's https origin + `/chess`).
+
 ## Playing the bot
 
 "🤖 Гра з ботом" (in `/chess`, in the private chat, or "Нова гра" on the games tab) opens the
@@ -107,6 +112,24 @@ queue (`chess_queue`) shared by all chats.
   private message ("🌍 Знайдено суперника…") with a button to the board, so you must have pressed
   Start in the bot's private chat. Moves, reminders and results go to private messages as usual.
 - Random games don't appear in any group's `/chess top`, but they change the global rating.
+
+## Rematch, analysis, hints
+
+- **Rematch** (finished games between people): "🔁 Реванш" on the board. The opponent gets a private
+  message and sees Accept/Decline on the board; if both offer, the game starts. The new game keeps the
+  chat, time per move and rated/casual setting, with colours swapped (`rematch_of` / `rematch_game_id`).
+  A group game gets a new card posted as a reply to the old one, so it lands in the same forum topic.
+  One rematch per game; the finished board then has "▶ До реваншу". Finished boards keep polling
+  while a rematch is possible. Bot games instead offer "🔁 Ще раз" (a new bot game, colours swapped).
+- **Analysis** (finished games, anyone who can open them): "🔍 Аналіз" runs the in-browser Stockfish
+  on every position (depth 12, ≤ 0.4 s each, so roughly 10–30 s per game) and shows:
+  - an evaluation bar and the engine's best move as a green arrow for the position on the board;
+  - marks in the move list by how much the move lowered the mover's winning chances
+    (lichess's win% formula): ≥ 10 points "?!" inaccuracy, ≥ 20 "?" mistake, ≥ 30 "??" blunder,
+    with "Краще було …";
+  - each player's accuracy (lichess-style, from the same win% drops) and mark counts.
+  Results are kept in memory for the open window only. Only finished games: no help mid-game.
+- **Hints** (bot games only): "💡 Підказка" draws the engine's best move as a blue arrow.
 
 ## Finding your games
 

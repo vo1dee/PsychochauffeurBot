@@ -16,8 +16,8 @@
 import { Chess } from "chess.js";
 import { CHESS_PAGE } from "./chess_page";
 import { applyPendingRatings, currentRatings, history as gameHistory, leaderboard, profile } from "./chess_ratings";
-import { BOT_ID, botColor, cancelSeek, createBotGame, expireQueue, queueStatus, seek } from "./chess_modes";
-import { announce, type ChessEvent, TERMINATION_LABELS, timeControlLabel, turnOf, updateCard } from "./chess_telegram";
+import { BOT_ID, botColor, cancelSeek, createBotGame, expireQueue, queueStatus, rematch, seek } from "./chess_modes";
+import { announce, announcePrivate, type ChessEvent, TERMINATION_LABELS, timeControlLabel, turnOf, updateCard } from "./chess_telegram";
 import { authenticate, type WebAppEnv } from "./webapp";
 
 type Color = "w" | "b";
@@ -51,6 +51,9 @@ export interface GameRow {
   rating_applied: number;
   mode: "chat" | "random" | "bot";
   bot_level: number | null;
+  rematch_offer_by: number | null;
+  rematch_game_id: string | null;  // 'pending' while being created
+  rematch_of: string | null;
   created_at: string;
   updated_at: string;
   finished_at: string | null;
@@ -169,7 +172,7 @@ export async function createGame(db: D1Database, body: Record<string, unknown>, 
     status: "active", result: null, termination: null, fen: new Chess().fen(), ply: 0, last_san: null, draw_offer_by: null,
     per_move_secs: perMoveSecs, turn_deadline: deadlineAfter(now, perMoveSecs), reminder_sent: 0,
     rated: rated ? 1 : 0, white_rating_before: ratings.white, black_rating_before: ratings.black, white_delta: null, black_delta: null,
-    rating_applied: 0, mode: "chat", bot_level: null, created_at: iso, updated_at: iso, finished_at: null,
+    rating_applied: 0, mode: "chat", bot_level: null, rematch_offer_by: null, rematch_game_id: null, rematch_of: null, created_at: iso, updated_at: iso, finished_at: null,
   };
   await db.prepare(`INSERT INTO chess_games (id, chat_id, chat_title, card_message_id, app_link, white_id, black_id, white_name, black_name, fen,
     per_move_secs, turn_deadline, rated, white_rating_before, black_rating_before, created_at, updated_at)
@@ -294,6 +297,8 @@ export async function gameView(db: D1Database, game: GameRow, userId: number) {
     mode: game.mode ?? "chat",
     bot_level: game.bot_level ?? null,
     bot_color: botColor(game),
+    rematch_offer_by: game.rematch_offer_by ?? null,
+    rematch_game_id: game.rematch_game_id && game.rematch_game_id !== "pending" ? game.rematch_game_id : null,
     status: game.status,
     result: game.result,
     termination: game.termination,
@@ -407,7 +412,7 @@ export async function runChessClock(env: WebAppEnv): Promise<{ timeouts: number;
     timeouts++;
     await applyPendingRatings(db);
     const finished = await loadGame(db, game.id);
-    if (finished && token) await announce(token, finished, "timeout", null);
+    if (finished && token) await announce(token, finished, "timeout", null, env.CHESS_PAGE_URL);
   }
 
   const due = await db.prepare(`SELECT * FROM chess_games WHERE status = 'active' AND per_move_secs IS NOT NULL AND reminder_sent = 0
@@ -418,7 +423,7 @@ export async function runChessClock(env: WebAppEnv): Promise<{ timeouts: number;
       .bind(game.id, game.ply).run();
     if (!claimed.meta.changes) continue;
     reminders++;
-    if (token) await announce(token, game, "reminder", null);
+    if (token) await announce(token, game, "reminder", null, env.CHESS_PAGE_URL);
   }
   // Also rates games from before ratings existed (the first run after the upgrade) and any game
   // whose rating did not get applied when it ended.
@@ -447,7 +452,7 @@ export async function chessBotOperation(path: string, body: Record<string, unkno
   if (path === "/v1/chess/seek") {
     const userId = positiveInteger(body.user_id, "user_id");
     const result = await seek(env.DATA_DB, userId, typeof body.name === "string" ? body.name : "");
-    if (result.status === "matched" && env.TELEGRAM_BOT_TOKEN) await announce(env.TELEGRAM_BOT_TOKEN, result.game, "start", userId);
+    if (result.status === "matched" && env.TELEGRAM_BOT_TOKEN) await announce(env.TELEGRAM_BOT_TOKEN, result.game, "start", userId, env.CHESS_PAGE_URL);
     return result.status === "matched" ? { status: "matched", game: summarize(result.game, userId) } : result;
   }
   if (path === "/v1/chess/seek/cancel") return { cancelled: await cancelSeek(env.DATA_DB, positiveInteger(body.user_id, "user_id")) };
@@ -464,7 +469,7 @@ function json(body: unknown, status = 200): Response {
 }
 
 const API_PATHS = new Set(["/chess/api/game", "/chess/api/move", "/chess/api/resign", "/chess/api/draw", "/chess/api/abort", "/chess/api/games",
-  "/chess/api/profile", "/chess/api/history", "/chess/api/bot/new", "/chess/api/seek", "/chess/api/seek/cancel"]);
+  "/chess/api/profile", "/chess/api/history", "/chess/api/bot/new", "/chess/api/seek", "/chess/api/seek/cancel", "/chess/api/rematch"]);
 
 // Stockfish 10 (GPL-3.0, stockfish.js on npm), proxied from jsDelivr so the page can start it as a
 // same-origin Web Worker (browsers refuse cross-origin worker scripts) and it finds its .wasm next to it.
@@ -487,7 +492,7 @@ async function engineFile(name: string): Promise<Response> {
 }
 
 function announceStart(env: WebAppEnv, ctx: ExecutionContext, game: GameRow, actorId: number): void {
-  if (env.TELEGRAM_BOT_TOKEN) ctx.waitUntil(announce(env.TELEGRAM_BOT_TOKEN, game, "start", actorId));
+  if (env.TELEGRAM_BOT_TOKEN) ctx.waitUntil(announce(env.TELEGRAM_BOT_TOKEN, game, "start", actorId, env.CHESS_PAGE_URL));
 }
 
 // Returns a Response for /chess routes, or null so the caller handles the request.
@@ -544,7 +549,7 @@ export async function handleChess(request: Request, env: WebAppEnv, ctx: Executi
 
   const token = env.TELEGRAM_BOT_TOKEN;
   const announceLater = (current: GameRow, event: ChessEvent, actorId: number | null) => {
-    if (token) ctx.waitUntil(announce(token, current, event, actorId));
+    if (token) ctx.waitUntil(announce(token, current, event, actorId, env.CHESS_PAGE_URL));
   };
 
   // A game opened after its deadline is settled now rather than at the next clock run.
@@ -574,6 +579,11 @@ export async function handleChess(request: Request, env: WebAppEnv, ctx: Executi
     } else if (path === "/chess/api/abort") {
       await abort(env.DATA_DB, game, user.id);
       event = "abort";
+    } else if (path === "/chess/api/rematch") {
+      const result = await rematch(env.DATA_DB, token, game, user.id, body.action);
+      if (result.newGame) announceLater(result.newGame, "rematch", user.id);
+      else if (token) ctx.waitUntil(announcePrivate(token, result.game, result.event, user.id, env.CHESS_PAGE_URL));
+      return json({ ok: true, game: await gameView(env.DATA_DB, result.game, user.id), new_game_id: result.newGame?.id ?? null });
     }
   } catch (error) {
     if (error instanceof ChessError) return json({ ok: false, reason: error.message }, error.status);

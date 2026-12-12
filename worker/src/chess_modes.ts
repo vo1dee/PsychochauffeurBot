@@ -9,7 +9,7 @@
 import type { GameRow } from "./chess";
 import { ChessError, createGame, loadGame } from "./chess";
 import { loadPlayer } from "./chess_ratings";
-import { botApi, escapeHtml } from "./chess_telegram";
+import { botApi, type ChessEvent, escapeHtml, postCard } from "./chess_telegram";
 import { DEFAULT_RATING } from "./glicko";
 
 export const BOT_ID = 0;
@@ -131,4 +131,56 @@ export async function expireQueue(db: D1Database, token: string | undefined): Pr
     }
   }
   return count;
+}
+
+// ── Rematch ──────────────────────────────────────────────────────────────────
+
+export type RematchResult = { event: ChessEvent; game: GameRow; newGame: GameRow | null };
+
+// offer / accept / decline a rematch of a finished game between two people. Accepting starts a game
+// with the same settings and colours swapped; a group game gets a new card in the same chat/topic.
+export async function rematch(db: D1Database, token: string | undefined, game: GameRow, userId: number, action: unknown): Promise<RematchResult> {
+  const color = userId === game.white_id ? "w" : userId === game.black_id ? "b" : null;
+  if (!color) throw new ChessError("Ви не граєте в цій партії", 403);
+  if (game.mode === "bot") throw new ChessError("Реванш з ботом — просто почни нову партію", 400);
+  if (game.status !== "finished") throw new ChessError("Партія ще триває", 409);
+  if (game.rematch_game_id) throw new ChessError("Реванш уже зіграно", 409);
+  const opponentId = color === "w" ? game.black_id : game.white_id;
+  const now = new Date().toISOString();
+  if (action === "offer") {
+    if (game.rematch_offer_by === opponentId) return rematch(db, token, game, userId, "accept");
+    const update = await db.prepare("UPDATE chess_games SET rematch_offer_by = ?, updated_at = ? WHERE id = ? AND rematch_offer_by IS NULL AND rematch_game_id IS NULL")
+      .bind(userId, now, game.id).run();
+    if (!update.meta.changes) throw new ChessError("Реванш уже запропоновано", 409);
+    return { event: "rematch_offer", game: (await loadGame(db, game.id)) ?? game, newGame: null };
+  }
+  if (action === "decline") {
+    const update = await db.prepare("UPDATE chess_games SET rematch_offer_by = NULL, updated_at = ? WHERE id = ? AND rematch_offer_by = ? AND rematch_game_id IS NULL")
+      .bind(now, game.id, opponentId).run();
+    if (!update.meta.changes) throw new ChessError("Пропозиція вже неактуальна", 409);
+    return { event: "rematch_decline", game: (await loadGame(db, game.id)) ?? game, newGame: null };
+  }
+  if (action !== "accept") throw new ChessError("action must be offer, accept or decline");
+  // Claim the offer first so two accepts cannot start two games.
+  const claim = await db.prepare("UPDATE chess_games SET rematch_game_id = 'pending', updated_at = ? WHERE id = ? AND rematch_offer_by = ? AND rematch_game_id IS NULL")
+    .bind(now, game.id, opponentId).run();
+  if (!claim.meta.changes) throw new ChessError("Пропозиція вже неактуальна", 409);
+  let created: GameRow;
+  try {
+    created = await createGame(db, {
+      chat_id: game.chat_id, chat_title: game.chat_title, app_link: game.app_link,
+      white_id: game.black_id, black_id: game.white_id, white_name: game.black_name, black_name: game.white_name,
+      per_move_secs: game.per_move_secs, rated: game.rated === 1,
+    });
+  } catch (error) {
+    await db.prepare("UPDATE chess_games SET rematch_game_id = NULL WHERE id = ?").bind(game.id).run();
+    throw error;
+  }
+  let cardId: number | null = null;
+  if (game.mode === "chat" && game.chat_id && token) cardId = await postCard(token, created, game.card_message_id);
+  await db.batch([
+    db.prepare("UPDATE chess_games SET mode = ?, rematch_of = ?, card_message_id = ? WHERE id = ?").bind(game.mode, game.id, cardId, created.id),
+    db.prepare("UPDATE chess_games SET rematch_game_id = ? WHERE id = ?").bind(created.id, game.id),
+  ]);
+  return { event: "rematch", game: (await loadGame(db, game.id)) ?? game, newGame: (await loadGame(db, created.id)) ?? created };
 }

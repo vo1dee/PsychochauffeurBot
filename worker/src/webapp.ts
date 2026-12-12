@@ -7,6 +7,9 @@ import { getLocation, HOME_CHAT_ID, normalizeCity, setLocation } from "./locatio
 export interface WebAppEnv {
   DATA_DB: D1Database;
   TELEGRAM_BOT_TOKEN?: string;
+  // The chess board page (https://<worker>/chess), for web_app buttons in private messages.
+  // Optional var; the fetch handler fills it from the request's origin when unset.
+  CHESS_PAGE_URL?: string;
 }
 
 const INIT_DATA_MAX_AGE_SECONDS = 24 * 60 * 60;

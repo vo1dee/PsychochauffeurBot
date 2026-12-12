@@ -149,8 +149,16 @@ async function dataOperation(path: string, body: JsonRecord, db: D1Database): Pr
   throw new Error("Unknown data operation");
 }
 
+// Telegram accepts only https web_app URLs, so a local (http) worker keeps the t.me links.
+function withChessPageUrl(request: Request, env: Env): Env {
+  if (env.CHESS_PAGE_URL) return env;
+  const url = new URL(request.url);
+  return url.protocol === "https:" ? { ...env, CHESS_PAGE_URL: `${url.origin}/chess` } : env;
+}
+
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    env = withChessPageUrl(request, env);
     const chess = await handleChess(request, env, ctx);
     if (chess) return chess;
     const webApp = await handleWebApp(request, env);
