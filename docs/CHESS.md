@@ -5,8 +5,8 @@ the game is played on a board in a Telegram Mini App. Games are asynchronous: ea
 whenever they open the board, and the game's card in the chat shows whose turn it is.
 
 Done: challenges in groups (step 1); time per move, timeouts and private notifications (step 2);
-ratings, profiles, history and a one-window Mini App (step 3).
-Planned: random opponents, playing against the bot.
+ratings, profiles, history and a one-window Mini App (step 3); games against the bot and random
+opponents from any chat (step 4).
 
 ## How it works
 
@@ -74,6 +74,39 @@ and Telegram's back button walks back through them.
 
 Entry points: `startapp=<game_id>` (a game card), `startapp=p_<user_id>` (a profile; `p_0` = your
 own), nothing (the games tab). Inside the app: `/chess?game=<id>`, `?profile=<id>`, `?tab=games|profile`.
+
+## Playing the bot
+
+"🤖 Гра з ботом" (in `/chess`, in the private chat, or "Нова гра" on the games tab) opens the
+Mini App's new-game screen: pick a level 1–8 and a colour.
+
+- The engine is **Stockfish 10** (`stockfish.js` 10.0.2 on npm, GPL-3.0, ~650 KB) running in a Web
+  Worker in the player's browser. Cloudflare's free plan gives a request ~10 ms of CPU, far too
+  little for an engine on the worker. The worker only serves the two files from jsDelivr at
+  `/chess/engine/stockfish.wasm.js` and `/chess/engine/stockfish.wasm`, because browsers start
+  workers only from the page's own origin (and the build finds its `.wasm` next to its script).
+  The newer `stockfish` package is over jsDelivr's 150 MB package limit.
+- Levels set Stockfish's Skill Level, search depth and time; levels 1–4 also play a random legal
+  move now and then (50% / 30% / 15% / 5%). Level 8 is full strength at depth 18.
+- The bot's side has user id 0 (`BOT_ID`); the browser posts its moves with `as_bot: true`, which the
+  worker accepts only from the human player of that bot game. A player could fake the bot's moves,
+  so bot games are **casual** (no rating), have no time limit, no group card and no messages, and
+  are left out of profile stats (they still show in the history). No draw offers; resign or abort.
+  At most 3 active bot games per player. If the engine can't load, the bot takes the best capture
+  or a random move.
+
+## Random opponents from any chat
+
+"🌍 Випадковий суперник" (in `/chess` in a group or private, or on the games tab) puts you in a
+queue (`chess_queue`) shared by all chats.
+
+- You are paired with the waiting player closest in rating whose window covers you: ±150, plus 50
+  per hour they have waited, at most ±600. Nobody suitable: you wait up to 24 hours, then the bot
+  tells you privately that nobody was found. "Скасувати пошук" leaves the queue.
+- Random games are **rated**, 1 day per move, colours at random, no group card. Both players get a
+  private message ("🌍 Знайдено суперника…") with a button to the board, so you must have pressed
+  Start in the bot's private chat. Moves, reminders and results go to private messages as usual.
+- Random games don't appear in any group's `/chess top`, but they change the global rating.
 
 ## Finding your games
 

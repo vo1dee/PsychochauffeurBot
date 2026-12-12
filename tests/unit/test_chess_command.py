@@ -83,7 +83,7 @@ async def test_private_chat_points_to_groups(d1_client) -> None:
     update = _command_update(ChatType.PRIVATE)
     with patch.dict("os.environ", ENV):
         await chess_command(update, _context())
-    assert "групах" in update.message.reply_text.call_args.args[0]
+    assert "Зіграй з ботом" in update.message.reply_text.call_args.args[0]
 
 
 @pytest.mark.asyncio
@@ -100,7 +100,7 @@ async def test_menu_offers_picker_and_open_challenge(d1_client) -> None:
     with patch.dict("os.environ", ENV):
         await chess_command(update, _context())
     data = _callbacks(update.message.reply_text.call_args.kwargs["reply_markup"])
-    assert data == [f"ch:p:{OWNER}:0", f"ch:t:{OWNER}:0", f"ch:k:{OWNER}", f"ch:x:{OWNER}"]
+    assert data == [f"ch:p:{OWNER}:0", f"ch:t:{OWNER}:0", f"ch:r:{OWNER}", f"ch:k:{OWNER}", f"ch:x:{OWNER}"]
 
 
 @pytest.mark.asyncio
@@ -364,7 +364,7 @@ async def test_menu_still_works_when_the_worker_fails(d1_client) -> None:
     with patch.dict("os.environ", ENV):
         await chess_command(update, _context())
     data = _callbacks(update.message.reply_text.call_args.kwargs["reply_markup"])
-    assert data == [f"ch:p:{OWNER}:0", f"ch:t:{OWNER}:0", f"ch:k:{OWNER}", f"ch:x:{OWNER}"]
+    assert data == [f"ch:p:{OWNER}:0", f"ch:t:{OWNER}:0", f"ch:r:{OWNER}", f"ch:k:{OWNER}", f"ch:x:{OWNER}"]
 
 
 @pytest.mark.asyncio
@@ -376,7 +376,9 @@ async def test_private_chat_lists_all_games(d1_client) -> None:
     d1_client.list_chess_games.assert_awaited_once_with(OWNER, None)
     rows = update.message.reply_text.call_args.kwargs["reply_markup"].inline_keyboard
     assert "G" in rows[0][0].text  # the group is named in private
-    assert rows[-1][0].url == "https://t.me/TestBot/chess"  # the full list in the Mini App
+    urls = [b.url for row in rows for b in row if b.url]
+    assert "https://t.me/TestBot/chess" in urls  # the full list in the Mini App
+    assert "https://t.me/TestBot/chess?startapp=new" in urls  # play the bot
 
 
 def test_time_left_labels() -> None:
@@ -467,3 +469,57 @@ async def test_top_command(d1_client) -> None:
         await chess_command(update, _context(args=["top"]))
     d1_client.chess_top.assert_awaited_once_with(CHAT)
     assert "🥇 Аня — <b>1624?</b>" in update.message.reply_text.call_args.args[0]
+
+
+# ── Bot games and random opponents ───────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_menu_links_to_bot_games() -> None:
+    with patch.dict("os.environ", ENV):
+        markup = chess.menu_markup(OWNER, "TestBot")
+    urls = [b.url for row in markup.inline_keyboard for b in row if b.url]
+    assert "https://t.me/TestBot/chess?startapp=new" in urls
+
+
+@pytest.mark.asyncio
+async def test_random_opponent_waiting(d1_client) -> None:
+    d1_client.chess_seek = AsyncMock(return_value={"status": "waiting", "since": "x", "expires_at": "y", "waiting": 0})
+    update = _callback_update(f"ch:r:{OWNER}", presser=OWNER)
+    with patch.dict("os.environ", ENV):
+        await handle_chess_callback(update, _context())
+    d1_client.chess_seek.assert_awaited_once()
+    kwargs = update.callback_query.message.edit_text.call_args
+    assert "Шукаю суперника" in kwargs.args[0]
+    assert _callbacks(kwargs.kwargs["reply_markup"]) == [f"ch:q:{OWNER}"]
+
+
+@pytest.mark.asyncio
+async def test_random_opponent_matched(d1_client) -> None:
+    d1_client.chess_seek = AsyncMock(
+        return_value={"status": "matched", "game": {"id": "abcdef0123456789", "opponent_name": "Zed <x>"}}
+    )
+    update = _callback_update(f"ch:r:{OWNER}", presser=OWNER)
+    with patch.dict("os.environ", ENV):
+        await handle_chess_callback(update, _context())
+    call = update.callback_query.message.edit_text.call_args
+    assert "Zed &lt;x&gt;" in call.args[0]
+    assert call.kwargs["reply_markup"].inline_keyboard[0][0].url.endswith("startapp=abcdef0123456789")
+
+
+@pytest.mark.asyncio
+async def test_cancel_search(d1_client) -> None:
+    d1_client.chess_cancel_seek = AsyncMock(return_value={"cancelled": True})
+    update = _callback_update(f"ch:q:{OWNER}", presser=OWNER)
+    with patch.dict("os.environ", ENV):
+        await handle_chess_callback(update, _context())
+    d1_client.chess_cancel_seek.assert_awaited_once_with(OWNER)
+
+
+@pytest.mark.asyncio
+async def test_someone_else_cannot_search_from_your_menu(d1_client) -> None:
+    d1_client.chess_seek = AsyncMock()
+    update = _callback_update(f"ch:r:{OWNER}", presser=OTHER)
+    with patch.dict("os.environ", ENV):
+        await handle_chess_callback(update, _context())
+    d1_client.chess_seek.assert_not_awaited()

@@ -293,7 +293,7 @@ export async function verifyInitData(initData: string, botToken: string, nowSeco
   return { ok: true, user: user ? JSON.parse(user) : null };
 }
 
-type InitDataUser = { id: number };
+type InitDataUser = { id: number; first_name?: string; last_name?: string };
 
 async function readJson(request: Request): Promise<Record<string, unknown>> {
   const body: unknown = await request.json();
@@ -306,9 +306,13 @@ export async function authenticate(body: Record<string, unknown>, env: WebAppEnv
   if (!env.TELEGRAM_BOT_TOKEN) return Response.json({ ok: false, reason: "TELEGRAM_BOT_TOKEN secret is not set on the worker" }, { status: 503 });
   if (typeof body.initData !== "string") return Response.json({ ok: false, reason: "initData must be a string" }, { status: 400 });
   const result = await verifyInitData(body.initData, env.TELEGRAM_BOT_TOKEN);
-  const user = result.user as { id?: unknown } | null | undefined;
+  const user = result.user as { id?: unknown; first_name?: unknown; last_name?: unknown } | null | undefined;
   if (!result.ok || !user || typeof user.id !== "number") return Response.json({ ok: false, reason: result.reason ?? "user missing" }, { status: 401 });
-  return { id: user.id };
+  return {
+    id: user.id,
+    first_name: typeof user.first_name === "string" ? user.first_name : undefined,
+    last_name: typeof user.last_name === "string" ? user.last_name : undefined,
+  };
 }
 
 // Returns a Response for /webapp routes, or null so the caller handles the request.

@@ -231,6 +231,14 @@ class D1ApiClient:
         """Best-rated players who finished a rated game in this chat: {"players": [...]}."""
         return await self._post("/v1/chess/top", {"chat_id": chat_id})
 
+    async def chess_seek(self, user_id: int, name: str) -> dict[str, Any]:
+        """Find a random opponent from any chat: {"status": "matched", "game": {...}} or {"status": "waiting", ...}."""
+        return await self._post("/v1/chess/seek", {"user_id": user_id, "name": name})
+
+    async def chess_cancel_seek(self, user_id: int) -> dict[str, Any]:
+        """Leave the random-opponent queue: {"cancelled": bool}."""
+        return await self._post("/v1/chess/seek/cancel", {"user_id": user_id})
+
     async def run_chess_clock(self) -> dict[str, Any]:
         """End chess games whose time ran out and send reminders. Returns {"timeouts", "reminders"}."""
         return await self._post("/v1/chess/clock", {})

@@ -14,6 +14,8 @@ Ways in:
     /chess (as a reply)    challenge the author of that message
     /chess stats [@user]   rating and record (yours, or that user's)
     /chess top             the chat's leaderboard
+Also from the menu: a game against the bot (opens the Mini App's new-game screen) and a random
+opponent from any chat (queue on the worker, paired by rating; announced in private messages).
 
 Challenges are stateless: everything is in the callback data, so they survive restarts.
 Callback data (all under 64 bytes):
@@ -25,6 +27,8 @@ Callback data (all under 64 bytes):
     ch:a:<owner>:<target>:<w|b|r>:<days>:<rated>  accept a challenge (older cards lack <days> / <rated>:
                                                   no time limit / rated)
     ch:k:<owner>                    the chat's leaderboard
+    ch:r:<owner>                    look for a random opponent from any chat
+    ch:q:<owner>                    stop looking
     ch:d:<owner>:<target>           decline (target) / cancel (challenger)
     ch:x:<owner>                    close the menu
     ch:n                            no-op (label buttons)
@@ -92,11 +96,20 @@ def profile_link(bot_username: str, user_id: int = 0) -> str:
     return f"{_app_link(bot_username)}?startapp=p_{user_id}"
 
 
+def new_game_link(bot_username: str) -> str:
+    """Mini App link to the new-game screen (bot games are set up there)."""
+    return f"{_app_link(bot_username)}?startapp=new"
+
+
 def menu_markup(owner: int, bot_username: str | None = None) -> InlineKeyboardMarkup:
     rows = [
         [_button("👥 Викликати гравця", f"ch:p:{owner}:0")],
         [_button("📣 Відкритий виклик", f"ch:t:{owner}:0")],
     ]
+    other = [_button("🌍 Випадковий суперник", f"ch:r:{owner}")]
+    if bot_username:
+        other.insert(0, InlineKeyboardButton("🤖 Гра з ботом", url=new_game_link(bot_username)))
+    rows.append(other)
     extras = [_button("🏆 Топ чату", f"ch:k:{owner}")]
     if bot_username:
         extras.insert(0, InlineKeyboardButton("👤 Мій профіль", url=profile_link(bot_username)))
@@ -402,25 +415,37 @@ async def chess_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 
 
 PRIVATE_HELP = (
-    "♟ Шахи грають у групах: додай мене в групу й надішли там /chess.\n"
-    "Сюди я писатиму, коли твій хід і коли час на хід спливає.\n"
-    "Гра з випадковим суперником з'явиться згодом."
+    "♟ Зіграй з ботом або з випадковим суперником з будь-якого чату — кнопки нижче.\n"
+    "Щоб викликати друзів, надішли /chess у групі.\n"
+    "Сюди я писатиму, коли твій хід і коли час на хід спливає."
 )
+
+
+def private_markup(owner: int, bot_username: str) -> list[list[InlineKeyboardButton]]:
+    return [
+        [
+            InlineKeyboardButton("🤖 Гра з ботом", url=new_game_link(bot_username)),
+            _button("🌍 Випадковий суперник", f"ch:r:{owner}"),
+        ],
+        [InlineKeyboardButton("👤 Мій профіль", url=profile_link(bot_username))],
+    ]
 
 
 async def _private_games(message: Message, context: ContextTypes.DEFAULT_TYPE, user_id: int, configured: bool) -> None:
     """/chess in a private chat: all the player's active games, one tap to each board."""
     games = await _active_games(user_id, None) if configured else []
-    if not games:
-        await message.reply_text(PRIVATE_HELP)
-        return
     bot_username = context.bot.username
+    if not games:
+        markup = InlineKeyboardMarkup(private_markup(user_id, bot_username)) if configured else None
+        await message.reply_text(PRIVATE_HELP, reply_markup=markup)
+        return
     mine = sum(1 for game in games if game.get("your_turn"))
     text = f"♟ <b>Твої партії</b> ({len(games)}" + (f", твій хід у {mine}" if mine else "") + ")"
     if len(games) > MAX_GAME_BUTTONS:
         text += f"\nТут перші {MAX_GAME_BUTTONS}; усі — у «📋 Усі партії»."
     rows = game_rows(games, bot_username, with_chat=True)
     rows.append([InlineKeyboardButton("📋 Усі партії", url=_app_link(bot_username))])
+    rows.extend(private_markup(user_id, bot_username))
     await message.reply_text(text, parse_mode=ParseMode.HTML, reply_markup=InlineKeyboardMarkup(rows))
 
 
@@ -501,6 +526,17 @@ async def handle_chess_callback(update: Update, context: ContextTypes.DEFAULT_TY
         await query.answer()
         text, markup = await _menu(owner, chat_id, context.bot.username)
         await _edit(message, text, markup)
+    elif action == "r":
+        await _seek(update, context, owner)
+    elif action == "q":
+        await query.answer()
+        client = await get_d1_api_client(require_dual_write=False)
+        if client is not None:
+            try:
+                await client.chess_cancel_seek(owner)
+            except D1ApiError as error:
+                logger.warning("chess: cancel seek failed: %s", error)
+        await _edit(message, "🌍 Пошук скасовано.", InlineKeyboardMarkup([[_button("⬅ Назад", f"ch:m:{owner}")]]))
     elif action == "k":
         await query.answer()
         await _edit(message, await _top(chat_id), InlineKeyboardMarkup([[_button("⬅ Назад", f"ch:m:{owner}")]]))
@@ -541,6 +577,41 @@ async def handle_chess_callback(update: Update, context: ContextTypes.DEFAULT_TY
         await _delete_or_clear(message)
     else:
         await query.answer("Застаріла кнопка")
+
+
+SEEK_WAITING_TEXT = (
+    "🌍 <b>Шукаю суперника</b> з рейтингом, близьким до твого, серед гравців з усіх чатів.\n"
+    "Щойно знайду — напишу тобі в особисті (натисни Start у @{bot}, якщо ще не натискав). Пошук триває до доби."
+)
+
+
+async def _seek(update: Update, context: ContextTypes.DEFAULT_TYPE, owner: int) -> None:
+    query = update.callback_query
+    assert query is not None and isinstance(query.message, Message)
+    message = query.message
+    client = await get_d1_api_client(require_dual_write=False)
+    if client is None or not _short_name():
+        await query.answer("Шахи не налаштовано.", show_alert=True)
+        return
+    await query.answer()
+    try:
+        result = await client.chess_seek(owner, query.from_user.first_name or "Гравець")
+    except D1ApiError as error:
+        logger.error("chess: seek failed: %s", error)
+        await _edit(message, "⚠️ Не вдалося почати пошук, спробуй пізніше.", None)
+        return
+    bot_username = context.bot.username
+    if result.get("status") == "matched":
+        game = result.get("game") or {}
+        link = f"{_app_link(bot_username)}?startapp={game.get('id')}"
+        text = f"🌍 Суперника знайдено: <b>{html.escape(str(game.get('opponent_name') or 'Гравець'))}</b>! Деталі — в особистих."
+        await _edit(message, text, InlineKeyboardMarkup([[InlineKeyboardButton("♟ Відкрити дошку", url=link)]]))
+        return
+    await _edit(
+        message,
+        SEEK_WAITING_TEXT.format(bot=bot_username),
+        InlineKeyboardMarkup([[_button("✖ Скасувати пошук", f"ch:q:{owner}")]]),
+    )
 
 
 async def _accept(

@@ -109,10 +109,10 @@ export async function profile(db: D1Database, userId: number) {
   await applyPendingRatings(db);
   const player = await loadPlayer(db, userId);
   const games = await db.prepare(`SELECT * FROM chess_games WHERE (white_id = ? OR black_id = ?) AND status = 'finished' AND result IS NOT NULL
-    ORDER BY finished_at DESC LIMIT ?`).bind(userId, userId, PROFILE_GAMES_LIMIT).all<GameRow>();
+    AND mode != 'bot' ORDER BY finished_at DESC LIMIT ?`).bind(userId, userId, PROFILE_GAMES_LIMIT).all<GameRow>();
   const history = await db.prepare("SELECT rating_after, played_at FROM chess_rating_history WHERE user_id = ? ORDER BY played_at")
     .bind(userId).all<{ rating_after: number; played_at: string }>();
-  const active = await db.prepare("SELECT COUNT(*) AS n FROM chess_games WHERE (white_id = ? OR black_id = ?) AND status = 'active'")
+  const active = await db.prepare("SELECT COUNT(*) AS n FROM chess_games WHERE (white_id = ? OR black_id = ?) AND status = 'active' AND mode != 'bot'")
     .bind(userId, userId).first<{ n: number }>();
 
   const total = emptyRecord();
