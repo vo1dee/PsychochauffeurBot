@@ -1262,6 +1262,73 @@ class Database:
             return int(count)
 
     @classmethod
+    @database_operation("get_recent_chat_members", fallback_value=[])
+    async def get_recent_chat_members(cls, chat_id: int, days: int = 60, limit: int = 40) -> list[dict[str, Any]]:
+        """People (not bots) who wrote in the chat in the last ``days`` days, most recent first.
+
+        Bots cannot list a group's members, so /chess picks opponents from the people it has seen.
+        Rows: user_id, first_name, username.
+        """
+        manager = cls.get_connection_manager()
+        cache_key = f"chat_members:{chat_id}:{days}:{limit}"
+        cached = manager._cache_manager.get(cache_key)
+        if cached is not None:
+            return list(cached)
+        async with manager.get_connection() as conn:
+            rows = await conn.fetch(
+                """
+                SELECT u.user_id, u.first_name, u.username, MAX(m.timestamp) AS last_seen
+                FROM messages m
+                JOIN users u ON u.user_id = m.user_id
+                WHERE m.chat_id = $1 AND m.timestamp >= NOW() - make_interval(days => $2) AND NOT COALESCE(u.is_bot, FALSE)
+                GROUP BY u.user_id, u.first_name, u.username
+                ORDER BY last_seen DESC
+                LIMIT $3
+                """,
+                chat_id,
+                days,
+                limit,
+            )
+            members = [
+                {"user_id": r["user_id"], "first_name": r["first_name"], "username": r["username"]} for r in rows
+            ]
+            manager._cache_manager.set(cache_key, members, ttl=60)
+            manager._connection_stats["queries_executed"] += 1
+            return members
+
+    @classmethod
+    @database_operation("find_chat_member_by_username")
+    async def find_chat_member_by_username(cls, chat_id: int, username: str) -> dict[str, Any] | None:
+        """A user with this @username who has written in the chat, or None."""
+        manager = cls.get_connection_manager()
+        async with manager.get_connection() as conn:
+            row = await conn.fetchrow(
+                """
+                SELECT u.user_id, u.first_name, u.username
+                FROM users u
+                WHERE LOWER(u.username) = LOWER($2) AND NOT COALESCE(u.is_bot, FALSE)
+                  AND EXISTS (SELECT 1 FROM messages m WHERE m.chat_id = $1 AND m.user_id = u.user_id)
+                LIMIT 1
+                """,
+                chat_id,
+                username.lstrip("@"),
+            )
+            manager._connection_stats["queries_executed"] += 1
+            return dict(row) if row else None
+
+    @classmethod
+    @database_operation("get_user_first_names", fallback_value={})
+    async def get_user_first_names(cls, user_ids: list[int]) -> dict[int, str]:
+        """Stored first names by user id (unknown ids are left out)."""
+        if not user_ids:
+            return {}
+        manager = cls.get_connection_manager()
+        async with manager.get_connection() as conn:
+            rows = await conn.fetch("SELECT user_id, first_name FROM users WHERE user_id = ANY($1::bigint[])", user_ids)
+            manager._connection_stats["queries_executed"] += 1
+            return {r["user_id"]: r["first_name"] for r in rows if r["first_name"]}
+
+    @classmethod
     @database_operation("cleanup_old_cache")
     async def cleanup_old_cache(cls, days_old: int = 7) -> int:
         """Clean up old cache entries and return count of deleted rows."""

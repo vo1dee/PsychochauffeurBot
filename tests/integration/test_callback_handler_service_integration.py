@@ -333,6 +333,7 @@ class TestCallbackHandlerServiceIntegration:
             r"^test_callback$",  # Test callbacks
             r"^[a-zA-Z_]+:[0-9a-f]+$",  # Link modifications
             r"^cfg:",  # Config menu
+            r"^ch:",  # Chess
             r"^wx:",  # Weather
             r"^song_select:[a-zA-Z0-9_-]+$",  # Song search results
             r"^ttaudio:[0-9a-f]{8}$",  # TikTok audio
@@ -350,6 +351,7 @@ class TestCallbackHandlerServiceIntegration:
             ("translate:abcd1234", True),
             ("download_video:abcd1234", True),
             ("cfg:gpt", True),
+            ("ch:a:100:200:w", True),
             ("wx:refresh", True),
             ("song_select:abc_123", True),
             ("ttaudio:0123abcd", True),

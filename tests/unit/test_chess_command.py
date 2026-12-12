@@ -1,0 +1,275 @@
+"""Tests for /chess: the menu, the player picker and challenges."""
+
+from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+from telegram import Message
+from telegram.constants import ChatType
+
+from modules.handlers import chess_command as chess
+from modules.handlers.chess_command import chess_command, handle_chess_callback
+
+ENV = {"CHESS_APP_SHORT_NAME": "chess"}
+OWNER, TARGET, OTHER = 100, 200, 300
+CHAT = -1001
+
+
+def _user(user_id: int, name: str = "Name", is_bot: bool = False) -> MagicMock:
+    user = MagicMock()
+    user.id = user_id
+    user.first_name = name
+    user.is_bot = is_bot
+    return user
+
+
+def _command_update(chat_type: str = ChatType.SUPERGROUP, reply_from: MagicMock | None = None) -> MagicMock:
+    update = MagicMock()
+    update.effective_chat.type = chat_type
+    update.effective_chat.id = CHAT
+    update.effective_user = _user(OWNER, "Owner")
+    update.message.reply_text = AsyncMock()
+    if reply_from is None:
+        update.message.reply_to_message = None
+    else:
+        update.message.reply_to_message.from_user = reply_from
+        update.message.reply_to_message.forum_topic_created = None
+    return update
+
+
+def _context(args: list[str] | None = None) -> MagicMock:
+    context = MagicMock()
+    context.args = args or []
+    context.bot.username = "TestBot"
+    return context
+
+
+def _callback_update(data: str, presser: int, age: timedelta = timedelta(0)) -> MagicMock:
+    message = MagicMock(spec=Message)
+    message.chat = MagicMock()
+    message.chat.id = CHAT
+    message.message_id = 77
+    message.date = datetime.now(UTC) - age
+    message.edit_text = AsyncMock()
+    message.delete = AsyncMock()
+    message.reply_text = AsyncMock()
+    update = MagicMock()
+    update.callback_query.data = data
+    update.callback_query.from_user = _user(presser, f"U{presser}")
+    update.callback_query.message = message
+    update.callback_query.answer = AsyncMock()
+    return update
+
+
+def _callbacks(markup) -> list[str]:
+    return [button.callback_data for row in markup.inline_keyboard for button in row]
+
+
+@pytest.fixture
+def d1_client():
+    client = MagicMock()
+    client.create_chess_game = AsyncMock(return_value={"id": "abcdef0123456789", "card_updated": True})
+    with patch.object(chess, "get_d1_api_client", AsyncMock(return_value=client)):
+        yield client
+
+
+# ── /chess ───────────────────────────────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_private_chat_points_to_groups(d1_client) -> None:
+    update = _command_update(ChatType.PRIVATE)
+    with patch.dict("os.environ", ENV):
+        await chess_command(update, _context())
+    assert "групах" in update.message.reply_text.call_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_not_configured_without_short_name(d1_client) -> None:
+    update = _command_update()
+    with patch.dict("os.environ", {"CHESS_APP_SHORT_NAME": ""}):
+        await chess_command(update, _context())
+    assert "не налаштовано" in update.message.reply_text.call_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_menu_offers_picker_and_open_challenge(d1_client) -> None:
+    update = _command_update()
+    with patch.dict("os.environ", ENV):
+        await chess_command(update, _context())
+    data = _callbacks(update.message.reply_text.call_args.kwargs["reply_markup"])
+    assert data == [f"ch:p:{OWNER}:0", f"ch:t:{OWNER}:0", f"ch:x:{OWNER}"]
+
+
+@pytest.mark.asyncio
+async def test_reply_challenges_the_author(d1_client) -> None:
+    update = _command_update(reply_from=_user(TARGET, "Target"))
+    with patch.dict("os.environ", ENV):
+        await chess_command(update, _context())
+    data = _callbacks(update.message.reply_text.call_args.kwargs["reply_markup"])
+    assert f"ch:c:{OWNER}:{TARGET}:w" in data and f"ch:c:{OWNER}:{TARGET}:b" in data
+
+
+@pytest.mark.asyncio
+async def test_reply_to_a_bot_is_refused(d1_client) -> None:
+    update = _command_update(reply_from=_user(TARGET, "Bot", is_bot=True))
+    with patch.dict("os.environ", ENV):
+        await chess_command(update, _context())
+    assert "бот" in update.message.reply_text.call_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_unknown_username(d1_client) -> None:
+    update = _command_update()
+    with (
+        patch.dict("os.environ", ENV),
+        patch.object(chess.Database, "find_chat_member_by_username", AsyncMock(return_value=None)),
+    ):
+        await chess_command(update, _context(["@ghost"]))
+    assert "@ghost" in update.message.reply_text.call_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_known_username_goes_to_colour_choice(d1_client) -> None:
+    update = _command_update()
+    found = {"user_id": TARGET, "first_name": "Target", "username": "target"}
+    with (
+        patch.dict("os.environ", ENV),
+        patch.object(chess.Database, "find_chat_member_by_username", AsyncMock(return_value=found)),
+    ):
+        await chess_command(update, _context(["@target"]))
+    assert f"ch:c:{OWNER}:{TARGET}:r" in _callbacks(update.message.reply_text.call_args.kwargs["reply_markup"])
+
+
+# ── Menu buttons ─────────────────────────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_only_the_owner_can_use_the_menu() -> None:
+    update = _callback_update(f"ch:p:{OWNER}:0", presser=OTHER)
+    await handle_chess_callback(update, _context())
+    assert update.callback_query.answer.call_args.kwargs.get("show_alert") is True
+    update.callback_query.message.edit_text.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_picker_lists_members_without_the_owner_and_pages() -> None:
+    members = [{"user_id": OWNER, "first_name": "Owner", "username": None}] + [
+        {"user_id": 1000 + i, "first_name": f"P{i}", "username": None} for i in range(10)
+    ]
+    update = _callback_update(f"ch:p:{OWNER}:0", presser=OWNER)
+    with patch.object(chess.Database, "get_recent_chat_members", AsyncMock(return_value=members)):
+        await handle_chess_callback(update, _context())
+    markup = update.callback_query.message.edit_text.call_args.kwargs["reply_markup"]
+    data = _callbacks(markup)
+    picks = [d for d in data if d.startswith(f"ch:t:{OWNER}:")]
+    assert len(picks) == chess.PAGE_SIZE
+    assert f"ch:t:{OWNER}:{OWNER}" not in picks
+    assert f"ch:p:{OWNER}:1" in data  # next page
+
+
+@pytest.mark.asyncio
+async def test_colour_choice_posts_a_challenge_and_removes_the_menu() -> None:
+    update = _callback_update(f"ch:c:{OWNER}:{TARGET}:w", presser=OWNER)
+    with patch.object(chess.Database, "get_user_first_names", AsyncMock(return_value={TARGET: "Target"})):
+        await handle_chess_callback(update, _context())
+    message = update.callback_query.message
+    text = message.reply_text.call_args.args[0]
+    assert f"tg://user?id={TARGET}" in text
+    assert _callbacks(message.reply_text.call_args.kwargs["reply_markup"]) == [
+        f"ch:a:{OWNER}:{TARGET}:w",
+        f"ch:d:{OWNER}:{TARGET}",
+    ]
+    message.delete.assert_awaited_once()
+
+
+# ── Accept / decline ─────────────────────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_targeted_challenge_cannot_be_taken_by_someone_else(d1_client) -> None:
+    update = _callback_update(f"ch:a:{OWNER}:{TARGET}:w", presser=OTHER)
+    with patch.dict("os.environ", ENV):
+        await handle_chess_callback(update, _context())
+    d1_client.create_chess_game.assert_not_called()
+    assert update.callback_query.answer.call_args.kwargs.get("show_alert") is True
+
+
+@pytest.mark.asyncio
+async def test_owner_cannot_accept_own_open_challenge(d1_client) -> None:
+    update = _callback_update(f"ch:a:{OWNER}:0:r", presser=OWNER)
+    with patch.dict("os.environ", ENV):
+        await handle_chess_callback(update, _context())
+    d1_client.create_chess_game.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_expired_challenge(d1_client) -> None:
+    update = _callback_update(f"ch:a:{OWNER}:{TARGET}:w", presser=TARGET, age=timedelta(hours=25))
+    with patch.dict("os.environ", ENV):
+        await handle_chess_callback(update, _context())
+    d1_client.create_chess_game.assert_not_called()
+    assert "застарів" in update.callback_query.message.edit_text.call_args.args[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("color", "white", "black"), [("w", OWNER, TARGET), ("b", TARGET, OWNER)])
+async def test_accept_creates_the_game_with_colours(d1_client, color: str, white: int, black: int) -> None:
+    update = _callback_update(f"ch:a:{OWNER}:{TARGET}:{color}", presser=TARGET)
+    with (
+        patch.dict("os.environ", ENV),
+        patch.object(chess.Database, "get_user_first_names", AsyncMock(return_value={OWNER: "Owner"})),
+    ):
+        await handle_chess_callback(update, _context())
+    kwargs = d1_client.create_chess_game.call_args.kwargs
+    assert (kwargs["white_id"], kwargs["black_id"]) == (white, black)
+    assert kwargs["chat_id"] == CHAT and kwargs["card_message_id"] == 77
+    assert kwargs["app_link"] == "https://t.me/TestBot/chess"
+    # The worker edited the card itself.
+    update.callback_query.message.edit_text.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_open_challenge_accepted_by_anyone(d1_client) -> None:
+    update = _callback_update(f"ch:a:{OWNER}:0:w", presser=OTHER)
+    with (
+        patch.dict("os.environ", ENV),
+        patch.object(chess.Database, "get_user_first_names", AsyncMock(return_value={})),
+    ):
+        await handle_chess_callback(update, _context())
+    kwargs = d1_client.create_chess_game.call_args.kwargs
+    assert (kwargs["white_id"], kwargs["black_id"]) == (OWNER, OTHER)
+
+
+@pytest.mark.asyncio
+async def test_falls_back_to_own_card_when_worker_could_not_edit(d1_client) -> None:
+    d1_client.create_chess_game.return_value = {"id": "abcdef0123456789", "card_updated": False, "card_error": "x"}
+    update = _callback_update(f"ch:a:{OWNER}:{TARGET}:w", presser=TARGET)
+    with (
+        patch.dict("os.environ", ENV),
+        patch.object(chess.Database, "get_user_first_names", AsyncMock(return_value={OWNER: "Owner"})),
+    ):
+        await handle_chess_callback(update, _context())
+    markup = update.callback_query.message.edit_text.call_args.kwargs["reply_markup"]
+    assert markup.inline_keyboard[0][0].url == "https://t.me/TestBot/chess?startapp=abcdef0123456789"
+
+
+@pytest.mark.asyncio
+async def test_decline_by_target_and_cancel_by_owner() -> None:
+    update = _callback_update(f"ch:d:{OWNER}:{TARGET}", presser=TARGET)
+    await handle_chess_callback(update, _context())
+    assert "відхилив" in update.callback_query.message.edit_text.call_args.args[0]
+
+    update = _callback_update(f"ch:d:{OWNER}:{TARGET}", presser=OWNER)
+    await handle_chess_callback(update, _context())
+    assert "скасовано" in update.callback_query.message.edit_text.call_args.args[0]
+
+    update = _callback_update(f"ch:d:{OWNER}:{TARGET}", presser=OTHER)
+    await handle_chess_callback(update, _context())
+    update.callback_query.message.edit_text.assert_not_called()
+
+
+def test_callback_data_fits_telegram_limit() -> None:
+    big = 9_999_999_999_999
+    for data in (f"ch:a:{big}:{big}:w", f"ch:c:{big}:{big}:r", f"ch:p:{big}:99"):
+        assert len(data.encode()) <= 64

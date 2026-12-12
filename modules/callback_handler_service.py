@@ -38,10 +38,11 @@ class CallbackHandlerService(ServiceInterface):
         self.callback_expiry_seconds = 3600  # 1 hour expiry for callbacks
         self.logger = logging.getLogger("callback_handler_service")
 
-        # NOTE: "^cfg:" must stay ahead of the link-modification catch-all,
+        # NOTE: "^cfg:" and "^ch:" must stay ahead of the link-modification catch-all,
         # which would otherwise swallow some cfg payloads.
         self._callback_handlers: dict[str, Callable[[Update, CallbackContext[Any, Any, Any, Any]], Awaitable[None]]] = {
             r"^cfg:": self._handle_config_callback,
+            r"^ch:": self._handle_chess_callback,
             r"^wx:": self._handle_weather_callback,
             r"^speechrec_": self._handle_speech_recognition_callback,
             r"^lang_": self._handle_language_selection_callback,
@@ -69,8 +70,8 @@ class CallbackHandlerService(ServiceInterface):
 
         callback_data = query.data
 
-        # /config and /weather card callbacks answer the query themselves with custom toasts.
-        if not callback_data or not callback_data.startswith(("cfg:", "wx:")):
+        # /config, /weather and /chess callbacks answer the query themselves with custom toasts.
+        if not callback_data or not callback_data.startswith(("cfg:", "wx:", "ch:")):
             await query.answer()
 
         if not callback_data:
@@ -112,6 +113,16 @@ class CallbackHandlerService(ServiceInterface):
         from modules.handlers.config_commands import handle_config_callback
 
         await handle_config_callback(update, context)
+
+    async def _handle_chess_callback(
+        self,
+        update: Update,
+        context: CallbackContext[Any, Any, Any, Any],
+    ) -> None:
+        """Delegate /chess menu and challenge buttons."""
+        from modules.handlers.chess_command import handle_chess_callback
+
+        await handle_chess_callback(update, context)
 
     async def _handle_post_audio_callback(
         self,

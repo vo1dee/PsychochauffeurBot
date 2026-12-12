@@ -302,7 +302,7 @@ async function readJson(request: Request): Promise<Record<string, unknown>> {
 }
 
 // Verifies initData from the request body; returns the Telegram user or an error Response.
-async function authenticate(body: Record<string, unknown>, env: WebAppEnv): Promise<InitDataUser | Response> {
+export async function authenticate(body: Record<string, unknown>, env: WebAppEnv): Promise<InitDataUser | Response> {
   if (!env.TELEGRAM_BOT_TOKEN) return Response.json({ ok: false, reason: "TELEGRAM_BOT_TOKEN secret is not set on the worker" }, { status: 503 });
   if (typeof body.initData !== "string") return Response.json({ ok: false, reason: "initData must be a string" }, { status: 400 });
   const result = await verifyInitData(body.initData, env.TELEGRAM_BOT_TOKEN);
