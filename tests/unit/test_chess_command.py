@@ -70,6 +70,7 @@ def _callbacks(markup) -> list[str]:
 def d1_client():
     client = MagicMock()
     client.create_chess_game = AsyncMock(return_value={"id": "abcdef0123456789", "card_updated": True})
+    client.list_chess_games = AsyncMock(return_value={"active": [], "finished": []})
     with patch.object(chess, "get_d1_api_client", AsyncMock(return_value=client)):
         yield client
 
@@ -330,3 +331,59 @@ async def test_clock_tick_survives_worker_errors(d1_client) -> None:
     d1_client.run_chess_clock = AsyncMock(side_effect=chess.D1ApiError("boom"))
     with patch.dict("os.environ", ENV):
         await chess.chess_clock_tick(_context())
+
+
+# ── Your games ───────────────────────────────────────────────────────────────
+
+GAMES = [
+    {"id": "1111111111111111", "opponent_name": "Аня", "your_turn": True, "turn_deadline": None, "chat_title": "G"},
+    {"id": "2222222222222222", "opponent_name": "Bob", "your_turn": False, "turn_deadline": None, "chat_title": "G"},
+]
+
+
+@pytest.mark.asyncio
+async def test_menu_puts_your_games_on_top(d1_client) -> None:
+    d1_client.list_chess_games.return_value = {"active": GAMES, "finished": []}
+    update = _command_update()
+    with patch.dict("os.environ", ENV):
+        await chess_command(update, _context())
+    d1_client.list_chess_games.assert_awaited_once_with(OWNER, CHAT)
+    kwargs = update.message.reply_text.call_args.kwargs
+    rows = kwargs["reply_markup"].inline_keyboard
+    assert rows[0][0].url == "https://t.me/TestBot/chess?startapp=1111111111111111"
+    assert rows[0][0].text.startswith("🟢 Аня · твій хід")
+    assert rows[1][0].text.startswith("⏳ Bob · хід суперника")
+    assert rows[2][0].callback_data == f"ch:p:{OWNER}:0"  # challenge options follow
+    assert "твій хід у 1" in update.message.reply_text.call_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_menu_still_works_when_the_worker_fails(d1_client) -> None:
+    d1_client.list_chess_games.side_effect = chess.D1ApiError("down")
+    update = _command_update()
+    with patch.dict("os.environ", ENV):
+        await chess_command(update, _context())
+    data = _callbacks(update.message.reply_text.call_args.kwargs["reply_markup"])
+    assert data == [f"ch:p:{OWNER}:0", f"ch:t:{OWNER}:0", f"ch:x:{OWNER}"]
+
+
+@pytest.mark.asyncio
+async def test_private_chat_lists_all_games(d1_client) -> None:
+    d1_client.list_chess_games.return_value = {"active": GAMES, "finished": []}
+    update = _command_update(ChatType.PRIVATE)
+    with patch.dict("os.environ", ENV):
+        await chess_command(update, _context())
+    d1_client.list_chess_games.assert_awaited_once_with(OWNER, None)
+    rows = update.message.reply_text.call_args.kwargs["reply_markup"].inline_keyboard
+    assert "G" in rows[0][0].text  # the group is named in private
+    assert rows[-1][0].url == "https://t.me/TestBot/chess"  # the full list in the Mini App
+
+
+def test_time_left_labels() -> None:
+    soon = (datetime.now(UTC) + timedelta(minutes=30)).isoformat()
+    hours = (datetime.now(UTC) + timedelta(hours=5, minutes=5)).isoformat()
+    days = (datetime.now(UTC) + timedelta(days=3, hours=1)).isoformat().replace("+00:00", "Z")
+    assert chess._time_left(soon) == "<1 год"
+    assert chess._time_left(hours) == "5 год"
+    assert chess._time_left(days) == "3 д"
+    assert chess._time_left(None) == ""

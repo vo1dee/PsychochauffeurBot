@@ -4,8 +4,9 @@
 // chess.js, stores it, edits the game's card in the chat and messages the players privately
 // (chess_telegram.ts).
 // - The bot creates a game when a challenge is accepted: POST /v1/chess/create (bearer token).
-// - The Mini App (GET /chess) plays: POST /chess/api/{game,move,resign,draw,abort}, authenticated
-//   by Telegram initData.
+// - The Mini App (GET /chess) plays: POST /chess/api/{game,move,resign,draw,abort}, and lists the
+//   player's games: POST /chess/api/games; all authenticated by Telegram initData.
+// - The bot lists a player's games for /chess: POST /v1/chess/games.
 // - The bot calls POST /v1/chess/clock every 10 minutes (runChessClock): it ends games whose time
 //   ran out and sends reminders. (Not a Cloudflare cron trigger: the free plan allows 5 per
 //   account and they are taken.) A game opened after its deadline is settled on the spot as well.
@@ -287,6 +288,71 @@ export async function gameView(db: D1Database, game: GameRow, userId: number) {
   };
 }
 
+// ── A player's games ─────────────────────────────────────────────────────────
+
+const ACTIVE_LIMIT = 20;
+const FINISHED_LIMIT = 5;
+
+export interface GameSummary {
+  id: string;
+  chat_id: number;
+  chat_title: string | null;
+  status: "active" | "finished";
+  color: Color;
+  opponent_name: string;
+  your_turn: boolean;
+  turn_deadline: string | null;
+  ply: number;
+  result: Result | null;
+  outcome: "win" | "loss" | "draw" | "aborted" | null;   // for finished games, from the player's side
+  termination_label: string | null;
+  time_control: string;
+}
+
+export function summarize(game: GameRow, userId: number): GameSummary {
+  const color: Color = userId === game.white_id ? "w" : "b";
+  let outcome: GameSummary["outcome"] = null;
+  if (game.status === "finished") {
+    if (!game.result) outcome = "aborted";
+    else if (game.result === "1/2-1/2") outcome = "draw";
+    else outcome = (game.result === "1-0") === (color === "w") ? "win" : "loss";
+  }
+  return {
+    id: game.id,
+    chat_id: game.chat_id,
+    chat_title: game.chat_title,
+    status: game.status,
+    color,
+    opponent_name: color === "w" ? game.black_name : game.white_name,
+    your_turn: game.status === "active" && turnOf(game.fen) === color,
+    turn_deadline: game.status === "active" ? game.turn_deadline : null,
+    ply: game.ply,
+    result: game.result,
+    outcome,
+    termination_label: game.termination ? TERMINATION_LABELS[game.termination] ?? game.termination : null,
+    time_control: timeControlLabel(game.per_move_secs),
+  };
+}
+
+// Active games (yours to move first, then the nearest deadline) and the latest finished ones.
+// chatId narrows both lists to one group.
+export async function listGames(db: D1Database, userId: number, chatId: number | null) {
+  const chatFilter = chatId === null ? "" : " AND chat_id = ?";
+  const params: (number | string)[] = chatId === null ? [userId, userId] : [userId, userId, chatId];
+  const active = await db.prepare(`SELECT * FROM chess_games WHERE (white_id = ? OR black_id = ?)${chatFilter} AND status = 'active'
+    ORDER BY updated_at DESC LIMIT ?`).bind(...params, ACTIVE_LIMIT).all<GameRow>();
+  const finished = await db.prepare(`SELECT * FROM chess_games WHERE (white_id = ? OR black_id = ?)${chatFilter} AND status = 'finished'
+    ORDER BY finished_at DESC LIMIT ?`).bind(...params, FINISHED_LIMIT).all<GameRow>();
+  const activeSummaries = active.results.map((game) => summarize(game, userId));
+  activeSummaries.sort((a, b) => {
+    if (a.your_turn !== b.your_turn) return a.your_turn ? -1 : 1;
+    const da = a.turn_deadline ? Date.parse(a.turn_deadline) : Infinity;
+    const dbb = b.turn_deadline ? Date.parse(b.turn_deadline) : Infinity;
+    return da - dbb;
+  });
+  return { active: activeSummaries, finished: finished.results.map((game) => summarize(game, userId)) };
+}
+
 // ── Clock ─────────────────────────────────────────────────────────────
 
 // Ends overdue games and reminds players whose time is running out. The bot calls it every 10 minutes.
@@ -330,6 +396,11 @@ export async function chessBotOperation(path: string, body: Record<string, unkno
     return { id: game.id, card_updated: cardError === null, card_error: cardError };
   }
   if (path === "/v1/chess/clock") return runChessClock(env);
+  if (path === "/v1/chess/games") {
+    const userId = positiveInteger(body.user_id, "user_id");
+    const chatId = typeof body.chat_id === "number" && Number.isSafeInteger(body.chat_id) ? body.chat_id : null;
+    return listGames(env.DATA_DB, userId, chatId);
+  }
   throw new ChessError("Unknown chess operation", 404);
 }
 
@@ -337,7 +408,7 @@ function json(body: unknown, status = 200): Response {
   return Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
 }
 
-const API_PATHS = new Set(["/chess/api/game", "/chess/api/move", "/chess/api/resign", "/chess/api/draw", "/chess/api/abort"]);
+const API_PATHS = new Set(["/chess/api/game", "/chess/api/move", "/chess/api/resign", "/chess/api/draw", "/chess/api/abort", "/chess/api/games"]);
 
 // Returns a Response for /chess routes, or null so the caller handles the request.
 export async function handleChess(request: Request, env: WebAppEnv, ctx: ExecutionContext): Promise<Response | null> {
@@ -357,6 +428,7 @@ export async function handleChess(request: Request, env: WebAppEnv, ctx: Executi
   }
   const user = await authenticate(body, env);
   if (user instanceof Response) return user;
+  if (path === "/chess/api/games") return json({ ok: true, ...(await listGames(env.DATA_DB, user.id, null)) });
   if (typeof body.game_id !== "string" || !/^[0-9a-f]{16}$/.test(body.game_id)) return json({ ok: false, reason: "game_id missing" }, 400);
   let game = await loadGame(env.DATA_DB, body.game_id);
   if (!game) return json({ ok: false, reason: "Партію не знайдено" }, 404);

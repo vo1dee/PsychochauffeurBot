@@ -217,6 +217,10 @@ class D1ApiClient:
             },
         )
 
+    async def list_chess_games(self, user_id: int, chat_id: int | None = None) -> dict[str, Any]:
+        """A player's games: {"active": [...], "finished": [...]}, optionally only in one chat."""
+        return await self._post("/v1/chess/games", {"user_id": user_id, "chat_id": chat_id})
+
     async def run_chess_clock(self) -> dict[str, Any]:
         """End chess games whose time ran out and send reminders. Returns {"timeouts", "reminders"}."""
         return await self._post("/v1/chess/clock", {})
