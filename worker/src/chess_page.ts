@@ -2,6 +2,8 @@
 // - "♟ Партії": the player's games; opening one shows its board, with a strip of the other active
 //   games on top to switch between them.
 // - "👤 Профіль": rating, graph, record, opponents and full history (also for other players).
+// - Finished games: rematch (colours swapped) and analysis by the same in-browser Stockfish (eval bar,
+//   ?!/?/?? marks, best-move arrow, accuracy). Bot games also get hints.
 // - New games from the games tab: against the bot (Stockfish 10 running in a Web Worker here, served by
 //   the worker at /chess/engine/*) or a random opponent from any chat (a queue on the worker).
 // Views change without reloading the page (history.pushState); Telegram's back button walks back.
@@ -122,6 +124,17 @@ export const CHESS_PAGE = `<!doctype html>
   #pgn-box textarea { width: 100%; height: 180px; font: 12px ui-monospace, Menlo, monospace; background: var(--card); color: var(--text);
                       border: none; border-radius: 8px; padding: 8px; -webkit-user-select: text; user-select: text; }
 
+  /* Analysis, rematch */
+  #evalbar { position: relative; height: 16px; border-radius: 8px; background: #333; overflow: hidden; margin: 6px 0 0; }
+  #evalfill { position: absolute; left: 0; top: 0; bottom: 0; background: #f0f0f0; transition: width .3s; }
+  #evaltext { position: absolute; left: 0; right: 0; top: 0; text-align: center; font-size: 11px; line-height: 16px;
+              color: #888; font-weight: 700; mix-blend-mode: difference; }
+  #comment { background: var(--card); border-radius: 10px; padding: 8px 10px; margin: 8px 0; font-size: 14px; }
+  #comment .acc { display: flex; justify-content: space-between; color: var(--hint); font-size: 13px; margin-top: 4px; }
+  #moves .m.q1 { color: #d9a400; } #moves .m.q2 { color: #e07b00; } #moves .m.q3 { color: var(--danger); }
+  #moves .m.cur.q1, #moves .m.cur.q2, #moves .m.cur.q3 { color: var(--accent-text); }
+  #rematch-box { background: var(--card); border-radius: 10px; padding: 10px; text-align: center; margin: 8px 0; }
+
   /* New game */
   .new { background: var(--card); border-radius: 12px; padding: 12px; margin-bottom: 8px; }
   .new .head { display: flex; justify-content: space-between; align-items: baseline; font-weight: 600; margin-bottom: 6px; }
@@ -157,10 +170,13 @@ export const CHESS_PAGE = `<!doctype html>
 <template id="game-tpl">
   <div id="strip"></div>
   <div class="player" id="top"><span class="dot"></span><span class="name"></span><span class="tag"></span></div>
+  <div id="evalbar" hidden><div id="evalfill"></div><span id="evaltext"></span></div>
   <div id="board-box"><div id="board"></div></div>
   <div class="player" id="bottom"><span class="dot"></span><span class="name"></span><span class="tag"></span></div>
   <div id="status"></div>
   <div id="clock"></div>
+  <div id="comment" hidden></div>
+  <div id="rematch-box" hidden></div>
   <div id="draw-offer" hidden>
     <div id="draw-text"></div>
     <div class="row" id="draw-actions"><button class="primary" id="draw-accept">Прийняти</button><button id="draw-decline">Відхилити</button></div>
@@ -174,7 +190,7 @@ export const CHESS_PAGE = `<!doctype html>
     <button id="offer-draw">🤝 Нічия</button>
     <button class="danger" id="resign">🏳️ Здатися</button>
   </div>
-  <div class="row"><button id="pgn">📋 PGN</button></div>
+  <div class="row"><button id="hint" hidden>💡 Підказка</button><button id="analyse" hidden>🔍 Аналіз</button><button id="pgn">📋 PGN</button></div>
 </template>
 
 <script type="module">
@@ -430,26 +446,42 @@ export const CHESS_PAGE = `<!doctype html>
     } catch (e) { engineFailed = true; engine = null; }
     return engine;
   }
-  function engineMove(fen, level) {
-    const w = getEngine();
-    const L = LEVELS[level - 1] || LEVELS[0];
-    if (!w) return Promise.reject(new Error("engine unavailable"));
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => { w.removeEventListener("message", onMsg); reject(new Error("engine timeout")); }, 20000);
+  // One search at a time (bot moves, hints and analysis share the engine).
+  let engineQueue = Promise.resolve();
+  // Resolves { best, cp, mate } from the side to move's point of view (best null when no legal move).
+  function engineSearch(fen, opts) {
+    const run = () => new Promise((resolve, reject) => {
+      const w = getEngine();
+      if (!w) return reject(new Error("engine unavailable"));
+      let cp = null, mate = null;
+      const timer = setTimeout(() => { w.removeEventListener("message", onMsg); w.postMessage("stop"); reject(new Error("engine timeout")); }, 20000);
       function onMsg(ev) {
         const line = String(ev.data || "");
+        const mainLine = line.indexOf(" multipv ") < 0 || line.indexOf(" multipv 1 ") > 0;
+        if (line.indexOf("info") === 0 && line.indexOf(" score ") > 0 && mainLine) {
+          const m = / score (cp|mate) (-?[0-9]+)/.exec(line);
+          if (m) { if (m[1] === "cp") { cp = Number(m[2]); mate = null; } else { mate = Number(m[2]); cp = null; } }
+        }
         if (line.indexOf("bestmove") !== 0) return;
         clearTimeout(timer);
         w.removeEventListener("message", onMsg);
         const uci = line.split(" ")[1];
-        if (!uci || uci === "(none)") reject(new Error("no move")); else resolve(uci);
+        resolve({ best: uci && uci !== "(none)" ? uci : null, cp: cp, mate: mate });
       }
       w.addEventListener("message", onMsg);
-      w.postMessage("ucinewgame");
-      w.postMessage("setoption name Skill Level value " + L.skill);
+      w.postMessage("setoption name Skill Level value " + opts.skill);
       w.postMessage("position fen " + fen);
-      w.postMessage("go depth " + L.depth + " movetime " + L.ms);
+      w.postMessage("go depth " + opts.depth + " movetime " + opts.ms);
     });
+    const next = engineQueue.then(run, run);
+    engineQueue = next.catch(() => {});
+    return next;
+  }
+  async function engineMove(fen, level) {
+    const L = LEVELS[level - 1] || LEVELS[0];
+    const r = await engineSearch(fen, L);
+    if (!r.best) throw new Error("no move");
+    return r.best;
   }
   // Without the engine (old browser, blocked download): take the best capture, else a random move.
   function fallbackMove(chess) {
@@ -612,7 +644,9 @@ export const CHESS_PAGE = `<!doctype html>
     box.style.color = "";
     game.moves.forEach((san, i) => {
       if (i % 2 === 0) box.append(el("span", "n", (i / 2 + 1) + "."));
-      const m = el("span", "m" + (i + 1 === viewPly ? " cur" : ""), san);
+      const a = analysisFor();
+      const q = a && a.marks[i] ? a.marks[i] : 0;
+      const m = el("span", "m" + (i + 1 === viewPly ? " cur" : "") + (q ? " q" + q : ""), san + (q ? MARKS[q] : ""));
       m.onclick = () => { viewPly = i + 1; render(); };
       box.append(m);
     });
@@ -641,6 +675,14 @@ export const CHESS_PAGE = `<!doctype html>
       viewOnly: !canMove,
       movable: { color: canMove ? colorName(game.you) : undefined, dests: canMove ? legalDests(chess) : new Map() },
     });
+    const shapes = [];
+    const a = analysisFor();
+    if (a && a.evals[viewPly] && a.evals[viewPly].best) {
+      const b = a.evals[viewPly].best;
+      shapes.push({ orig: b.slice(0, 2), dest: b.slice(2, 4), brush: "green" });
+    }
+    if (hint && hint.ply === game.ply && isLive()) shapes.push({ orig: hint.uci.slice(0, 2), dest: hint.uci.slice(2, 4), brush: "blue" });
+    cg.setAutoShapes(shapes);
   }
   function render() {
     if (route.view !== "game" || !game) return;
@@ -664,9 +706,185 @@ export const CHESS_PAGE = `<!doctype html>
     document.getElementById("prev").disabled = viewPly === 0;
     document.getElementById("next").disabled = viewPly === game.ply;
     document.getElementById("last").disabled = viewPly === game.ply;
+    renderAnalysis();
+    renderRematch();
+    const hintBtn = document.getElementById("hint");
+    hintBtn.hidden = !(game.mode === "bot" && myTurn() && isLive());
+    hintBtn.disabled = busy || hintBusy;
+    const analyseBtn = document.getElementById("analyse");
+    analyseBtn.hidden = game.status !== "finished" || !game.ply || Boolean(analysisFor());
+    analyseBtn.disabled = analysing;
+    if (analysing) analyseBtn.textContent = "⏳ Аналіз " + analysing;
+    else analyseBtn.textContent = "🔍 Аналіз";
     schedulePoll();
     if (botToMove()) setTimeout(maybeBotMove, 0);
   }
+  // ── Analysis ────────────────────────────────────────────────────────────
+  const MARKS = ["", "?!", "?", "??"];
+  const MARK_WORDS = ["", "неточність", "помилка", "груба помилка"];
+  const analyses = {};       // game id -> { evals: [{ cp (white's view), best, bestSan }], marks, accuracy }
+  let analysing = "";        // progress text while running
+  let hint = null, hintBusy = false;
+  function analysisFor() { return game ? analyses[game.id] || null : null; }
+  function winPct(cp) { return 50 + 50 * (2 / (1 + Math.exp(-0.00368208 * cp)) - 1); }
+  function clampCp(r, sideToMove) {
+    let cp = r.mate !== null ? (r.mate > 0 ? 1000 : -1000) : Math.max(-1000, Math.min(1000, r.cp || 0));
+    return sideToMove === "w" ? cp : -cp;
+  }
+  function evalText(e) {
+    if (e.mate !== null && e.mate !== undefined) return (e.mate > 0 ? "+" : "−") + "M" + Math.abs(e.mate);
+    const v = e.cp / 100;
+    return (v >= 0 ? "+" : "−") + Math.abs(v).toFixed(1);
+  }
+  async function analyse() {
+    const id = game.id, total = game.ply;
+    const uci = game.uci_moves.slice();
+    const chess = new Chess();
+    const evals = [];
+    try {
+      for (let i = 0; i <= total; i++) {
+        analysing = i + "/" + total;
+        if (route.view === "game" && game && game.id === id) render();
+        const fen = chess.fen();
+        const turn = chess.turn();
+        let e;
+        if (chess.isCheckmate()) e = { cp: turn === "w" ? -1000 : 1000, mate: 0, best: null };
+        else if (chess.isGameOver()) e = { cp: 0, mate: null, best: null };
+        else {
+          const r = await engineSearch(fen, { skill: 20, depth: 12, ms: 400 });
+          const whiteMate = r.mate === null ? null : (turn === "w" ? r.mate : -r.mate);
+          e = { cp: clampCp(r, turn), mate: whiteMate, best: r.best };
+          if (r.best) {
+            const tmp = new Chess(fen);
+            try { e.bestSan = tmp.move({ from: r.best.slice(0, 2), to: r.best.slice(2, 4), promotion: r.best[4] }).san; } catch (x) {}
+          }
+        }
+        evals.push(e);
+        if (i < total) chess.move({ from: uci[i].slice(0, 2), to: uci[i].slice(2, 4), promotion: uci[i][4] });
+      }
+    } catch (err) {
+      analysing = "";
+      alertMsg("Аналіз недоступний: " + err.message);
+      if (route.view === "game") render();
+      return;
+    }
+    // Per move: how much the mover's winning chances dropped.
+    const marks = [], acc = { w: [], b: [] };
+    for (let i = 0; i < total; i++) {
+      const mover = i % 2 === 0 ? "w" : "b";
+      const before = mover === "w" ? winPct(evals[i].cp) : 100 - winPct(evals[i].cp);
+      const after = mover === "w" ? winPct(evals[i + 1].cp) : 100 - winPct(evals[i + 1].cp);
+      const drop = Math.max(0, before - after);
+      const playedBest = evals[i].best && evals[i].best === uci[i];
+      marks.push(playedBest ? 0 : drop >= 30 ? 3 : drop >= 20 ? 2 : drop >= 10 ? 1 : 0);
+      acc[mover].push(Math.max(0, Math.min(100, 103.1668 * Math.exp(-0.04354 * drop) - 3.1669)));
+    }
+    const mean = (xs) => xs.length ? Math.round(xs.reduce((a, b) => a + b, 0) / xs.length) : null;
+    analyses[id] = { evals: evals, marks: marks, accuracy: { w: mean(acc.w), b: mean(acc.b) } };
+    analysing = "";
+    haptic("success");
+    if (route.view === "game" && game && game.id === id) render();
+  }
+  function renderAnalysis() {
+    const a = analysisFor();
+    const bar = document.getElementById("evalbar"), box = document.getElementById("comment");
+    bar.hidden = !a;
+    box.hidden = !a;
+    if (!a) return;
+    const e = a.evals[viewPly];
+    const pct = winPct(e.cp);
+    document.getElementById("evalfill").style.width = (orientation === "white" ? pct : 100 - pct) + "%";
+    if (orientation !== "white") { document.getElementById("evalfill").style.left = "auto"; document.getElementById("evalfill").style.right = "0"; }
+    else { document.getElementById("evalfill").style.left = "0"; document.getElementById("evalfill").style.right = "auto"; }
+    document.getElementById("evaltext").textContent = evalText(e);
+    box.replaceChildren();
+    let text;
+    if (viewPly === 0) text = "Початкова позиція. Зелена стрілка — найкращий хід.";
+    else {
+      const i = viewPly - 1, q = a.marks[i];
+      const label = (Math.floor(i / 2) + 1) + (i % 2 === 0 ? ". " : "… ") + game.moves[i];
+      const prev = a.evals[i];
+      text = label + (q ? MARKS[q] + " — " + MARK_WORDS[q] + "." + (prev.bestSan ? " Краще було " + prev.bestSan + "." : "") : " — добрий хід.");
+    }
+    box.append(el("div", "", text));
+    const accRow = el("div", "acc");
+    accRow.append(el("span", "", "⚪ " + game.white.name + ": " + a.accuracy.w + "%"), el("span", "", "⚫ " + game.black.name + ": " + a.accuracy.b + "%"));
+    box.append(accRow);
+    const counts = el("div", "acc");
+    const count = (color, q) => a.marks.filter((m, i) => m === q && (i % 2 === 0) === (color === "w")).length;
+    counts.append(
+      el("span", "", "?! " + count("w", 1) + " · ? " + count("w", 2) + " · ?? " + count("w", 3)),
+      el("span", "", "?! " + count("b", 1) + " · ? " + count("b", 2) + " · ?? " + count("b", 3)));
+    box.append(counts);
+  }
+  async function showHint() {
+    if (hintBusy) return;
+    hintBusy = true;
+    render();
+    try {
+      const r = await engineSearch(game.fen, { skill: 20, depth: 12, ms: 800 });
+      if (r.best) hint = { ply: game.ply, uci: r.best };
+    } catch (e) { alertMsg("Підказка недоступна: " + e.message); }
+    hintBusy = false;
+    render();
+  }
+
+  // ── Rematch ─────────────────────────────────────────────────────────────
+  function renderRematch() {
+    const box = document.getElementById("rematch-box");
+    box.replaceChildren();
+    const show = game.status === "finished" && Boolean(game.you);
+    box.hidden = !show;
+    if (!show) return;
+    const button = (text, cls, onclick) => { const b = el("button", cls, text); b.onclick = onclick; b.disabled = busy; return b; };
+    if (game.mode === "bot") {
+      box.append(button("🔁 Ще раз (кольори навпаки)", "primary", async () => {
+        busy = true; render();
+        try {
+          const data = await post("bot/new", { level: game.bot_level, color: game.you === "w" ? "b" : "w" });
+          lists = null;
+          busy = false;
+          go({ view: "game", id: data.game.id }, true);
+        } catch (e) { busy = false; alertMsg(e.message); render(); }
+      }));
+      return;
+    }
+    if (game.rematch_game_id) {
+      box.append(button("▶ До реваншу", "primary", () => go({ view: "game", id: game.rematch_game_id }, true)));
+      return;
+    }
+    const me = game.you === "w" ? game.white.id : game.black.id;
+    const opponentName = game.you === "w" ? game.black.name : game.white.name;
+    const offer = game.rematch_offer_by;
+    if (offer === me) {
+      box.append(el("div", "hint", "🔁 Ви запропонували реванш. Чекаємо на відповідь " + opponentName + "…"));
+    } else if (offer) {
+      box.append(el("div", "", "🔁 " + opponentName + " пропонує реванш"));
+      const row = el("div", "row");
+      row.append(button("Прийняти", "primary", () => rematchAction("accept")), button("Відхилити", "", () => rematchAction("decline")));
+      box.append(row);
+    } else {
+      box.append(button("🔁 Реванш", "primary", () => rematchAction("offer")));
+    }
+    const first = box.querySelector("button");
+    if (first && !first.parentElement.classList.contains("row")) first.style.width = "100%";
+  }
+  async function rematchAction(kind) {
+    busy = true;
+    render();
+    try {
+      const data = await post("rematch", { game_id: game.id, action: kind });
+      busy = false;
+      if (data.new_game_id) { haptic("success"); lists = null; go({ view: "game", id: data.new_game_id }, true); return; }
+      setGame(data.game);
+    } catch (e) {
+      busy = false;
+      alertMsg(e.message);
+      try { setGame(await gameApi("game")); } catch (ignored) {}
+    }
+    render();
+  }
+
   function setGame(next) {
     if (route.view !== "game" || next.id !== route.id) return;
     const wasLive = !game || game.id !== next.id || viewPly === game.ply;
@@ -674,14 +892,17 @@ export const CHESS_PAGE = `<!doctype html>
     const turnArrived = game && game.id === next.id && next.ply !== game.ply && next.status === "active" && next.you && next.turn === next.you;
     game = next;
     if (next.server_time) clockOffset = Date.parse(next.server_time) - Date.now();
-    if (changed) expiredRefresh = false;
+    if (changed) { expiredRefresh = false; if (hint && hint.ply !== next.ply) hint = null; }
     if (wasLive || viewPly > game.ply) viewPly = game.ply;
     if (turnArrived) { haptic("success"); refreshLists().then(() => { if (route.view === "game") { renderStrip(); syncChrome(); } }); }
     render();
   }
   function schedulePoll() {
     clearTimeout(pollTimer);
-    if (!game || game.status !== "active" || busy || route.view !== "game" || game.mode === "bot") return;
+    if (!game || busy || route.view !== "game" || game.mode === "bot") return;
+    // Finished games keep polling while a rematch can still be offered or accepted.
+    const waitingRematch = game.status === "finished" && game.you && !game.rematch_game_id;
+    if (game.status !== "active" && !waitingRematch) return;
     const id = game.id;
     pollTimer = setTimeout(async () => {
       if (document.visibilityState === "visible" && !busy && game && game.id === id) {
@@ -794,6 +1015,8 @@ export const CHESS_PAGE = `<!doctype html>
     document.getElementById("draw-accept").onclick = () => action("draw", { action: "accept" }, "Погодитися на нічию?");
     document.getElementById("draw-decline").onclick = () => action("draw", { action: "decline" });
     document.getElementById("pgn").onclick = showPgn;
+    document.getElementById("analyse").onclick = () => { if (!analysing) analyse(); };
+    document.getElementById("hint").onclick = showHint;
     setGame(first);
   }
 
