@@ -7,7 +7,9 @@ edits the game card after every move, enforces the time per move and messages
 the players privately when it is their turn.
 
 Ways in:
-    /chess                 menu: challenge a player (picked from people seen in the chat) or an open challenge
+    /chess                 menu: your games in this chat (one tap opens the board), challenge a player
+                           (picked from people seen in the chat) or an open challenge
+    /chess in private      all your games
     /chess @username       challenge that user
     /chess (as a reply)    challenge the author of that message
 
@@ -92,6 +94,82 @@ def menu_markup(owner: int) -> InlineKeyboardMarkup:
 
 
 MENU_TEXT = "♟ <b>Шахи</b>\n\nКого викликати на партію?"
+MAX_GAME_BUTTONS = 5
+
+
+def _time_left(deadline: str | None) -> str:
+    """Rough time left until an ISO deadline: "5 год", "2 д", "<1 год"."""
+    if not deadline:
+        return ""
+    try:
+        when = datetime.fromisoformat(deadline.replace("Z", "+00:00"))
+    except ValueError:
+        return ""
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=UTC)
+    left = when - datetime.now(UTC)
+    hours = left.total_seconds() / 3600
+    if hours < 1:
+        return "<1 год"
+    if hours < 48:
+        return f"{int(hours)} год"
+    return f"{int(hours // 24)} д"
+
+
+def game_button_label(game: dict[str, Any], with_chat: bool = False) -> str:
+    """ "🟢 Аня · твій хід · 5 год" for a game summary from the worker."""
+    turn = "🟢" if game.get("your_turn") else "⏳"
+    parts = [
+        f"{turn} {game.get('opponent_name') or 'Гравець'}",
+        "твій хід" if game.get("your_turn") else "хід суперника",
+    ]
+    left = _time_left(game.get("turn_deadline"))
+    if left:
+        parts.append(left)
+    if with_chat and game.get("chat_title"):
+        parts.append(str(game["chat_title"]))
+    label = " · ".join(parts)
+    return label if len(label) <= 60 else label[:59] + "…"
+
+
+def game_rows(
+    games: list[dict[str, Any]], bot_username: str, with_chat: bool = False
+) -> list[list[InlineKeyboardButton]]:
+    return [
+        [
+            InlineKeyboardButton(
+                game_button_label(game, with_chat), url=f"{_app_link(bot_username)}?startapp={game['id']}"
+            )
+        ]
+        for game in games[:MAX_GAME_BUTTONS]
+    ]
+
+
+async def _active_games(user_id: int, chat_id: int | None) -> list[dict[str, Any]]:
+    """The player's active games (yours to move first); empty when the worker can't be reached."""
+    client = await get_d1_api_client(require_dual_write=False)
+    if client is None:
+        return []
+    try:
+        data = await client.list_chess_games(user_id, chat_id)
+    except D1ApiError as error:
+        logger.warning("chess: could not list games: %s", error)
+        return []
+    active = data.get("active")
+    return active if isinstance(active, list) else []
+
+
+async def _menu(owner: int, chat_id: int, bot_username: str) -> tuple[str, InlineKeyboardMarkup]:
+    """The /chess menu: the owner's games in this chat on top, then the challenge options."""
+    games = await _active_games(owner, chat_id)
+    rows = game_rows(games, bot_username) + list(menu_markup(owner).inline_keyboard)
+    if not games:
+        return MENU_TEXT, InlineKeyboardMarkup(rows)
+    mine = sum(1 for game in games if game.get("your_turn"))
+    head = (
+        f"Твої партії тут ({len(games)}" + (f", твій хід у {mine}" if mine else "") + ") — натисни, щоб відкрити дошку."
+    )
+    return f"♟ <b>Шахи</b>\n\n{head}\nАбо виклич когось на нову партію:", InlineKeyboardMarkup(rows)
 
 
 def picker_markup(owner: int, members: list[dict[str, Any]], page: int) -> InlineKeyboardMarkup:
@@ -178,20 +256,18 @@ async def chess_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     if not message or not chat or not user:
         return
 
+    configured = bool(_short_name()) and await get_d1_api_client(require_dual_write=False) is not None
     if chat.type == ChatType.PRIVATE:
-        await message.reply_text(
-            "♟ Шахи поки що грають у групах: додай мене в групу й надішли там /chess.\n"
-            "Сюди я писатиму, коли твій хід і коли час на хід спливає.\n"
-            "Гра з випадковим суперником з'явиться згодом."
-        )
+        await _private_games(message, context, user.id, configured)
         return
-    if not _short_name() or await get_d1_api_client(require_dual_write=False) is None:
+    if not configured:
         await message.reply_text("Шахи не налаштовано (потрібні CHESS_APP_SHORT_NAME і D1_API_URL).")
         return
 
     target = await _target_from_message(message, context, chat.id, user)
     if target is None:
-        await message.reply_text(MENU_TEXT, parse_mode=ParseMode.HTML, reply_markup=menu_markup(user.id))
+        text, markup = await _menu(user.id, chat.id, context.bot.username)
+        await message.reply_text(text, parse_mode=ParseMode.HTML, reply_markup=markup)
         return
     if isinstance(target, str):
         await message.reply_text(target)
@@ -202,6 +278,29 @@ async def chess_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         parse_mode=ParseMode.HTML,
         reply_markup=settings_markup(user.id, target_id, "r", DEFAULT_DAYS),
     )
+
+
+PRIVATE_HELP = (
+    "♟ Шахи грають у групах: додай мене в групу й надішли там /chess.\n"
+    "Сюди я писатиму, коли твій хід і коли час на хід спливає.\n"
+    "Гра з випадковим суперником з'явиться згодом."
+)
+
+
+async def _private_games(message: Message, context: ContextTypes.DEFAULT_TYPE, user_id: int, configured: bool) -> None:
+    """/chess in a private chat: all the player's active games, one tap to each board."""
+    games = await _active_games(user_id, None) if configured else []
+    if not games:
+        await message.reply_text(PRIVATE_HELP)
+        return
+    bot_username = context.bot.username
+    mine = sum(1 for game in games if game.get("your_turn"))
+    text = f"♟ <b>Твої партії</b> ({len(games)}" + (f", твій хід у {mine}" if mine else "") + ")"
+    if len(games) > MAX_GAME_BUTTONS:
+        text += f"\nТут перші {MAX_GAME_BUTTONS}; усі — у «📋 Усі партії»."
+    rows = game_rows(games, bot_username, with_chat=True)
+    rows.append([InlineKeyboardButton("📋 Усі партії", url=_app_link(bot_username))])
+    await message.reply_text(text, parse_mode=ParseMode.HTML, reply_markup=InlineKeyboardMarkup(rows))
 
 
 async def _target_from_message(
@@ -278,7 +377,8 @@ async def handle_chess_callback(update: Update, context: ContextTypes.DEFAULT_TY
         await _delete_or_clear(message)
     elif action == "m":
         await query.answer()
-        await _edit(message, MENU_TEXT, menu_markup(owner))
+        text, markup = await _menu(owner, chat_id, context.bot.username)
+        await _edit(message, text, markup)
     elif action == "p":
         await query.answer()
         members = await Database.get_recent_chat_members(chat_id, limit=MAX_MEMBERS + 1)

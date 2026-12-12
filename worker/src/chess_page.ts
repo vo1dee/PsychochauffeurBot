@@ -1,5 +1,7 @@
 // The chess Mini App page served at GET /chess. It is opened from a game card with
 // t.me/<bot>/<app>?startapp=<game_id>; Telegram passes the id as start_param.
+// Opened without a game (t.me/<bot>/<app>, the bot's profile) it lists the player's games;
+// /chess?game=<id> and /chess?lobby=1 switch between the two inside the Mini App.
 // Board: chessground (GPL-3.0-or-later, lichess) + chess.js for legal moves, both from jsDelivr.
 // The worker re-checks every move; this page only offers legal ones.
 // (No template literals in the page script: this whole file is one.)
@@ -75,6 +77,17 @@ export const CHESS_PAGE = `<!doctype html>
   #promo .box { display: flex; gap: 6px; background: var(--bg); padding: 10px; border-radius: 12px; }
   #promo button { width: 64px; height: 64px; font-size: 40px; line-height: 1; padding: 0; background: var(--card); }
   .error { background: var(--card); border-radius: 10px; padding: 14px; text-align: center; margin-top: 30vh; }
+  h1 { font-size: 20px; margin: 4px 0 12px; }
+  h2 { font-size: 15px; color: var(--hint); font-weight: 600; margin: 18px 0 8px; }
+  .game { display: flex; align-items: center; gap: 10px; background: var(--card); border-radius: 12px; padding: 12px;
+          margin-bottom: 8px; color: var(--text); text-decoration: none; }
+  .game .icon { font-size: 22px; flex: none; }
+  .game .body { flex: 1; min-width: 0; }
+  .game .title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .game .meta { color: var(--hint); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .game.mine { box-shadow: inset 0 0 0 2px var(--accent); }
+  .empty { color: var(--hint); text-align: center; padding: 24px 8px; }
+  #to-lobby { display: block; width: 100%; margin-top: 8px; }
 </style>
 </head>
 <body>
@@ -101,6 +114,7 @@ export const CHESS_PAGE = `<!doctype html>
     <button id="offer-draw">🤝 Нічия</button>
     <button class="danger" id="resign">🏳️ Здатися</button>
   </div>
+  <button id="to-lobby">☰ Мої партії</button>
 </template>
 
 <script type="module">
@@ -147,9 +161,12 @@ export const CHESS_PAGE = `<!doctype html>
     try { tg.setHeaderColor("bg_color"); tg.setBackgroundColor("bg_color"); } catch (e) {}
   }
 
+  // ?lobby=1 and ?game=<id> (links inside the app) win over the start_param the app was opened with.
   function gameId() {
+    const query = new URLSearchParams(location.search);
+    if (query.get("lobby")) return null;
     const fromTelegram = tg && tg.initDataUnsafe && tg.initDataUnsafe.start_param;
-    return fromTelegram || new URLSearchParams(location.search).get("game");
+    return query.get("game") || fromTelegram || null;
   }
 
   async function api(path, payload) {
@@ -421,7 +438,72 @@ export const CHESS_PAGE = `<!doctype html>
     document.getElementById("resign").onclick = () => action("resign", {}, "Здатися в цій партії?");
     document.getElementById("offer-draw").onclick = () => action("draw", { action: "offer" }, "Запропонувати нічию?");
     document.getElementById("draw-accept").onclick = () => action("draw", { action: "accept" }, "Погодитися на нічию?");
+    document.getElementById("to-lobby").onclick = () => { location.href = "/chess?lobby=1"; };
     document.getElementById("draw-decline").onclick = () => action("draw", { action: "decline" });
+  }
+
+  function deadlineText(iso) {
+    if (!iso) return "";
+    const left = Date.parse(iso) - Date.now();
+    return left > 0 ? "⏳ " + timeLeft(left) : "⏳ час вийшов";
+  }
+
+  function gameCard(g) {
+    const a = document.createElement("a");
+    a.className = "game" + (g.your_turn ? " mine" : "");
+    a.href = "/chess?game=" + g.id;
+    const icon = document.createElement("div");
+    icon.className = "icon";
+    const body = document.createElement("div");
+    body.className = "body";
+    const title = document.createElement("div");
+    title.className = "title";
+    title.textContent = (g.color === "w" ? "⚪ " : "⚫ ") + "проти " + g.opponent_name;
+    const meta = document.createElement("div");
+    meta.className = "meta";
+    const bits = [];
+    if (g.status === "active") {
+      icon.textContent = g.your_turn ? "🟢" : "⏳";
+      bits.push(g.your_turn ? "твій хід" : "хід суперника");
+      if (g.turn_deadline) bits.push(deadlineText(g.turn_deadline));
+      else bits.push(g.time_control);
+    } else {
+      icon.textContent = { win: "🏆", loss: "😔", draw: "🤝", aborted: "🚫" }[g.outcome] || "🏁";
+      bits.push({ win: "перемога", loss: "поразка", draw: "нічия", aborted: "скасовано" }[g.outcome] || "завершено");
+      if (g.termination_label && g.outcome !== "aborted") bits.push(g.termination_label.toLowerCase());
+    }
+    if (g.chat_title) bits.push(g.chat_title);
+    meta.textContent = bits.join(" · ");
+    body.append(title, meta);
+    a.append(icon, body);
+    return a;
+  }
+
+  async function showLobby() {
+    const res = await fetch("/chess/api/games", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ initData: tg.initData }),
+    });
+    const data = await res.json().catch(() => ({ ok: false, reason: "HTTP " + res.status }));
+    if (!data.ok) return fail("⚠️ " + (data.reason || "Помилка"));
+    app.replaceChildren();
+    const h = document.createElement("h1");
+    h.textContent = "♟ Мої партії";
+    app.append(h);
+    const section = (title, games, empty) => {
+      const h2 = document.createElement("h2");
+      h2.textContent = title;
+      app.append(h2);
+      if (!games.length) {
+        const e = document.createElement("div");
+        e.className = "empty";
+        e.textContent = empty;
+        app.append(e);
+      }
+      games.forEach((g) => app.append(gameCard(g)));
+    };
+    section("Активні", data.active, "Активних партій немає. Надішли /chess у групі, щоб викликати когось.");
+    if (data.finished.length) section("Нещодавно завершені", data.finished, "");
   }
 
   async function start() {
@@ -431,9 +513,16 @@ export const CHESS_PAGE = `<!doctype html>
       tg.ready();
       tg.expand();
       try { tg.disableVerticalSwipes(); } catch (e) {}
+      // Opened from the games list inside the app: Telegram's back button returns to it.
+      if (new URLSearchParams(location.search).get("game") && tg.BackButton) {
+        tg.BackButton.onClick(() => { location.href = "/chess?lobby=1"; });
+        tg.BackButton.show();
+      }
     }
-    if (!tg || !tg.initData) return fail("Відкрийте дошку з картки партії в Telegram.");
-    if (!gameId()) return fail("Партію не вказано. Відкрийте дошку з картки партії в чаті.");
+    if (!tg || !tg.initData) return fail("Відкрийте шахи з Telegram: картка партії в чаті або /chess.");
+    if (!gameId()) {
+      try { return await showLobby(); } catch (e) { return fail("⚠️ " + e.message); }
+    }
     try {
       const first = await api("game", {});
       orientation = first.you === "b" ? "black" : "white";

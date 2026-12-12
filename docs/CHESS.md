@@ -4,8 +4,9 @@ Two people in a group chat play a game of chess. The challenge is made with butt
 the game is played on a board in a Telegram Mini App. Games are asynchronous: each player moves
 whenever they open the board, and the game's card in the chat shows whose turn it is.
 
-Done: challenges in groups (step 1); time per move, timeouts and private notifications (step 2).
-Planned: ratings (Glicko-2), history and stats, a Mini App lobby, random opponents.
+Done: challenges in groups (step 1); time per move, timeouts and private notifications (step 2);
+a list of your games.
+Planned: ratings (Glicko-2), full history and stats, random opponents.
 
 ## How it works
 
@@ -57,6 +58,18 @@ The worker writes to players in their private chat with the bot:
 Telegram only lets a bot write to people who have started it, so the card reminds players to tap
 Start in the bot's chat. Players who haven't are skipped (the 403 is ignored); the group card
 still shows whose turn it is.
+
+## Finding your games
+
+A game card can be far up the chat, so there are shorter ways back to a board:
+
+- `/chess` in the group shows your active games in that group on top of the menu
+  ("🟢 Аня · твій хід · 5 год"); one tap opens the board.
+- `/chess` in the private chat with the bot lists your games in every group, plus "📋 Усі партії".
+- The Mini App opened without a game (the bot's profile, or `t.me/<bot>/<app>`) shows
+  **Мої партії**: active games (yours to move first) and the latest finished ones. A board opened
+  from there has "☰ Мої партії" and Telegram's back button to return.
+- The private "your turn" message has a button to the board (step 2).
 
 Bots can't list a group's members, so the picker shows people the bot has seen writing
 (`messages` table). Users with `/private` mode on are left out of the picker (they can still be
