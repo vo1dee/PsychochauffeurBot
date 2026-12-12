@@ -16,6 +16,7 @@
 import { Chess } from "chess.js";
 import { CHESS_PAGE } from "./chess_page";
 import { applyPendingRatings, currentRatings, history as gameHistory, leaderboard, profile } from "./chess_ratings";
+import { BOT_ID, botColor, cancelSeek, createBotGame, expireQueue, queueStatus, seek } from "./chess_modes";
 import { announce, type ChessEvent, TERMINATION_LABELS, timeControlLabel, turnOf, updateCard } from "./chess_telegram";
 import { authenticate, type WebAppEnv } from "./webapp";
 
@@ -48,6 +49,8 @@ export interface GameRow {
   white_delta: number | null;      // set when ratings are applied after the game
   black_delta: number | null;
   rating_applied: number;
+  mode: "chat" | "random" | "bot";
+  bot_level: number | null;
   created_at: string;
   updated_at: string;
   finished_at: string | null;
@@ -142,9 +145,10 @@ async function loadMoves(db: D1Database, id: string): Promise<MoveRow[]> {
   return result.results;
 }
 
-export async function createGame(db: D1Database, body: Record<string, unknown>): Promise<GameRow> {
-  const whiteId = positiveInteger(body.white_id, "white_id");
-  const blackId = positiveInteger(body.black_id, "black_id");
+export async function createGame(db: D1Database, body: Record<string, unknown>, options: { allowBot?: boolean } = {}): Promise<GameRow> {
+  const playerId = (value: unknown, field: string) => (options.allowBot && value === BOT_ID ? BOT_ID : positiveInteger(value, field));
+  const whiteId = playerId(body.white_id, "white_id");
+  const blackId = playerId(body.black_id, "black_id");
   if (whiteId === blackId) throw new ChessError("white_id and black_id must differ");
   if (typeof body.chat_id !== "number" || !Number.isSafeInteger(body.chat_id)) throw new ChessError("chat_id must be an integer");
   const cardMessageId = body.card_message_id === undefined || body.card_message_id === null ? null : positiveInteger(body.card_message_id, "card_message_id");
@@ -165,7 +169,7 @@ export async function createGame(db: D1Database, body: Record<string, unknown>):
     status: "active", result: null, termination: null, fen: new Chess().fen(), ply: 0, last_san: null, draw_offer_by: null,
     per_move_secs: perMoveSecs, turn_deadline: deadlineAfter(now, perMoveSecs), reminder_sent: 0,
     rated: rated ? 1 : 0, white_rating_before: ratings.white, black_rating_before: ratings.black, white_delta: null, black_delta: null,
-    rating_applied: 0, created_at: iso, updated_at: iso, finished_at: null,
+    rating_applied: 0, mode: "chat", bot_level: null, created_at: iso, updated_at: iso, finished_at: null,
   };
   await db.prepare(`INSERT INTO chess_games (id, chat_id, chat_title, card_message_id, app_link, white_id, black_id, white_name, black_name, fen,
     per_move_secs, turn_deadline, rated, white_rating_before, black_rating_before, created_at, updated_at)
@@ -248,6 +252,7 @@ export async function draw(db: D1Database, game: GameRow, userId: number, action
   const color = colorOf(game, userId);
   if (!color) throw new ChessError("Ви не граєте в цій партії", 403);
   if (game.status !== "active") throw new ChessError("Партію завершено", 409);
+  if (game.mode === "bot") throw new ChessError("Бот не погоджується на нічию — грай до кінця або здавайся 🙂", 409);
   const opponentId = color === "w" ? game.black_id : game.white_id;
   const now = new Date().toISOString();
   let update: D1Result;
@@ -286,6 +291,9 @@ export async function gameView(db: D1Database, game: GameRow, userId: number) {
     white: { id: game.white_id, name: game.white_name, rating: roundOrNull(game.white_rating_before), delta: roundOrNull(game.white_delta) },
     black: { id: game.black_id, name: game.black_name, rating: roundOrNull(game.black_rating_before), delta: roundOrNull(game.black_delta) },
     rated: game.rated === 1,
+    mode: game.mode ?? "chat",
+    bot_level: game.bot_level ?? null,
+    bot_color: botColor(game),
     status: game.status,
     result: game.result,
     termination: game.termination,
@@ -329,6 +337,8 @@ export interface GameSummary {
   time_control: string;
   rated: boolean;
   rating_delta: number | null;     // your rating change, once applied
+  mode: GameRow["mode"];
+  bot_level: number | null;
 }
 
 export function summarize(game: GameRow, userId: number): GameSummary {
@@ -355,6 +365,8 @@ export function summarize(game: GameRow, userId: number): GameSummary {
     termination_label: game.termination ? TERMINATION_LABELS[game.termination] ?? game.termination : null,
     time_control: timeControlLabel(game.per_move_secs),
     rated: game.rated === 1,
+    mode: game.mode ?? "chat",
+    bot_level: game.bot_level ?? null,
     rating_delta: (color === "w" ? game.white_delta : game.black_delta) === null ? null
       : Math.round((color === "w" ? game.white_delta : game.black_delta) as number),
   };
@@ -382,7 +394,7 @@ export async function listGames(db: D1Database, userId: number, chatId: number |
 // ── Clock ─────────────────────────────────────────────────────────────
 
 // Ends overdue games and reminds players whose time is running out. The bot calls it every 10 minutes.
-export async function runChessClock(env: WebAppEnv): Promise<{ timeouts: number; reminders: number; rated: number }> {
+export async function runChessClock(env: WebAppEnv): Promise<{ timeouts: number; reminders: number; rated: number; expired: number }> {
   const db = env.DATA_DB;
   const token = env.TELEGRAM_BOT_TOKEN;
   let timeouts = 0;
@@ -411,7 +423,8 @@ export async function runChessClock(env: WebAppEnv): Promise<{ timeouts: number;
   // Also rates games from before ratings existed (the first run after the upgrade) and any game
   // whose rating did not get applied when it ended.
   const rated = (await applyPendingRatings(db)).length;
-  return { timeouts, reminders, rated };
+  const expired = await expireQueue(db, env.TELEGRAM_BOT_TOKEN);
+  return { timeouts, reminders, rated, expired };
 }
 
 // ── Routes ───────────────────────────────────────────────────────────────────
@@ -431,6 +444,13 @@ export async function chessBotOperation(path: string, body: Record<string, unkno
     if (typeof body.chat_id !== "number" || !Number.isSafeInteger(body.chat_id)) throw new ChessError("chat_id must be an integer");
     return leaderboard(env.DATA_DB, body.chat_id);
   }
+  if (path === "/v1/chess/seek") {
+    const userId = positiveInteger(body.user_id, "user_id");
+    const result = await seek(env.DATA_DB, userId, typeof body.name === "string" ? body.name : "");
+    if (result.status === "matched" && env.TELEGRAM_BOT_TOKEN) await announce(env.TELEGRAM_BOT_TOKEN, result.game, "start", userId);
+    return result.status === "matched" ? { status: "matched", game: summarize(result.game, userId) } : result;
+  }
+  if (path === "/v1/chess/seek/cancel") return { cancelled: await cancelSeek(env.DATA_DB, positiveInteger(body.user_id, "user_id")) };
   if (path === "/v1/chess/games") {
     const userId = positiveInteger(body.user_id, "user_id");
     const chatId = typeof body.chat_id === "number" && Number.isSafeInteger(body.chat_id) ? body.chat_id : null;
@@ -444,7 +464,31 @@ function json(body: unknown, status = 200): Response {
 }
 
 const API_PATHS = new Set(["/chess/api/game", "/chess/api/move", "/chess/api/resign", "/chess/api/draw", "/chess/api/abort", "/chess/api/games",
-  "/chess/api/profile", "/chess/api/history"]);
+  "/chess/api/profile", "/chess/api/history", "/chess/api/bot/new", "/chess/api/seek", "/chess/api/seek/cancel"]);
+
+// Stockfish 10 (GPL-3.0, stockfish.js on npm), proxied from jsDelivr so the page can start it as a
+// same-origin Web Worker (browsers refuse cross-origin worker scripts) and it finds its .wasm next to it.
+const ENGINE_VERSION = "10.0.2";
+const ENGINE_FILES: Record<string, string> = {
+  "stockfish.wasm.js": "application/javascript; charset=utf-8",
+  "stockfish.wasm": "application/wasm",
+};
+
+async function engineFile(name: string): Promise<Response> {
+  const type = ENGINE_FILES[name];
+  if (!type) return new Response("not found", { status: 404 });
+  const upstream = await fetch(`https://cdn.jsdelivr.net/npm/stockfish.js@${ENGINE_VERSION}/${name}`, {
+    cf: { cacheEverything: true, cacheTtl: 30 * 86400 },
+  });
+  if (!upstream.ok) return new Response("engine unavailable", { status: 502 });
+  return new Response(upstream.body, {
+    headers: { "Content-Type": type, "Cache-Control": "public, max-age=2592000, immutable" },
+  });
+}
+
+function announceStart(env: WebAppEnv, ctx: ExecutionContext, game: GameRow, actorId: number): void {
+  if (env.TELEGRAM_BOT_TOKEN) ctx.waitUntil(announce(env.TELEGRAM_BOT_TOKEN, game, "start", actorId));
+}
 
 // Returns a Response for /chess routes, or null so the caller handles the request.
 export async function handleChess(request: Request, env: WebAppEnv, ctx: ExecutionContext): Promise<Response | null> {
@@ -452,6 +496,7 @@ export async function handleChess(request: Request, env: WebAppEnv, ctx: Executi
   if (request.method === "GET" && path === "/chess") {
     return new Response(CHESS_PAGE, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } });
   }
+  if (request.method === "GET" && path.startsWith("/chess/engine/")) return engineFile(path.slice("/chess/engine/".length));
   if (request.method !== "POST" || !API_PATHS.has(path)) return null;
 
   let body: Record<string, unknown>;
@@ -464,7 +509,28 @@ export async function handleChess(request: Request, env: WebAppEnv, ctx: Executi
   }
   const user = await authenticate(body, env);
   if (user instanceof Response) return user;
-  if (path === "/chess/api/games") return json({ ok: true, ...(await listGames(env.DATA_DB, user.id, null)) });
+  if (path === "/chess/api/games") {
+    return json({ ok: true, ...(await listGames(env.DATA_DB, user.id, null)), seeking: await queueStatus(env.DATA_DB, user.id) });
+  }
+  const userName = [user.first_name, user.last_name].filter(Boolean).join(" ") || "Гравець";
+  try {
+    if (path === "/chess/api/bot/new") {
+      const game = await createBotGame(env.DATA_DB, user.id, userName, body);
+      return json({ ok: true, game: await gameView(env.DATA_DB, game, user.id) });
+    }
+    if (path === "/chess/api/seek") {
+      const result = await seek(env.DATA_DB, user.id, userName);
+      if (result.status === "matched") {
+        announceStart(env, ctx, result.game, user.id);
+        return json({ ok: true, status: "matched", game_id: result.game.id });
+      }
+      return json({ ok: true, ...result });
+    }
+    if (path === "/chess/api/seek/cancel") return json({ ok: true, cancelled: await cancelSeek(env.DATA_DB, user.id) });
+  } catch (error) {
+    if (error instanceof ChessError) return json({ ok: false, reason: error.message }, error.status);
+    throw error;
+  }
   // Profiles are visible to every signed-in player (names come from shared group chats).
   const subject = typeof body.user_id === "number" && Number.isSafeInteger(body.user_id) && body.user_id > 0 ? body.user_id : user.id;
   if (path === "/chess/api/profile") return json({ ok: true, profile: await profile(env.DATA_DB, subject), you: user.id });
@@ -492,7 +558,13 @@ export async function handleChess(request: Request, env: WebAppEnv, ctx: Executi
   try {
     if (path === "/chess/api/move") {
       const ply = typeof body.ply === "number" ? body.ply : -1;
-      await playMove(env.DATA_DB, game, user.id, ply, typeof body.uci === "string" ? body.uci : "");
+      // In a bot game the player's browser runs the engine and posts the bot's moves.
+      let mover = user.id;
+      if (body.as_bot === true) {
+        if (game.mode !== "bot" || !colorOf(game, user.id)) throw new ChessError("Це не партія з ботом", 403);
+        mover = BOT_ID;
+      }
+      await playMove(env.DATA_DB, game, mover, ply, typeof body.uci === "string" ? body.uci : "");
       event = "move";
     } else if (path === "/chess/api/resign") {
       await resign(env.DATA_DB, game, user.id);

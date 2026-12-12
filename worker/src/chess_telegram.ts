@@ -121,7 +121,7 @@ export function cardMarkup(game: GameRow): Markup | undefined {
   return { inline_keyboard: [[{ text, url: link }]] };
 }
 
-async function botApi(token: string, method: string, payload: Record<string, unknown>): Promise<string | null> {
+export async function botApi(token: string, method: string, payload: Record<string, unknown>): Promise<string | null> {
   const response = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -145,13 +145,14 @@ export async function updateCard(token: string, game: GameRow): Promise<string |
 
 // ── Private messages ─────────────────────────────────────────────────────────
 
-export type ChessEvent = "move" | "resign" | "draw_offer" | "draw_decline" | "draw_accept" | "abort" | "timeout" | "reminder";
+export type ChessEvent = "move" | "resign" | "draw_offer" | "draw_decline" | "draw_accept" | "abort" | "timeout" | "reminder" | "start";
 
 function opponentOf(game: GameRow, userId: number): { id: number; name: string } {
   return userId === game.white_id ? { id: game.black_id, name: game.black_name } : { id: game.white_id, name: game.white_name };
 }
 
 function where(game: GameRow): string {
+  if (game.mode === "random") return " 🌍";
   return game.chat_title ? ` у «${escapeHtml(game.chat_title)}»` : "";
 }
 
@@ -172,6 +173,16 @@ export function privateMessage(game: GameRow, recipient: number, event: ChessEve
     const ratingLine = game.rated === 1 && delta !== null && before !== null
       ? `\nРейтинг: ${Math.round(before + delta)} (${Math.round(delta) >= 0 ? "+" : "−"}${Math.abs(Math.round(delta))})` : "";
     return { text: `♟ ${outcomeFor(game, recipient)} у партії проти <b>${opponent}</b>${where(game)}\n${label}${ratingLine}`, button: "🔍 Переглянути партію" };
+  }
+  if (event === "start") {
+    const you = recipient === game.white_id ? "⚪ білими" : "⚫ чорними";
+    const theirRating = recipient === game.white_id ? game.black_rating_before : game.white_rating_before;
+    const yourTurn = turnOf(game.fen) === (recipient === game.white_id ? "w" : "b");
+    return {
+      text: `🌍 Знайдено суперника: <b>${opponent}</b>${theirRating !== null ? ` (${Math.round(theirRating)})` : ""}\n`
+        + `Ти граєш ${you} · ${timeControlLabel(game.per_move_secs)} · 🏆 рейтингова\n${yourTurn ? "Твій хід!" : "Перший хід за суперником."}${yourTurn ? deadline : ""}`,
+      button: yourTurn ? "♟ Зробити хід" : "♟ Відкрити дошку",
+    };
   }
   if (event === "move") {
     const last = lastMoveText(game);
@@ -199,19 +210,21 @@ export async function sendPrivate(token: string, game: GameRow, recipient: numbe
 
 // Who hears about an event: the other player after an action, both players on a timeout.
 export function recipients(game: GameRow, event: ChessEvent, actorId: number | null): number[] {
-  if (event === "timeout") return [game.white_id, game.black_id];
+  if (event === "timeout" || event === "start") return [game.white_id, game.black_id];
   if (event === "reminder") return [turnOf(game.fen) === "w" ? game.white_id : game.black_id];
   if (actorId === null) return [];
   return [opponentOf(game, actorId).id];
 }
 
 export async function announce(token: string, game: GameRow, event: ChessEvent, actorId: number | null): Promise<void> {
+  // Bot games are played in the open Mini App: no card, nobody to notify.
+  if (game.mode === "bot") return;
   const tasks: Promise<unknown>[] = [];
   if (event !== "reminder") {
     tasks.push(updateCard(token, game).then((error) => {
       if (error) console.error(`chess ${game.id}: card update failed: ${error}`);
     }));
   }
-  for (const recipient of recipients(game, event, actorId)) tasks.push(sendPrivate(token, game, recipient, event));
+  for (const recipient of recipients(game, event, actorId).filter((id) => id > 0)) tasks.push(sendPrivate(token, game, recipient, event));
   await Promise.all(tasks);
 }

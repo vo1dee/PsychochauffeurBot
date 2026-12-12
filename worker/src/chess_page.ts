@@ -2,6 +2,8 @@
 // - "♟ Партії": the player's games; opening one shows its board, with a strip of the other active
 //   games on top to switch between them.
 // - "👤 Профіль": rating, graph, record, opponents and full history (also for other players).
+// - New games from the games tab: against the bot (Stockfish 10 running in a Web Worker here, served by
+//   the worker at /chess/engine/*) or a random opponent from any chat (a queue on the worker).
 // Views change without reloading the page (history.pushState); Telegram's back button walks back.
 // Entry points: t.me/<bot>/<app>?startapp=<game_id> (a game card), startapp=p_<user_id> (a profile),
 // no start_param (the games list). Inside the app: /chess?game=<id>, ?profile=<id>, ?tab=games|profile.
@@ -120,6 +122,15 @@ export const CHESS_PAGE = `<!doctype html>
   #pgn-box textarea { width: 100%; height: 180px; font: 12px ui-monospace, Menlo, monospace; background: var(--card); color: var(--text);
                       border: none; border-radius: 8px; padding: 8px; -webkit-user-select: text; user-select: text; }
 
+  /* New game */
+  .new { background: var(--card); border-radius: 12px; padding: 12px; margin-bottom: 8px; }
+  .new .head { display: flex; justify-content: space-between; align-items: baseline; font-weight: 600; margin-bottom: 6px; }
+  .new .sub { color: var(--hint); font-size: 13px; font-weight: 400; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0; }
+  .chips button { flex: 1 0 auto; min-width: 34px; padding: 7px 6px; background: var(--bg); font-size: 14px; }
+  .chips button.on { background: var(--accent); color: var(--accent-text); }
+  .new .go { width: 100%; margin-top: 6px; }
+
   /* Profile */
   .prof-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
   .rating { font-size: 34px; font-weight: 700; }
@@ -176,6 +187,14 @@ export const CHESS_PAGE = `<!doctype html>
   const PROMO = { q: "♛", r: "♜", b: "♝", n: "♞" };
   const TERM = { win: "перемога", loss: "поразка", draw: "нічия", aborted: "скасовано" };
   const ICON = { win: "🏆", loss: "😔", draw: "🤝", aborted: "🚫" };
+  const LEVEL_NAMES = ["новачок", "початківець", "аматор", "клубний", "досвідчений", "сильний", "майстер", "Stockfish"];
+  // Engine settings per bot level; low levels also play a random legal move now and then.
+  const LEVELS = [
+    { skill: 0, depth: 1, ms: 50, random: 0.5 }, { skill: 2, depth: 2, ms: 100, random: 0.3 },
+    { skill: 4, depth: 3, ms: 150, random: 0.15 }, { skill: 7, depth: 5, ms: 250, random: 0.05 },
+    { skill: 10, depth: 8, ms: 400, random: 0 }, { skill: 13, depth: 11, ms: 600, random: 0 },
+    { skill: 16, depth: 14, ms: 900, random: 0 }, { skill: 20, depth: 18, ms: 1500, random: 0 },
+  ];
 
   // ── State ───────────────────────────────────────────────────────────────
   let route = null;        // { view: "games" } | { view: "game", id } | { view: "profile", user }
@@ -187,6 +206,8 @@ export const CHESS_PAGE = `<!doctype html>
   let orientation = "white";
   let busy = false;
   let pollTimer = null, clockTimer = null, clockOffset = 0, expiredRefresh = false;
+  let botThinking = false;
+  let newBot = { level: 3, color: "r" };
 
   // ── Helpers ─────────────────────────────────────────────────────────────
   function el(tag, cls, text) {
@@ -236,6 +257,7 @@ export const CHESS_PAGE = `<!doctype html>
     const sp = tg && tg.initDataUnsafe && tg.initDataUnsafe.start_param;
     if (sp && /^[0-9a-f]{16}$/.test(sp)) return { view: "game", id: sp };
     if (sp && /^p_[0-9]+$/.test(sp)) return { view: "profile", user: Number(sp.slice(2)) };
+    if (sp === "new") return { view: "games" };
     return { view: "games" };
   }
   function urlFor(r) {
@@ -298,7 +320,9 @@ export const CHESS_PAGE = `<!doctype html>
       bits.push(TERM[g.outcome] || "завершено");
       if (g.termination_label && g.outcome !== "aborted") bits.push(g.termination_label.toLowerCase());
     }
-    if (g.chat_title) bits.push(g.chat_title);
+    if (g.mode === "bot") bits.push("🤖 тренування");
+    else if (g.mode === "random") bits.push("🌍 випадковий суперник");
+    else if (g.chat_title) bits.push(g.chat_title);
     const body = el("div", "body");
     body.append(el("div", "title", (g.color === "w" ? "⚪ " : "⚫ ") + "проти " + g.opponent_name), el("div", "meta", bits.join(" · ")));
     item.append(el("div", "icon", icon), body);
@@ -308,12 +332,82 @@ export const CHESS_PAGE = `<!doctype html>
     item.onclick = () => go({ view: "game", id: g.id });
     return item;
   }
+  function chipRow(options, current, onPick) {
+    const row = el("div", "chips");
+    options.forEach((o) => {
+      const b = el("button", o.value === current ? "on" : "", o.label);
+      b.onclick = () => onPick(o.value);
+      row.append(b);
+    });
+    return row;
+  }
+  function botCard() {
+    const card = el("div", "new");
+    const draw = () => {
+      card.replaceChildren();
+      const head = el("div", "head");
+      head.append(el("span", "", "🤖 Гра з ботом"), el("span", "sub", "без рейтингу, без ліміту часу"));
+      const levels = [];
+      for (let i = 1; i <= 8; i++) levels.push({ value: i, label: String(i) });
+      const start = el("button", "primary go", "Грати · рівень " + newBot.level + " (" + LEVEL_NAMES[newBot.level - 1] + ")");
+      start.onclick = async () => {
+        start.disabled = true;
+        try {
+          const data = await post("bot/new", { level: newBot.level, color: newBot.color === "r" ? undefined : newBot.color });
+          lists = null;
+          go({ view: "game", id: data.game.id });
+        } catch (e) { alertMsg(e.message); start.disabled = false; }
+      };
+      card.append(head,
+        chipRow(levels, newBot.level, (v) => { newBot.level = v; draw(); }),
+        chipRow([{ value: "w", label: "⚪ Білі" }, { value: "r", label: "🎲" }, { value: "b", label: "⚫ Чорні" }], newBot.color,
+          (v) => { newBot.color = v; draw(); }),
+        start);
+    };
+    draw();
+    return card;
+  }
+  function randomCard() {
+    const card = el("div", "new");
+    const head = el("div", "head");
+    head.append(el("span", "", "🌍 Випадковий суперник"), el("span", "sub", "з будь-якого чату · рейтингова · 1 день на хід"));
+    card.append(head);
+    const seeking = lists && lists.seeking;
+    if (seeking) {
+      const mins = Math.max(1, Math.round((Date.now() - Date.parse(seeking.since)) / 60000));
+      card.append(el("div", "hint", "⏳ Шукаємо суперника близького рейтингу (" + (mins < 60 ? mins + " хв" : Math.round(mins / 60) + " год") +
+        "). Напишемо в особисті, щойно знайдемо — перевір, що ти натиснув Start у боті."));
+      const cancel = el("button", "go", "Скасувати пошук");
+      cancel.onclick = async () => {
+        cancel.disabled = true;
+        try { await post("seek/cancel"); await refreshLists(); show(route); } catch (e) { alertMsg(e.message); cancel.disabled = false; }
+      };
+      card.append(cancel);
+    } else {
+      card.append(el("div", "hint", "Підберемо гравця з рейтингом, близьким до твого. Якщо зараз нікого немає — чекаємо до доби."));
+      const find = el("button", "primary go", "Шукати суперника");
+      find.onclick = async () => {
+        find.disabled = true;
+        try {
+          const data = await post("seek");
+          if (data.status === "matched") { haptic("success"); lists = null; go({ view: "game", id: data.game_id }); return; }
+          await refreshLists();
+          show(route);
+        } catch (e) { alertMsg(e.message); find.disabled = false; }
+      };
+      card.append(find);
+    }
+    return card;
+  }
+
   async function showGames() {
     await refreshLists();
     if (route.view !== "games") return;
     app.replaceChildren(el("h1", "", "♟ Мої партії"));
+    app.append(el("h2", "", "Нова гра"));
+    app.append(botCard(), randomCard());
     app.append(el("h2", "", "Активні"));
-    if (!lists.active.length) app.append(el("div", "empty", "Активних партій немає. Надішли /chess у групі, щоб викликати когось."));
+    if (!lists.active.length) app.append(el("div", "empty", "Активних партій немає. Почни нову вище або надішли /chess у групі."));
     lists.active.forEach((g) => app.append(gameItem(g)));
     if (lists.finished.length) {
       app.append(el("h2", "", "Нещодавно завершені"));
@@ -322,6 +416,85 @@ export const CHESS_PAGE = `<!doctype html>
       more.style.width = "100%";
       more.onclick = () => go({ view: "profile", user: null });
       app.append(more);
+    }
+  }
+
+  // ── Engine (bot games) ──────────────────────────────────────────────────
+  let engine = null, engineFailed = false;
+  function getEngine() {
+    if (engine || engineFailed) return engine;
+    try {
+      engine = new Worker("/chess/engine/stockfish.wasm.js");
+      engine.onerror = () => { engineFailed = true; engine = null; };
+      engine.postMessage("uci");
+    } catch (e) { engineFailed = true; engine = null; }
+    return engine;
+  }
+  function engineMove(fen, level) {
+    const w = getEngine();
+    const L = LEVELS[level - 1] || LEVELS[0];
+    if (!w) return Promise.reject(new Error("engine unavailable"));
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => { w.removeEventListener("message", onMsg); reject(new Error("engine timeout")); }, 20000);
+      function onMsg(ev) {
+        const line = String(ev.data || "");
+        if (line.indexOf("bestmove") !== 0) return;
+        clearTimeout(timer);
+        w.removeEventListener("message", onMsg);
+        const uci = line.split(" ")[1];
+        if (!uci || uci === "(none)") reject(new Error("no move")); else resolve(uci);
+      }
+      w.addEventListener("message", onMsg);
+      w.postMessage("ucinewgame");
+      w.postMessage("setoption name Skill Level value " + L.skill);
+      w.postMessage("position fen " + fen);
+      w.postMessage("go depth " + L.depth + " movetime " + L.ms);
+    });
+  }
+  // Without the engine (old browser, blocked download): take the best capture, else a random move.
+  function fallbackMove(chess) {
+    const value = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 };
+    const moves = chess.moves({ verbose: true });
+    let best = null, bestScore = -1;
+    moves.forEach((m) => {
+      const score = (m.captured ? value[m.captured] : 0) + Math.random() * 0.5;
+      if (score > bestScore) { best = m; bestScore = score; }
+    });
+    return best.from + best.to + (best.promotion || "");
+  }
+  async function chooseBotMove() {
+    const chess = new Chess(game.fen);
+    const L = LEVELS[(game.bot_level || 1) - 1];
+    const moves = chess.moves({ verbose: true });
+    if (L.random && Math.random() < L.random) {
+      const m = moves[Math.floor(Math.random() * moves.length)];
+      return m.from + m.to + (m.promotion || "");
+    }
+    try { return await engineMove(game.fen, game.bot_level || 1); } catch (e) { return fallbackMove(chess); }
+  }
+  function botToMove() {
+    return game && game.mode === "bot" && game.status === "active" && game.turn === game.bot_color;
+  }
+  async function maybeBotMove() {
+    if (!botToMove() || botThinking || busy) return;
+    botThinking = true;
+    const id = game.id, ply = game.ply;
+    renderStatus();
+    const started = Date.now();
+    try {
+      const uci = await chooseBotMove();
+      const wait = 500 - (Date.now() - started);
+      if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+      if (!game || game.id !== id || game.ply !== ply) return;
+      const data = await post("move", { game_id: id, ply: ply, uci: uci, as_bot: true });
+      botThinking = false;
+      setGame(data.game);
+      haptic("success");
+    } catch (e) {
+      try { if (game && game.id === id) setGame(await gameApi("game")); } catch (ignored) {}
+    } finally {
+      botThinking = false;
+      if (route.view === "game") render();
     }
   }
 
@@ -378,7 +551,7 @@ export const CHESS_PAGE = `<!doctype html>
     box.querySelector(".dot").className = "dot " + color;
     const name = box.querySelector(".name");
     name.textContent = p.name;
-    name.onclick = () => go({ view: "profile", user: p.id });
+    name.onclick = p.id > 0 ? () => go({ view: "profile", user: p.id }) : null;
     const bits = [];
     if (game.rated && p.rating !== null && p.rating !== undefined) {
       bits.push(p.delta !== null && p.delta !== undefined ? (p.rating + p.delta) + " (" + signed(p.delta) + ")" : String(p.rating));
@@ -402,6 +575,9 @@ export const CHESS_PAGE = `<!doctype html>
     } else if (!isLive()) {
       s.className = "hint";
       s.textContent = "Перегляд: хід " + viewPly + " з " + game.ply;
+    } else if (botToMove()) {
+      s.className = "hint";
+      s.textContent = "🤖 Бот думає…";
     } else if (myTurn()) {
       s.textContent = game.in_check ? "Ваш хід — шах!" : "Ваш хід";
     } else if (game.you) {
@@ -415,7 +591,9 @@ export const CHESS_PAGE = `<!doctype html>
   function renderClock() {
     const c = document.getElementById("clock");
     clearTimeout(clockTimer);
-    let text = "⏱ " + game.time_control + (game.rated ? " · 🏆 рейтингова" : " · 🤝 товариська");
+    let text = game.mode === "bot"
+      ? "🤖 Рівень " + game.bot_level + " (" + LEVEL_NAMES[(game.bot_level || 1) - 1] + ") · без рейтингу"
+      : "⏱ " + game.time_control + (game.rated ? " · 🏆 рейтингова" : " · 🤝 товариська") + (game.mode === "random" ? " · 🌍" : "");
     c.classList.remove("low");
     if (game.status === "active" && game.turn_deadline) {
       const left = Date.parse(game.turn_deadline) - (Date.now() + clockOffset);
@@ -480,12 +658,14 @@ export const CHESS_PAGE = `<!doctype html>
     document.getElementById("abort").hidden = !game.can_abort;
     document.getElementById("abort").disabled = busy;
     document.getElementById("offer-draw").disabled = busy || Boolean(game.draw_offer_by);
+    document.getElementById("offer-draw").hidden = game.mode === "bot";
     document.getElementById("resign").disabled = busy;
     document.getElementById("first").disabled = viewPly === 0;
     document.getElementById("prev").disabled = viewPly === 0;
     document.getElementById("next").disabled = viewPly === game.ply;
     document.getElementById("last").disabled = viewPly === game.ply;
     schedulePoll();
+    if (botToMove()) setTimeout(maybeBotMove, 0);
   }
   function setGame(next) {
     if (route.view !== "game" || next.id !== route.id) return;
@@ -501,7 +681,7 @@ export const CHESS_PAGE = `<!doctype html>
   }
   function schedulePoll() {
     clearTimeout(pollTimer);
-    if (!game || game.status !== "active" || busy || route.view !== "game") return;
+    if (!game || game.status !== "active" || busy || route.view !== "game" || game.mode === "bot") return;
     const id = game.id;
     pollTimer = setTimeout(async () => {
       if (document.visibilityState === "visible" && !busy && game && game.id === id) {
