@@ -5,8 +5,8 @@ the game is played on a board in a Telegram Mini App. Games are asynchronous: ea
 whenever they open the board, and the game's card in the chat shows whose turn it is.
 
 Done: challenges in groups (step 1); time per move, timeouts and private notifications (step 2);
-a list of your games.
-Planned: ratings (Glicko-2), full history and stats, random opponents.
+ratings, profiles, history and a one-window Mini App (step 3).
+Planned: random opponents, playing against the bot.
 
 ## How it works
 
@@ -59,6 +59,22 @@ Telegram only lets a bot write to people who have started it, so the card remind
 Start in the bot's chat. Players who haven't are skipped (the 403 is ignored); the group card
 still shows whose turn it is.
 
+## The Mini App: one window
+
+One window with two tabs at the bottom; views switch without reloading (`history.pushState`),
+and Telegram's back button walks back through them.
+
+- **♟ Партії** (badge = games waiting for your move): active games, yours to move first, and the
+  latest finished ones with your rating change. Opening a game shows its board with a strip of
+  your other active games on top: one tap switches boards.
+- **👤 Профіль**: rating (with "?" while provisional) and its graph, games / wins / losses /
+  draws, score %, record with white and with black, current streak, opponents (tap one for their
+  profile) and the full history, 20 games a page. Tapping a player's name on a board opens theirs.
+- **📋 PGN** on a board copies the game for lichess or chess.com.
+
+Entry points: `startapp=<game_id>` (a game card), `startapp=p_<user_id>` (a profile; `p_0` = your
+own), nothing (the games tab). Inside the app: `/chess?game=<id>`, `?profile=<id>`, `?tab=games|profile`.
+
 ## Finding your games
 
 A game card can be far up the chat, so there are shorter ways back to a board:
@@ -66,10 +82,28 @@ A game card can be far up the chat, so there are shorter ways back to a board:
 - `/chess` in the group shows your active games in that group on top of the menu
   ("🟢 Аня · твій хід · 5 год"); one tap opens the board.
 - `/chess` in the private chat with the bot lists your games in every group, plus "📋 Усі партії".
-- The Mini App opened without a game (the bot's profile, or `t.me/<bot>/<app>`) shows
-  **Мої партії**: active games (yours to move first) and the latest finished ones. A board opened
-  from there has "☰ Мої партії" and Telegram's back button to return.
+- The Mini App opened without a game (the bot's profile, or `t.me/<bot>/<app>`) opens on the games tab.
 - The private "your turn" message has a button to the board (step 2).
+
+## Ratings
+
+Glicko-2 (`worker/src/glicko.ts`), as on lichess: everyone starts at 1500 with deviation 350,
+each rated game is its own rating period, the deviation never goes below 45, and a rating is
+shown with "?" while its deviation is above 110 (roughly the first 5–10 games). Ratings are
+global, not per chat.
+
+- The challenge screen has 🏆 **Рейтингова** (default) / 🤝 **Товариська**. Casual games count in
+  the record and history but not in the rating. Cancelled games count nowhere.
+- Cards show both ratings ("Аня (1532)"), and after the game the new rating and change
+  ("Аня (1546 +14)"). The private "game over" message has your new rating.
+- Ratings are applied to finished games in the order they finished (`applyPendingRatings`): when
+  a game ends, on every clock run (every 10 minutes) and before stats are read. A short lock
+  (`chess_locks`) keeps two runs from overlapping, since each update reads the previous rating.
+- **Backfill:** migration `0008` marks every existing game as rated; the first clock run after the
+  deploy rates the old finished games, oldest first, 50 per run.
+- `/chess stats` (or `/chess stats @user`, or as a reply) shows a rating and record with a button to
+  the full profile; `/chess top` (or "🏆 Топ чату" in the menu) shows the chat's leaderboard:
+  players who finished a rated game in this chat, by rating.
 
 Bots can't list a group's members, so the picker shows people the bot has seen writing
 (`messages` table). Users with `/private` mode on are left out of the picker (they can still be
