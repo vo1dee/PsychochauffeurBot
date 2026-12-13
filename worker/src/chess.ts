@@ -5,7 +5,8 @@
 // (chess_telegram.ts).
 // - The bot creates a game when a challenge is accepted: POST /v1/chess/create (bearer token).
 // - The Mini App (GET /chess) plays: POST /chess/api/{game,move,resign,draw,abort}, stores engine
-//   analysis of finished games: POST /chess/api/analysis (chess_analysis.ts), and lists the
+//   analysis of finished games: POST /chess/api/analysis (chess_analysis.ts), asks an LLM to review
+//   an analysed game: POST /chess/api/review (chess_review.ts), and lists the
 //   player's games: POST /chess/api/games; all authenticated by Telegram initData.
 // - The bot lists a player's games for /chess: POST /v1/chess/games.
 // - Ratings (chess_ratings.ts): profile, history and leaderboard via POST /chess/api/{profile,history}
@@ -17,6 +18,7 @@
 import { Chess } from "chess.js";
 import { loadAnalysis, saveAnalysis } from "./chess_analysis";
 import { CHESS_PAGE } from "./chess_page";
+import { aiConfigured, createReview, loadReview } from "./chess_review";
 import { applyBotLadder, applyPendingRatings, botLevel, currentRatings, history as gameHistory, leaderboard, profile } from "./chess_ratings";
 import { BOT_ID, botColor, cancelSeek, createBotGame, expireQueue, queueStatus, rematch, seek } from "./chess_modes";
 import { announce, announcePrivate, type ChessEvent, TERMINATION_LABELS, timeControlLabel, turnOf, updateCard } from "./chess_telegram";
@@ -323,6 +325,8 @@ export async function gameView(db: D1Database, game: GameRow, userId: number) {
     can_abort: game.status === "active" && you !== null && game.ply < 2,
     // Stored engine analysis of a finished game (chess_analysis.ts), null until a player has run it.
     analysis: game.status === "finished" && game.ply > 0 ? await loadAnalysis(db, game.id) : null,
+    // The AI's summary and tips for an analysed game (chess_review.ts).
+    ai_review: game.status === "finished" && game.ply > 0 ? await loadReview(db, game.id) : null,
     you,
   };
 }
@@ -476,7 +480,7 @@ function json(body: unknown, status = 200): Response {
 }
 
 const API_PATHS = new Set(["/chess/api/game", "/chess/api/move", "/chess/api/resign", "/chess/api/draw", "/chess/api/abort", "/chess/api/games",
-  "/chess/api/profile", "/chess/api/history", "/chess/api/bot/new", "/chess/api/seek", "/chess/api/seek/cancel", "/chess/api/rematch", "/chess/api/analysis"]);
+  "/chess/api/profile", "/chess/api/history", "/chess/api/bot/new", "/chess/api/seek", "/chess/api/seek/cancel", "/chess/api/rematch", "/chess/api/analysis", "/chess/api/review"]);
 
 // Stockfish 10 (GPL-3.0, stockfish.js on npm), proxied from jsDelivr so the page can start it as a
 // same-origin Web Worker (browsers refuse cross-origin worker scripts) and it finds its .wasm next to it.
@@ -524,7 +528,7 @@ export async function handleChess(request: Request, env: WebAppEnv, ctx: Executi
   if (path === "/chess/api/games") {
     return json({
       ok: true, ...(await listGames(env.DATA_DB, user.id, null)), seeking: await queueStatus(env.DATA_DB, user.id),
-      bot_level: await botLevel(env.DATA_DB, user.id),
+      bot_level: await botLevel(env.DATA_DB, user.id), ai: aiConfigured(env),
     });
   }
   const userName = [user.first_name, user.last_name].filter(Boolean).join(" ") || "Гравець";
@@ -594,6 +598,12 @@ export async function handleChess(request: Request, env: WebAppEnv, ctx: Executi
       if (!colorOf(game, user.id)) throw new ChessError("Зберегти аналіз можуть лише гравці цієї партії", 403);
       const moves = await loadMoves(env.DATA_DB, game.id);
       await saveAnalysis(env.DATA_DB, game.id, user.id, moves.map((move) => move.uci), body.evals);
+      return json({ ok: true, game: await gameView(env.DATA_DB, game, user.id) });
+    } else if (path === "/chess/api/review") {
+      if (game.status !== "finished" || game.ply === 0) throw new ChessError("Розбір можливий лише для завершених партій");
+      if (!colorOf(game, user.id)) throw new ChessError("Попросити розбір можуть лише гравці цієї партії", 403);
+      const moves = await loadMoves(env.DATA_DB, game.id);
+      await createReview(env.DATA_DB, env, game, moves.map((move) => move.san), moves.map((move) => move.uci));
       return json({ ok: true, game: await gameView(env.DATA_DB, game, user.id) });
     } else if (path === "/chess/api/rematch") {
       const result = await rematch(env.DATA_DB, token, game, user.id, body.action);

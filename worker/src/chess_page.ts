@@ -162,6 +162,16 @@ export const CHESS_PAGE = `<!doctype html>
   .bq1 { background: #d9a400; } .bq2 { background: #e07b00; } .bq3 { background: var(--danger); }
   .moment .mv { font-weight: 600; }
   .moment .sub { color: var(--hint); font-size: 13px; }
+  /* AI review */
+  #ai { background: var(--card); border-radius: 10px; padding: 8px 10px; margin: 8px 0; }
+  #ai h3 { font-size: 13px; color: var(--hint); font-weight: 600; margin: 2px 0 6px; }
+  #ai p { margin: 4px 0 8px; }
+  #ai .turn { border-left: 3px solid var(--accent); padding-left: 8px; }
+  #ai .tips-head { font-weight: 600; margin: 10px 0 4px; }
+  #ai ul { margin: 0; padding-left: 20px; }
+  #ai li { margin: 3px 0; }
+  #ai .meta { color: var(--hint); font-size: 11px; margin-top: 8px; }
+  #ai button { width: 100%; }
   #rematch-box { background: var(--card); border-radius: 10px; padding: 10px; text-align: center; margin: 8px 0; }
 
   /* New game */
@@ -210,6 +220,7 @@ export const CHESS_PAGE = `<!doctype html>
   <div id="clock"></div>
   <div id="comment" hidden></div>
   <div id="review" hidden></div>
+  <div id="ai" hidden></div>
   <div id="rematch-box" hidden></div>
   <div id="draw-offer" hidden>
     <div id="draw-text"></div>
@@ -834,7 +845,9 @@ export const CHESS_PAGE = `<!doctype html>
     if (route.view === "game" && game && game.id === id) render();
     // Share it: the opponent and anyone else who opens the game gets it without running the engine.
     if (game && game.id === id && game.you) {
-      post("analysis", { game_id: id, evals: evals.map((e) => ({ cp: e.cp, mate: e.mate, best: e.best })) }).catch(() => {});
+      post("analysis", { game_id: id, evals: evals.map((e) => ({ cp: e.cp, mate: e.mate, best: e.best })) })
+        .then((data) => { setGame(data.game); if (canAskAi()) requestReview(); })
+        .catch(() => {});
     }
   }
   // Marks, accuracy and key moments from one evaluation per position (white's view).
@@ -868,7 +881,10 @@ export const CHESS_PAGE = `<!doctype html>
     const bar = document.getElementById("evalbar"), box = document.getElementById("comment");
     bar.hidden = !a;
     box.hidden = !a;
-    if (!a) { document.getElementById("review").hidden = true; document.getElementById("moments").hidden = true; return; }
+    if (!a) {
+      ["review", "moments", "ai"].forEach((name) => { document.getElementById(name).hidden = true; });
+      return;
+    }
     const e = a.evals[viewPly];
     const pct = winPct(e.cp);
     document.getElementById("evalfill").style.width = (orientation === "white" ? pct : 100 - pct) + "%";
@@ -888,6 +904,55 @@ export const CHESS_PAGE = `<!doctype html>
     box.append(el("div", "", text));
     renderReview(a);
     renderMoments(a);
+    renderAi();
+  }
+  // ── AI review (summary, turning point, tips) ───────────────────────────
+  let aiBusy = "";   // game id while its review is being written
+  function canAskAi() { return Boolean(game && game.you && game.analysis && !game.ai_review && lists && lists.ai); }
+  async function requestReview() {
+    const id = game.id;
+    if (aiBusy) return;
+    aiBusy = id;
+    render();
+    try {
+      const data = await post("review", { game_id: id });
+      aiBusy = "";
+      haptic("success");
+      setGame(data.game);
+    } catch (e) {
+      aiBusy = "";
+      if (game && game.id === id) { alertMsg(e.message); render(); }
+    }
+  }
+  function renderAi() {
+    const box = document.getElementById("ai");
+    const r = game.ai_review;
+    box.replaceChildren();
+    if (!r) {
+      box.hidden = !canAskAi() && aiBusy !== game.id;
+      if (box.hidden) return;
+      const b = el("button", "primary", aiBusy === game.id ? "⏳ ШІ розбирає партію…" : "🧠 Розбір від ШІ");
+      b.disabled = Boolean(aiBusy);
+      b.onclick = requestReview;
+      box.append(b);
+      return;
+    }
+    box.hidden = false;
+    box.append(el("h3", "", "🧠 Розбір від ШІ"), el("p", "", r.summary));
+    if (r.turning_point) box.append(el("p", "turn", "⚡ " + r.turning_point));
+    // Your own tips first.
+    const sides = game.you === "b" ? ["b", "w"] : ["w", "b"];
+    sides.forEach((side) => {
+      const tips = r.tips[side] || [];
+      if (!tips.length) return;
+      const name = side === "w" ? game.white.name : game.black.name;
+      const mine = game.you === side;
+      box.append(el("div", "tips-head", (side === "w" ? "⚪ " : "⚫ ") + (mine ? "Поради вам" : name + " · поради")));
+      const ul = el("ul");
+      tips.forEach((tip) => ul.append(el("li", "", tip)));
+      box.append(ul);
+    });
+    box.append(el("div", "meta", "Текст написав ШІ за оцінками Stockfish, він може помилятися."));
   }
   const SVG_NS = "http://www.w3.org/2000/svg";
   function svgEl(tag, attrs) {
