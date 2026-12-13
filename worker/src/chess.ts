@@ -15,7 +15,7 @@
 
 import { Chess } from "chess.js";
 import { CHESS_PAGE } from "./chess_page";
-import { applyPendingRatings, currentRatings, history as gameHistory, leaderboard, profile } from "./chess_ratings";
+import { applyBotLadder, applyPendingRatings, botLevel, currentRatings, history as gameHistory, leaderboard, profile } from "./chess_ratings";
 import { BOT_ID, botColor, cancelSeek, createBotGame, expireQueue, queueStatus, rematch, seek } from "./chess_modes";
 import { announce, announcePrivate, type ChessEvent, TERMINATION_LABELS, timeControlLabel, turnOf, updateCard } from "./chess_telegram";
 import { authenticate, type WebAppEnv } from "./webapp";
@@ -51,6 +51,7 @@ export interface GameRow {
   rating_applied: number;
   mode: "chat" | "random" | "bot";
   bot_level: number | null;
+  bot_ladder_applied: number;      // 1 = this bot game has moved the player's bot level
   rematch_offer_by: number | null;
   rematch_game_id: string | null;  // 'pending' while being created
   rematch_of: string | null;
@@ -172,7 +173,7 @@ export async function createGame(db: D1Database, body: Record<string, unknown>, 
     status: "active", result: null, termination: null, fen: new Chess().fen(), ply: 0, last_san: null, draw_offer_by: null,
     per_move_secs: perMoveSecs, turn_deadline: deadlineAfter(now, perMoveSecs), reminder_sent: 0,
     rated: rated ? 1 : 0, white_rating_before: ratings.white, black_rating_before: ratings.black, white_delta: null, black_delta: null,
-    rating_applied: 0, mode: "chat", bot_level: null, rematch_offer_by: null, rematch_game_id: null, rematch_of: null, created_at: iso, updated_at: iso, finished_at: null,
+    rating_applied: 0, mode: "chat", bot_level: null, bot_ladder_applied: 0, rematch_offer_by: null, rematch_game_id: null, rematch_of: null, created_at: iso, updated_at: iso, finished_at: null,
   };
   await db.prepare(`INSERT INTO chess_games (id, chat_id, chat_title, card_message_id, app_link, white_id, black_id, white_name, black_name, fen,
     per_move_secs, turn_deadline, rated, white_rating_before, black_rating_before, created_at, updated_at)
@@ -297,6 +298,8 @@ export async function gameView(db: D1Database, game: GameRow, userId: number) {
     mode: game.mode ?? "chat",
     bot_level: game.bot_level ?? null,
     bot_color: botColor(game),
+    // The player's bot level now (moved by this game once it finished), for "play again".
+    next_bot_level: game.mode === "bot" && you ? await botLevel(db, userId) : null,
     rematch_offer_by: game.rematch_offer_by ?? null,
     rematch_game_id: game.rematch_game_id && game.rematch_game_id !== "pending" ? game.rematch_game_id : null,
     status: game.status,
@@ -515,7 +518,10 @@ export async function handleChess(request: Request, env: WebAppEnv, ctx: Executi
   const user = await authenticate(body, env);
   if (user instanceof Response) return user;
   if (path === "/chess/api/games") {
-    return json({ ok: true, ...(await listGames(env.DATA_DB, user.id, null)), seeking: await queueStatus(env.DATA_DB, user.id) });
+    return json({
+      ok: true, ...(await listGames(env.DATA_DB, user.id, null)), seeking: await queueStatus(env.DATA_DB, user.id),
+      bot_level: await botLevel(env.DATA_DB, user.id),
+    });
   }
   const userName = [user.first_name, user.last_name].filter(Boolean).join(" ") || "Гравець";
   try {
@@ -596,6 +602,7 @@ export async function handleChess(request: Request, env: WebAppEnv, ctx: Executi
       await applyPendingRatings(env.DATA_DB);
       game = (await loadGame(env.DATA_DB, game.id)) ?? game;
     }
+    if (game.status === "finished" && game.mode === "bot") await applyBotLadder(env.DATA_DB, game);
     announceLater(game, event, user.id);
   }
   return json({ ok: true, game: await gameView(env.DATA_DB, game, user.id) });

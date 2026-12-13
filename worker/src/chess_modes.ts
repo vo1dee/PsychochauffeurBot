@@ -8,12 +8,11 @@
 
 import type { GameRow } from "./chess";
 import { ChessError, createGame, loadGame } from "./chess";
-import { loadPlayer } from "./chess_ratings";
+import { BOT_LEVELS, botLevel, loadPlayer } from "./chess_ratings";
 import { botApi, type ChessEvent, escapeHtml, postCard } from "./chess_telegram";
 import { DEFAULT_RATING } from "./glicko";
 
 export const BOT_ID = 0;
-export const BOT_LEVELS = 8;
 export const MAX_BOT_GAMES = 3;
 const RANDOM_PER_MOVE_SECS = 86400;
 const QUEUE_TTL_MS = 24 * 3600 * 1000;
@@ -34,7 +33,9 @@ async function appLink(db: D1Database): Promise<string | null> {
 }
 
 export async function createBotGame(db: D1Database, userId: number, userName: string, body: Record<string, unknown>): Promise<GameRow> {
-  const level = typeof body.level === "number" && Number.isInteger(body.level) ? body.level : 0;
+  // No level: the player's own bot level (see botLevel); a level picks another one for this game.
+  const level = body.level === undefined || body.level === null ? await botLevel(db, userId)
+    : typeof body.level === "number" && Number.isInteger(body.level) ? body.level : 0;
   if (level < 1 || level > BOT_LEVELS) throw new ChessError(`level must be 1..${BOT_LEVELS}`);
   const active = await db.prepare("SELECT COUNT(*) AS n FROM chess_games WHERE mode = 'bot' AND status = 'active' AND (white_id = ? OR black_id = ?)")
     .bind(userId, userId).first<{ n: number }>();
