@@ -16,6 +16,7 @@ opponents from any chat (step 4); rematch, analysis and hints (step 5).
 | Game logic, Mini App API, chess clock | `worker/src/chess.ts` |
 | Game card and private messages | `worker/src/chess_telegram.ts` |
 | Board page (`GET /chess`) | `worker/src/chess_page.ts` |
+| Stored engine analysis | `worker/src/chess_analysis.ts` |
 | Tables `chess_games`, `chess_moves` | `worker/migrations/data/0006_chess.sql`, `0007_chess_clock.sql` |
 
 1. `/chess` in a group shows a menu: **👥 Викликати гравця** (pick from people who wrote in the chat
@@ -136,8 +137,21 @@ queue (`chess_queue`) shared by all chats.
   - marks in the move list by how much the move lowered the mover's winning chances
     (lichess's win% formula): ≥ 10 points "?!" inaccuracy, ≥ 20 "?" mistake, ≥ 30 "??" blunder,
     with "Краще було …";
-  - each player's accuracy (lichess-style, from the same win% drops) and mark counts.
-  Results are kept in memory for the open window only. Only finished games: no help mid-game.
+  - for a marked move, the move played as a red arrow and the better one as a green arrow;
+  - an advantage graph (white's win% after every move, `?` / `??` moves as dots; tap to jump to a move);
+  - each player's accuracy (lichess-style, from the same win% drops) as a ring, and a table of move
+    kinds per player: ★ best (the engine's move), ✓ good, ?! / ? / ??;
+  - key moments: up to three biggest swings (mistakes and blunders first) with the win% before and
+    after and the better move; tap one to open it on the board.
+  Only finished games: no help mid-game.
+- **Stored analysis** (`chess_analyses`, migration 0012, `worker/src/chess_analysis.ts`): when a
+  player of the game finishes an analysis, the page posts the evaluations (`POST /chess/api/analysis`)
+  and every later view of the game includes them (`analysis` in the game view), so the opponent and
+  anyone else see it at once without running the engine. The first stored analysis wins. The worker
+  can't recompute the numbers (no engine on the worker), so only the game's players may store one,
+  and it checks the shape: one evaluation per position, centipawns clamped to ±1000, and every best
+  move legal in its position (SAN is filled in by the worker). Spectators can still run the engine
+  in their own window; their result isn't stored.
 - **Hints** (bot games only): "💡 Підказка" draws the engine's best move as a blue arrow.
 
 ## Finding your games

@@ -4,7 +4,8 @@
 // chess.js, stores it, edits the game's card in the chat and messages the players privately
 // (chess_telegram.ts).
 // - The bot creates a game when a challenge is accepted: POST /v1/chess/create (bearer token).
-// - The Mini App (GET /chess) plays: POST /chess/api/{game,move,resign,draw,abort}, and lists the
+// - The Mini App (GET /chess) plays: POST /chess/api/{game,move,resign,draw,abort}, stores engine
+//   analysis of finished games: POST /chess/api/analysis (chess_analysis.ts), and lists the
 //   player's games: POST /chess/api/games; all authenticated by Telegram initData.
 // - The bot lists a player's games for /chess: POST /v1/chess/games.
 // - Ratings (chess_ratings.ts): profile, history and leaderboard via POST /chess/api/{profile,history}
@@ -14,6 +15,7 @@
 //   account and they are taken.) A game opened after its deadline is settled on the spot as well.
 
 import { Chess } from "chess.js";
+import { loadAnalysis, saveAnalysis } from "./chess_analysis";
 import { CHESS_PAGE } from "./chess_page";
 import { applyBotLadder, applyPendingRatings, botLevel, currentRatings, history as gameHistory, leaderboard, profile } from "./chess_ratings";
 import { BOT_ID, botColor, cancelSeek, createBotGame, expireQueue, queueStatus, rematch, seek } from "./chess_modes";
@@ -319,6 +321,8 @@ export async function gameView(db: D1Database, game: GameRow, userId: number) {
     turn_deadline: game.status === "active" ? game.turn_deadline : null,
     server_time: new Date().toISOString(),
     can_abort: game.status === "active" && you !== null && game.ply < 2,
+    // Stored engine analysis of a finished game (chess_analysis.ts), null until a player has run it.
+    analysis: game.status === "finished" && game.ply > 0 ? await loadAnalysis(db, game.id) : null,
     you,
   };
 }
@@ -472,7 +476,7 @@ function json(body: unknown, status = 200): Response {
 }
 
 const API_PATHS = new Set(["/chess/api/game", "/chess/api/move", "/chess/api/resign", "/chess/api/draw", "/chess/api/abort", "/chess/api/games",
-  "/chess/api/profile", "/chess/api/history", "/chess/api/bot/new", "/chess/api/seek", "/chess/api/seek/cancel", "/chess/api/rematch"]);
+  "/chess/api/profile", "/chess/api/history", "/chess/api/bot/new", "/chess/api/seek", "/chess/api/seek/cancel", "/chess/api/rematch", "/chess/api/analysis"]);
 
 // Stockfish 10 (GPL-3.0, stockfish.js on npm), proxied from jsDelivr so the page can start it as a
 // same-origin Web Worker (browsers refuse cross-origin worker scripts) and it finds its .wasm next to it.
@@ -585,6 +589,12 @@ export async function handleChess(request: Request, env: WebAppEnv, ctx: Executi
     } else if (path === "/chess/api/abort") {
       await abort(env.DATA_DB, game, user.id);
       event = "abort";
+    } else if (path === "/chess/api/analysis") {
+      if (game.status !== "finished" || game.ply === 0) throw new ChessError("Аналіз зберігається лише для завершених партій");
+      if (!colorOf(game, user.id)) throw new ChessError("Зберегти аналіз можуть лише гравці цієї партії", 403);
+      const moves = await loadMoves(env.DATA_DB, game.id);
+      await saveAnalysis(env.DATA_DB, game.id, user.id, moves.map((move) => move.uci), body.evals);
+      return json({ ok: true, game: await gameView(env.DATA_DB, game, user.id) });
     } else if (path === "/chess/api/rematch") {
       const result = await rematch(env.DATA_DB, token, game, user.id, body.action);
       if (result.newGame) announceLater(result.newGame, "rematch", user.id);
