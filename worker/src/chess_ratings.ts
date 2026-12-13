@@ -26,6 +26,43 @@ export async function loadPlayer(db: D1Database, userId: number): Promise<Player
   return db.prepare("SELECT user_id, name, rating, rd, volatility, rated_games FROM chess_players WHERE user_id = ?").bind(userId).first<PlayerRow>();
 }
 
+// ── Bot level ─────────────────────────────────────────────────────────
+// A separate ladder for games against the bot (they stay unrated: the engine runs in the player's
+// browser, so results could be faked). Win: next level, loss: previous one, draw: the same.
+
+export const BOT_LEVELS = 8;
+const BOT_START_LEVEL = 3;
+// Rating thresholds for the first bot level of a player who has rated games: below 900 → 1, … 2100+ → 8.
+const BOT_LEVEL_RATINGS = [900, 1100, 1300, 1500, 1700, 1900, 2100];
+
+function clampLevel(level: number): number {
+  return Math.min(BOT_LEVELS, Math.max(1, Math.round(level)));
+}
+
+export async function botLevel(db: D1Database, userId: number): Promise<number> {
+  const row = await db.prepare("SELECT level FROM chess_bot_levels WHERE user_id = ?").bind(userId).first<{ level: number }>();
+  if (row) return clampLevel(row.level);
+  const player = await loadPlayer(db, userId);
+  if (!player || player.rated_games === 0) return BOT_START_LEVEL;
+  return 1 + BOT_LEVEL_RATINGS.filter((threshold) => player.rating >= threshold).length;
+}
+
+// Moves the player's bot level after a finished bot game; does nothing for other games, aborted
+// games and games already counted. Returns the new level, or null when nothing changed.
+export async function applyBotLadder(db: D1Database, game: GameRow): Promise<number | null> {
+  if (game.mode !== "bot" || game.status !== "finished" || game.bot_ladder_applied || !game.bot_level) return null;
+  const claim = await db.prepare("UPDATE chess_games SET bot_ladder_applied = 1 WHERE id = ? AND bot_ladder_applied = 0").bind(game.id).run();
+  if (!claim.meta.changes) return null;
+  const humanId = game.white_id === 0 ? game.black_id : game.white_id;
+  const outcome = summarize(game, humanId).outcome;
+  if (outcome !== "win" && outcome !== "loss" && outcome !== "draw") return null;
+  const level = clampLevel(game.bot_level + (outcome === "win" ? 1 : outcome === "loss" ? -1 : 0));
+  await db.prepare(`INSERT INTO chess_bot_levels (user_id, level, updated_at) VALUES (?, ?, ?)
+    ON CONFLICT(user_id) DO UPDATE SET level = excluded.level, updated_at = excluded.updated_at`)
+    .bind(humanId, level, new Date().toISOString()).run();
+  return level;
+}
+
 function asRating(player: PlayerRow | null): Rating {
   return player ? { rating: player.rating, rd: player.rd, volatility: player.volatility } : DEFAULT_RATING;
 }
@@ -142,6 +179,7 @@ export async function profile(db: D1Database, userId: number) {
   }
 
   const rating = asRating(player);
+  const level = await botLevel(db, userId);
   return {
     user_id: userId,
     name: name ?? "Гравець",
@@ -150,6 +188,7 @@ export async function profile(db: D1Database, userId: number) {
     provisional: isProvisional(rating.rd),
     rating_label: ratingLabel(rating.rating, rating.rd),
     rated_games: player?.rated_games ?? 0,
+    bot_level: level,
     games: total.wins + total.losses + total.draws,
     active_games: active?.n ?? 0,
     ...total,

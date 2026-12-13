@@ -83,7 +83,16 @@ Telegram skips the Mini App terms dialog it shows for t.me direct links. Groups 
 ## Playing the bot
 
 "🤖 Гра з ботом" (in `/chess`, in the private chat, or "Нова гра" on the games tab) opens the
-Mini App's new-game screen: pick a level 1–8 and a colour.
+Mini App's new-game screen: it offers the player's own bot level (−/+ to pick another for one game)
+and a colour.
+
+- **Bot level ladder** (`chess_bot_levels`, migration 0011): a win moves the player to the next level,
+  a loss to the previous one, a draw keeps it; aborted games don't count. It moves from the level of
+  the game just played, so a game picked with −/+ counts too. It's kept apart from the Glicko rating
+  (see below why bot games stay unrated). A player's first level comes from their rating if they
+  have rated games (below 900 → 1, then a level per 200 points, 2100+ → 8), else 3. Players who
+  played the bot before the ladder start at the level of their latest bot game. The level shows on
+  the profile, and the "play again" button after a bot game uses the new level.
 
 - The engine is **Stockfish 10** (`stockfish.js` 10.0.2 on npm, GPL-3.0, ~650 KB) running in a Web
   Worker in the player's browser. Cloudflare's free plan gives a request ~10 ms of CPU, far too

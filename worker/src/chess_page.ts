@@ -147,6 +147,10 @@ export const CHESS_PAGE = `<!doctype html>
   .chips button { flex: 1 0 auto; min-width: 34px; padding: 7px 6px; background: var(--bg); font-size: 14px; }
   .chips button.on { background: var(--accent); color: var(--accent-text); }
   .new .go { width: 100%; margin-top: 6px; }
+  .level { display: flex; align-items: center; gap: 8px; margin: 6px 0; }
+  .level .name { flex: 1; text-align: center; }
+  .level .name b { font-size: 17px; }
+  .level button { width: 40px; padding: 7px 0; background: var(--bg); font-size: 16px; }
 
   /* Profile */
   .prof-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
@@ -229,7 +233,8 @@ export const CHESS_PAGE = `<!doctype html>
   let busy = false;
   let pollTimer = null, clockTimer = null, clockOffset = 0, expiredRefresh = false;
   let botThinking = false;
-  let newBot = { level: 3, color: "r" };
+  // level: null = the player's own bot level from /games; a number once they change it with −/+.
+  let newBot = { level: null, color: "r" };
 
   // ── Helpers ─────────────────────────────────────────────────────────────
   function el(tag, cls, text) {
@@ -367,21 +372,36 @@ export const CHESS_PAGE = `<!doctype html>
     const card = el("div", "new");
     const draw = () => {
       card.replaceChildren();
+      const own = (lists && lists.bot_level) || 3;
+      const level = newBot.level || own;
       const head = el("div", "head");
       head.append(el("span", "", "🤖 Гра з ботом"), el("span", "sub", "без рейтингу, без ліміту часу"));
-      const levels = [];
-      for (let i = 1; i <= 8; i++) levels.push({ value: i, label: String(i) });
-      const start = el("button", "primary go", "Грати · рівень " + newBot.level + " (" + LEVEL_NAMES[newBot.level - 1] + ")");
+      const row = el("div", "level");
+      const minus = el("button", "", "−"), plus = el("button", "", "+");
+      minus.disabled = level <= 1;
+      plus.disabled = level >= LEVEL_NAMES.length;
+      const step = (d) => { newBot.level = Math.min(LEVEL_NAMES.length, Math.max(1, level + d)); draw(); };
+      minus.onclick = () => step(-1);
+      plus.onclick = () => step(1);
+      const name = el("div", "name");
+      name.append(el("b", "", "Рівень " + level), document.createTextNode(" · " + LEVEL_NAMES[level - 1]));
+      row.append(minus, name, plus);
+      const note = el("div", "hint", level === own
+        ? "Перемога — рівень вище, поразка — нижче."
+        : "Твій рівень — " + own + ". Результат зсуне рівень від обраного.");
+      const start = el("button", "primary go", "▶ Грати");
       start.onclick = async () => {
         start.disabled = true;
         try {
-          const data = await post("bot/new", { level: newBot.level, color: newBot.color === "r" ? undefined : newBot.color });
+          const body = { color: newBot.color === "r" ? undefined : newBot.color };
+          if (newBot.level && newBot.level !== own) body.level = newBot.level;
+          const data = await post("bot/new", body);
+          newBot.level = null;
           lists = null;
           go({ view: "game", id: data.game.id });
         } catch (e) { alertMsg(e.message); start.disabled = false; }
       };
-      card.append(head,
-        chipRow(levels, newBot.level, (v) => { newBot.level = v; draw(); }),
+      card.append(head, row, note,
         chipRow([{ value: "w", label: "⚪ Білі" }, { value: "r", label: "🎲" }, { value: "b", label: "⚫ Чорні" }], newBot.color,
           (v) => { newBot.color = v; draw(); }),
         start);
@@ -846,10 +866,14 @@ export const CHESS_PAGE = `<!doctype html>
     if (!show) return;
     const button = (text, cls, onclick) => { const b = el("button", cls, text); b.onclick = onclick; b.disabled = busy; return b; };
     if (game.mode === "bot") {
-      box.append(button("🔁 Ще раз (кольори навпаки)", "primary", async () => {
+      const next = game.next_bot_level || game.bot_level;
+      const label = next > game.bot_level ? "⬆️ Рівень " + next + " (кольори навпаки)"
+        : next < game.bot_level ? "⬇️ Рівень " + next + " (кольори навпаки)"
+        : "🔁 Ще раз · рівень " + next + " (кольори навпаки)";
+      box.append(button(label, "primary", async () => {
         busy = true; render();
         try {
-          const data = await post("bot/new", { level: game.bot_level, color: game.you === "w" ? "b" : "w" });
+          const data = await post("bot/new", { color: game.you === "w" ? "b" : "w" });
           lists = null;
           busy = false;
           go({ view: "game", id: data.game.id }, true);
@@ -1091,6 +1115,7 @@ export const CHESS_PAGE = `<!doctype html>
     line("⚫ Чорними (В/П/Н)", recordText(p.as_black));
     if (p.streak && p.streak.count > 1) line("Серія", p.streak.count + " × " + TERM[p.streak.outcome]);
     line("Рейтингових партій", String(p.rated_games));
+    line("🤖 Рівень проти бота", p.bot_level + " · " + LEVEL_NAMES[p.bot_level - 1]);
     if (self) line("Активних партій", String(p.active_games));
     app.append(facts);
 
