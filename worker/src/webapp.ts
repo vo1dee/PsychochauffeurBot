@@ -2,9 +2,10 @@
 // POST /webapp/verify checks Telegram initData server-side (HMAC with the bot token);
 // POST /webapp/location[/save] read and write the user's home city (shared with /weather).
 
+import type { ReviewEnv } from "./chess_review";
 import { getLocation, HOME_CHAT_ID, normalizeCity, setLocation } from "./locations";
 
-export interface WebAppEnv {
+export interface WebAppEnv extends ReviewEnv {
   DATA_DB: D1Database;
   TELEGRAM_BOT_TOKEN?: string;
   // The chess board page (https://<worker>/chess), for web_app buttons in private messages.

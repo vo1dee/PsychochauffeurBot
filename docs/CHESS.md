@@ -17,6 +17,7 @@ opponents from any chat (step 4); rematch, analysis and hints (step 5).
 | Game card and private messages | `worker/src/chess_telegram.ts` |
 | Board page (`GET /chess`) | `worker/src/chess_page.ts` |
 | Stored engine analysis | `worker/src/chess_analysis.ts` |
+| AI review of an analysed game | `worker/src/chess_review.ts` |
 | Tables `chess_games`, `chess_moves` | `worker/migrations/data/0006_chess.sql`, `0007_chess_clock.sql` |
 
 1. `/chess` in a group shows a menu: **👥 Викликати гравця** (pick from people who wrote in the chat
@@ -152,6 +153,20 @@ queue (`chess_queue`) shared by all chats.
   and it checks the shape: one evaluation per position, centipawns clamped to ±1000, and every best
   move legal in its position (SAN is filled in by the worker). Spectators can still run the engine
   in their own window; their result isn't stored.
+- **AI review** (`worker/src/chess_review.ts`, migration 0013): once a game's analysis is stored, an
+  LLM writes a short summary, the turning point and 2–3 tips for each human player, in Ukrainian
+  ("🧠 Розбір від ШІ" under the advantage graph). The page asks for it right after a player's analysis
+  is stored; a player can also tap the button later (e.g. after an error). `POST /chess/api/review`
+  builds the prompt on the worker from the stored evaluations (names, ratings, result, accuracy, every
+  move with its eval, mark and the better move) and calls OpenRouter's `/chat/completions` with a JSON
+  answer. The review is stored in `chess_analyses.review` and shown to everyone who opens the game, so
+  each game costs one model call. `review_started_at` claims the review while it's written (90 s), so
+  two taps or both players don't call the model twice; a failed call releases it. Only the game's
+  players can ask for it. The page shows the button only when the worker has a key (`ai` in
+  `/chess/api/games`).
+  - Setup: `cd worker && npx wrangler secret put OPENROUTER_API_KEY` (the bot's key works). Optional
+    vars: `CHESS_AI_MODEL` (default `openai/gpt-4.1-mini`), `OPENROUTER_BASE_URL`
+    (default `https://openrouter.ai/api/v1`).
 - **Hints** (bot games only): "💡 Підказка" draws the engine's best move as a blue arrow.
 
 ## Finding your games
