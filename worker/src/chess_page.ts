@@ -134,9 +134,34 @@ export const CHESS_PAGE = `<!doctype html>
   #evaltext { position: absolute; left: 0; right: 0; top: 0; text-align: center; font-size: 11px; line-height: 16px;
               color: #888; font-weight: 700; mix-blend-mode: difference; }
   #comment { background: var(--card); border-radius: 10px; padding: 8px 10px; margin: 8px 0; font-size: 14px; }
-  #comment .acc { display: flex; justify-content: space-between; color: var(--hint); font-size: 13px; margin-top: 4px; }
   #moves .m.q1 { color: #d9a400; } #moves .m.q2 { color: #e07b00; } #moves .m.q3 { color: var(--danger); }
   #moves .m.cur.q1, #moves .m.cur.q2, #moves .m.cur.q3 { color: var(--accent-text); }
+  /* Review card: advantage graph, accuracy rings, move kinds, key moments */
+  #review, #moments { background: var(--card); border-radius: 10px; padding: 8px 10px; margin: 8px 0; }
+  #review h3, #moments h3 { font-size: 13px; color: var(--hint); font-weight: 600; margin: 2px 0 6px; }
+  svg.adv { width: 100%; height: 76px; display: block; border-radius: 6px; background: #3b3b3b; cursor: pointer; }
+  svg.adv .area { fill: #ededed; }
+  svg.adv .mid { stroke: #8a8a8a; stroke-width: 1; stroke-dasharray: 3 3; vector-effect: non-scaling-stroke; }
+  svg.adv .cur { stroke: var(--accent); stroke-width: 2; vector-effect: non-scaling-stroke; }
+  svg.adv .dot { stroke-linecap: round; stroke-width: 7; vector-effect: non-scaling-stroke; }
+  .rings { display: flex; justify-content: space-around; gap: 8px; margin: 10px 0 4px; }
+  .ring { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .ring svg { width: 48px; height: 48px; flex: none; }
+  .ring .pct { font-weight: 700; font-size: 16px; }
+  .ring .who { font-size: 12px; color: var(--hint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 110px; }
+  table.kinds { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 6px; }
+  table.kinds th { font-weight: 600; color: var(--hint); font-size: 12px; padding: 2px 0; }
+  table.kinds td { padding: 3px 0; border-top: 1px solid var(--bg); }
+  table.kinds .num { text-align: center; font-weight: 600; width: 64px; }
+  table.kinds .ic { display: inline-block; width: 26px; font-weight: 700; }
+  .k-best { color: #2f9e57; } .k-good { color: #7fb069; }
+  .q1 { color: #d9a400; } .q2 { color: #e07b00; } .q3 { color: var(--danger); }
+  .moment { display: flex; gap: 10px; align-items: center; padding: 8px 0; border-top: 1px solid var(--bg); cursor: pointer; }
+  .moment:first-of-type { border-top: none; }
+  .moment .bq { flex: none; width: 36px; text-align: center; font-weight: 700; border-radius: 6px; padding: 3px 0; color: #fff; }
+  .bq1 { background: #d9a400; } .bq2 { background: #e07b00; } .bq3 { background: var(--danger); }
+  .moment .mv { font-weight: 600; }
+  .moment .sub { color: var(--hint); font-size: 13px; }
   #rematch-box { background: var(--card); border-radius: 10px; padding: 10px; text-align: center; margin: 8px 0; }
 
   /* New game */
@@ -184,6 +209,7 @@ export const CHESS_PAGE = `<!doctype html>
   <div id="status"></div>
   <div id="clock"></div>
   <div id="comment" hidden></div>
+  <div id="review" hidden></div>
   <div id="rematch-box" hidden></div>
   <div id="draw-offer" hidden>
     <div id="draw-text"></div>
@@ -193,6 +219,7 @@ export const CHESS_PAGE = `<!doctype html>
     <button id="first">⏮</button><button id="prev">◀</button><button id="next">▶</button><button id="last">⏭</button><button id="flip">🔄</button>
   </div>
   <div id="moves"></div>
+  <div id="moments" hidden></div>
   <div class="row" id="actions">
     <button id="hint" hidden>💡 Підказка</button>
     <button id="abort">🚫 Скасувати</button>
@@ -703,9 +730,13 @@ export const CHESS_PAGE = `<!doctype html>
     });
     const shapes = [];
     const a = analysisFor();
-    if (a && a.evals[viewPly] && a.evals[viewPly].best) {
-      const b = a.evals[viewPly].best;
-      shapes.push({ orig: b.slice(0, 2), dest: b.slice(2, 4), brush: "green" });
+    const arrow = (uci, brush) => shapes.push({ orig: uci.slice(0, 2), dest: uci.slice(2, 4), brush: brush });
+    if (a && viewPly > 0 && a.marks[viewPly - 1]) {
+      // A mistake: the move played in red, what was better in green.
+      arrow(game.uci_moves[viewPly - 1], "red");
+      if (a.evals[viewPly - 1].best) arrow(a.evals[viewPly - 1].best, "green");
+    } else if (a && a.evals[viewPly] && a.evals[viewPly].best) {
+      arrow(a.evals[viewPly].best, "green");
     }
     if (hint && hint.ply === game.ply && isLive()) shapes.push({ orig: hint.uci.slice(0, 2), dest: hint.uci.slice(2, 4), brush: "blue" });
     cg.setAutoShapes(shapes);
@@ -760,6 +791,7 @@ export const CHESS_PAGE = `<!doctype html>
     return sideToMove === "w" ? cp : -cp;
   }
   function evalText(e) {
+    if (e.mate === 0) return e.cp > 0 ? "1–0 · мат" : "0–1 · мат";
     if (e.mate !== null && e.mate !== undefined) return (e.mate > 0 ? "+" : "−") + "M" + Math.abs(e.mate);
     const v = e.cp / 100;
     return (v >= 0 ? "+" : "−") + Math.abs(v).toFixed(1);
@@ -796,29 +828,47 @@ export const CHESS_PAGE = `<!doctype html>
       if (route.view === "game") render();
       return;
     }
-    // Per move: how much the mover's winning chances dropped.
-    const marks = [], acc = { w: [], b: [] };
-    for (let i = 0; i < total; i++) {
-      const mover = i % 2 === 0 ? "w" : "b";
-      const before = mover === "w" ? winPct(evals[i].cp) : 100 - winPct(evals[i].cp);
-      const after = mover === "w" ? winPct(evals[i + 1].cp) : 100 - winPct(evals[i + 1].cp);
-      const drop = Math.max(0, before - after);
-      const playedBest = evals[i].best && evals[i].best === uci[i];
-      marks.push(playedBest ? 0 : drop >= 30 ? 3 : drop >= 20 ? 2 : drop >= 10 ? 1 : 0);
-      acc[mover].push(Math.max(0, Math.min(100, 103.1668 * Math.exp(-0.04354 * drop) - 3.1669)));
-    }
-    const mean = (xs) => xs.length ? Math.round(xs.reduce((a, b) => a + b, 0) / xs.length) : null;
-    analyses[id] = { evals: evals, marks: marks, accuracy: { w: mean(acc.w), b: mean(acc.b) } };
+    analyses[id] = buildAnalysis(evals, uci);
     analysing = "";
     haptic("success");
     if (route.view === "game" && game && game.id === id) render();
+    // Share it: the opponent and anyone else who opens the game gets it without running the engine.
+    if (game && game.id === id && game.you) {
+      post("analysis", { game_id: id, evals: evals.map((e) => ({ cp: e.cp, mate: e.mate, best: e.best })) }).catch(() => {});
+    }
+  }
+  // Marks, accuracy and key moments from one evaluation per position (white's view).
+  function buildAnalysis(evals, uci) {
+    const total = uci.length, marks = [], drops = [], best = [], acc = { w: [], b: [] };
+    for (let i = 0; i < total; i++) {
+      const mover = i % 2 === 0 ? "w" : "b";
+      // How much the mover's winning chances dropped with this move.
+      const before = mover === "w" ? winPct(evals[i].cp) : 100 - winPct(evals[i].cp);
+      const after = mover === "w" ? winPct(evals[i + 1].cp) : 100 - winPct(evals[i + 1].cp);
+      const drop = Math.max(0, before - after);
+      const playedBest = Boolean(evals[i].best) && evals[i].best === uci[i];
+      drops.push(drop);
+      best.push(playedBest);
+      marks.push(playedBest ? 0 : drop >= 30 ? 3 : drop >= 20 ? 2 : drop >= 10 ? 1 : 0);
+      acc[mover].push(Math.max(0, Math.min(100, 103.1668 * Math.exp(-0.04354 * drop) - 3.1669)));
+    }
+    const mean = (xs) => xs.length ? Math.round(xs.reduce((x, y) => x + y, 0) / xs.length) : null;
+    // Key moments: the biggest swings among marked moves, shown in game order.
+    const moments = marks.map((q, i) => i).filter((i) => marks[i] >= 2);
+    const pool = moments.length ? moments : marks.map((q, i) => i).filter((i) => marks[i] >= 1);
+    pool.sort((x, y) => drops[y] - drops[x]);
+    return {
+      evals: evals, marks: marks, drops: drops, best: best,
+      accuracy: { w: mean(acc.w), b: mean(acc.b) },
+      moments: pool.slice(0, 3).sort((x, y) => x - y),
+    };
   }
   function renderAnalysis() {
     const a = analysisFor();
     const bar = document.getElementById("evalbar"), box = document.getElementById("comment");
     bar.hidden = !a;
     box.hidden = !a;
-    if (!a) return;
+    if (!a) { document.getElementById("review").hidden = true; document.getElementById("moments").hidden = true; return; }
     const e = a.evals[viewPly];
     const pct = winPct(e.cp);
     document.getElementById("evalfill").style.width = (orientation === "white" ? pct : 100 - pct) + "%";
@@ -830,20 +880,108 @@ export const CHESS_PAGE = `<!doctype html>
     if (viewPly === 0) text = "Початкова позиція. Зелена стрілка — найкращий хід.";
     else {
       const i = viewPly - 1, q = a.marks[i];
-      const label = (Math.floor(i / 2) + 1) + (i % 2 === 0 ? ". " : "… ") + game.moves[i];
+      const label = moveLabel(i);
       const prev = a.evals[i];
-      text = label + (q ? MARKS[q] + " — " + MARK_WORDS[q] + "." + (prev.bestSan ? " Краще було " + prev.bestSan + "." : "") : " — добрий хід.");
+      if (q) text = label + MARKS[q] + " — " + MARK_WORDS[q] + "." + (prev.bestSan ? " Краще було " + prev.bestSan + " (зелена стрілка)." : "");
+      else text = label + (a.best[i] ? " ★ — найкращий хід." : " — добрий хід.");
     }
     box.append(el("div", "", text));
-    const accRow = el("div", "acc");
-    accRow.append(el("span", "", "⚪ " + game.white.name + ": " + a.accuracy.w + "%"), el("span", "", "⚫ " + game.black.name + ": " + a.accuracy.b + "%"));
-    box.append(accRow);
-    const counts = el("div", "acc");
-    const count = (color, q) => a.marks.filter((m, i) => m === q && (i % 2 === 0) === (color === "w")).length;
-    counts.append(
-      el("span", "", "?! " + count("w", 1) + " · ? " + count("w", 2) + " · ?? " + count("w", 3)),
-      el("span", "", "?! " + count("b", 1) + " · ? " + count("b", 2) + " · ?? " + count("b", 3)));
-    box.append(counts);
+    renderReview(a);
+    renderMoments(a);
+  }
+  const SVG_NS = "http://www.w3.org/2000/svg";
+  function svgEl(tag, attrs) {
+    const node = document.createElementNS(SVG_NS, tag);
+    Object.keys(attrs || {}).forEach((k) => node.setAttribute(k, attrs[k]));
+    return node;
+  }
+  function moveLabel(i) { return (Math.floor(i / 2) + 1) + (i % 2 === 0 ? ". " : "… ") + game.moves[i]; }
+  // Advantage graph: white's winning chances after every move; tap to jump to a move.
+  function advantageGraph(a) {
+    const W = 300, H = 76, total = a.evals.length - 1;
+    const x = (i) => total ? (i / total) * W : 0;
+    const y = (cp) => H - (winPct(cp) / 100) * H;
+    const svg = svgEl("svg", { class: "adv", viewBox: "0 0 " + W + " " + H, preserveAspectRatio: "none" });
+    const pts = a.evals.map((e, i) => x(i).toFixed(1) + "," + y(e.cp).toFixed(1));
+    svg.append(svgEl("polygon", { class: "area", points: "0," + H + " " + pts.join(" ") + " " + W + "," + H }));
+    svg.append(svgEl("line", { class: "mid", x1: 0, y1: H / 2, x2: W, y2: H / 2 }));
+    svg.append(svgEl("line", { class: "cur", x1: x(viewPly), y1: 0, x2: x(viewPly), y2: H }));
+    const colors = ["", "#d9a400", "#e07b00", "#e53935"];
+    a.marks.forEach((q, i) => {
+      if (q < 2) return;
+      const px = x(i + 1), py = y(a.evals[i + 1].cp);
+      svg.append(svgEl("line", { class: "dot", x1: px, y1: py, x2: px, y2: py, stroke: colors[q] }));
+    });
+    svg.onclick = (ev) => {
+      const r = svg.getBoundingClientRect();
+      viewPly = Math.max(0, Math.min(total, Math.round(((ev.clientX - r.left) / r.width) * total)));
+      render();
+    };
+    return svg;
+  }
+  function accuracyRing(pct, name, color) {
+    const box = el("div", "ring");
+    const svg = svgEl("svg", { viewBox: "0 0 48 48" });
+    const c = 2 * Math.PI * 20, v = pct === null ? 0 : pct;
+    svg.append(svgEl("circle", { cx: 24, cy: 24, r: 20, fill: "none", stroke: "var(--bg)", "stroke-width": 6 }));
+    svg.append(svgEl("circle", { cx: 24, cy: 24, r: 20, fill: "none", "stroke-width": 6, "stroke-linecap": "round",
+      stroke: v >= 80 ? "#2f9e57" : v >= 60 ? "#d9a400" : "#e53935",
+      "stroke-dasharray": (c * v / 100).toFixed(1) + " " + c.toFixed(1), transform: "rotate(-90 24 24)" }));
+    const t = svgEl("text", { x: 24, y: 28, "text-anchor": "middle", "font-size": 12, fill: "var(--text)" });
+    t.textContent = color === "w" ? "⚪" : "⚫";
+    svg.append(t);
+    const txt = el("div");
+    txt.append(el("div", "pct", pct === null ? "—" : pct + "%"), el("div", "who", name));
+    box.append(svg, txt);
+    return box;
+  }
+  const KINDS = [
+    { icon: "★", name: "Найкращі", cls: "k-best", test: (a, i) => a.best[i] },
+    { icon: "✓", name: "Добрі", cls: "k-good", test: (a, i) => !a.best[i] && !a.marks[i] },
+    { icon: "?!", name: "Неточності", cls: "q1", test: (a, i) => a.marks[i] === 1 },
+    { icon: "?", name: "Помилки", cls: "q2", test: (a, i) => a.marks[i] === 2 },
+    { icon: "??", name: "Грубі помилки", cls: "q3", test: (a, i) => a.marks[i] === 3 },
+  ];
+  function renderReview(a) {
+    const box = document.getElementById("review");
+    box.hidden = false;
+    box.replaceChildren(el("h3", "", "📈 Перевага по ходах"), advantageGraph(a));
+    const rings = el("div", "rings");
+    rings.append(accuracyRing(a.accuracy.w, game.white.name, "w"), accuracyRing(a.accuracy.b, game.black.name, "b"));
+    box.append(rings);
+    const table = el("table", "kinds");
+    const head = el("tr");
+    head.append(el("th", ""), el("th", "num", "⚪"), el("th", "num", "⚫"));
+    table.append(head);
+    KINDS.forEach((k) => {
+      const count = (color) => a.marks.filter((m, i) => (i % 2 === 0) === (color === "w") && k.test(a, i)).length;
+      const tr = el("tr");
+      const name = el("td");
+      name.append(el("span", "ic " + k.cls, k.icon), document.createTextNode(k.name));
+      tr.append(name, el("td", "num", String(count("w"))), el("td", "num", String(count("b"))));
+      table.append(tr);
+    });
+    box.append(table);
+  }
+  function renderMoments(a) {
+    const box = document.getElementById("moments");
+    box.hidden = !a.moments.length;
+    if (!a.moments.length) return;
+    box.replaceChildren(el("h3", "", "⚡ Ключові моменти"));
+    a.moments.forEach((i) => {
+      const q = a.marks[i];
+      const row = el("div", "moment");
+      const body = el("div");
+      const mover = i % 2 === 0 ? game.white.name : game.black.name;
+      const before = i % 2 === 0 ? winPct(a.evals[i].cp) : 100 - winPct(a.evals[i].cp);
+      const after = i % 2 === 0 ? winPct(a.evals[i + 1].cp) : 100 - winPct(a.evals[i + 1].cp);
+      body.append(el("div", "mv", moveLabel(i) + MARKS[q] + " · " + mover));
+      body.append(el("div", "sub", "Шанси: " + Math.round(before) + "% → " + Math.round(after) + "%"
+        + (a.evals[i].bestSan ? " · краще " + a.evals[i].bestSan : "")));
+      row.append(el("div", "bq bq" + q, MARKS[q]), body);
+      row.onclick = () => { viewPly = i + 1; render(); window.scrollTo({ top: 0, behavior: "smooth" }); };
+      box.append(row);
+    });
   }
   async function showHint() {
     if (hintBusy) return;
@@ -923,6 +1061,7 @@ export const CHESS_PAGE = `<!doctype html>
     const changed = !game || game.id !== next.id || next.ply !== game.ply || next.status !== game.status;
     const turnArrived = game && game.id === next.id && next.ply !== game.ply && next.status === "active" && next.you && next.turn === next.you;
     game = next;
+    if (next.analysis && !analyses[next.id]) analyses[next.id] = buildAnalysis(next.analysis, next.uci_moves);
     if (next.server_time) clockOffset = Date.parse(next.server_time) - Date.now();
     if (changed) { expiredRefresh = false; if (hint && hint.ply !== next.ply) hint = null; }
     if (wasLive || viewPly > game.ply) viewPly = game.ply;

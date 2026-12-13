@@ -136,3 +136,6 @@ wrangler-account.json
 worker-configuration.d.ts
 *.tsbuildinfo
 .claude/worktrees/
+
+# Promo screenshots and GIFs (kept locally)
+docs/promo/
