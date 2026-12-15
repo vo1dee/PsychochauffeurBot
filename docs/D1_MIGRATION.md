@@ -36,6 +36,11 @@ separate because both legacy stores have a different `chats` table.
 Run `python scripts/export_d1_backups.py` daily from the bot host after Wrangler
 authentication is configured. It produces ignored SQL exports and SQLite files in
 `data/d1-backups`; query a snapshot with `sqlite3 <snapshot>.sqlite3`.
+Retention keeps the newest `--keep` (default 30) complete sets, where a set is the
+`.sql` and `.sqlite3` files for both databases at one UTC timestamp. Incomplete sets
+are reported but never deleted, and unrelated files are ignored. Run
+`python scripts/export_d1_backups.py --inventory` to list sets by timestamp and see
+what retention would do without exporting or deleting anything.
 
 The data migrations remove the unused FTS5 virtual table because Wrangler cannot
 export a D1 database containing virtual tables. The primary `messages` data and
