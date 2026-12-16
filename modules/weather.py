@@ -115,8 +115,7 @@ _VIBES: dict[str, list[str]] = {
 # Extra one-liners mixed into the pool for a country (ISO code → condition → lines)
 _COUNTRY_VIBES: dict[str, dict[str, list[str]]] = {
     "NL": {
-        key: ["Небо в режимі «не дарма Ван Гогу тут було хуйово» 🌻"]
-        for key in ("clouds", "drizzle", "rain", "fog")
+        key: ["Небо в режимі «не дарма Ван Гогу тут було хуйово» 🌻"] for key in ("clouds", "drizzle", "rain", "fog")
     },
 }
 
