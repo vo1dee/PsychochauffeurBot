@@ -153,6 +153,16 @@ def test_vibe_follows_conditions() -> None:
     assert pick_vibe(make_weather(feels_like=-14)) in weather_module._VIBES["freezing"]
 
 
+def test_country_vibes_join_the_rotation() -> None:
+    dutch = make_weather(country_code="NL", feels_like=8)
+    van_gogh = weather_module._COUNTRY_VIBES["NL"]["clouds"][0]
+    picks = {pick_vibe(dutch, random.Random(seed)) for seed in range(50)}
+    assert van_gogh in picks
+    assert picks <= set(weather_module._VIBES["clouds"]) | {van_gogh}
+    kyiv = make_weather(feels_like=8)
+    assert all(pick_vibe(kyiv, random.Random(seed)) != van_gogh for seed in range(50))
+
+
 def test_clothes_view_states() -> None:
     weather = make_weather()
     assert "Стиліст думає" in format_clothes_view(weather, None)

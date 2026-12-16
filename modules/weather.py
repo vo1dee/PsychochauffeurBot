@@ -112,6 +112,14 @@ _VIBES: dict[str, list[str]] = {
     ],
 }
 
+# Extra one-liners mixed into the pool for a country (ISO code → condition → lines)
+_COUNTRY_VIBES: dict[str, dict[str, list[str]]] = {
+    "NL": {
+        key: ["Небо в режимі «не дарма Ван Гогу тут було хуйово» 🌻"]
+        for key in ("clouds", "drizzle", "rain", "fog")
+    },
+}
+
 
 @dataclass
 class WeatherCommand:
@@ -401,7 +409,8 @@ def pick_vibe(weather: WeatherData, rng: random.Random | None = None) -> str:
         key = "clear_night" if weather.is_night else "clear_day"
     else:
         key = condition
-    return rng.choice(_VIBES[key])
+    extra = _COUNTRY_VIBES.get(weather.country_code.upper(), {}).get(key, [])
+    return rng.choice(_VIBES[key] + extra)
 
 
 def outfit_emojis(weather: WeatherData) -> str:
