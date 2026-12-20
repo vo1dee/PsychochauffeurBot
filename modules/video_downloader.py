@@ -79,6 +79,8 @@ _SERVICE_HEALTH_TIMEOUT = 10
 _SERVICE_DOWNLOAD_BUDGET = float(os.getenv("SERVICE_DOWNLOAD_BUDGET", "45"))
 # Overall wall-clock limit for one video request (service + direct fallbacks).
 _VIDEO_DOWNLOAD_TIMEOUT = float(os.getenv("VIDEO_DOWNLOAD_TIMEOUT", "240"))
+# Tracks offered as buttons when a YouTube Music playlist link is sent.
+_PLAYLIST_PICKER_LIMIT = 10
 # Concurrency cap for video/audio downloads (default 2 for 1 GB VM safety).
 MAX_CONCURRENT_DOWNLOADS = max(1, int(os.getenv("MAX_CONCURRENT_DOWNLOADS", "2")))
 _PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -1490,33 +1492,33 @@ class VideoDownloader:
         async with self._download_semaphore:
             return await self._download_youtube_music_impl(url)
 
-    async def _resolve_youtube_music_track_url(self, url: str) -> str | None:
-        """Reduce a YouTube Music link to a single-track watch URL.
-
-        A playlist/album link (``playlist?list=``, ``browse/``) would make the
-        service and yt-dlp fetch every track, so it resolves to its first track.
-        A watch link drops its ``list`` param. Returns None if nothing resolves.
-        """
+    @staticmethod
+    def _is_youtube_music_playlist(url: str) -> bool:
+        """A music.youtube.com playlist/album link with no single track picked."""
         parsed = urlparse(url)
         query = parse_qs(parsed.query)
-        video_id = (query.get("v") or [""])[0]
-        if video_id:
-            return f"https://music.youtube.com/watch?v={video_id}"
-        if not (query.get("list") or parsed.path.startswith("/browse/")):
-            return url
+        if "music.youtube.com" not in parsed.netloc.lower() or query.get("v"):
+            return False
+        return bool(query.get("list")) or parsed.path.startswith("/browse/")
 
+    async def list_youtube_music_playlist(self, url: str, limit: int = 10) -> list[dict]:
+        """First ``limit`` tracks of a playlist as flat metadata (no download).
+
+        Each dict has id, title, uploader, duration; entries without an id are
+        dropped. Returns [] on failure.
+        """
         env = await _yt_dlp_env()
         cmd = [
             self.yt_dlp_path,
             url,
             "--flat-playlist",
             "--playlist-items",
-            "1",
+            f"1-{limit}" if limit > 1 else "1",
             "--no-check-certificate",
             "--socket-timeout",
             "10",
             "--print",
-            "id",
+            "%(.{id,title,artist,track,uploader,duration})j",
         ]
         yt_cookies_path = self._youtube_cookies_path()
         if yt_cookies_path:
@@ -1524,14 +1526,37 @@ class VideoDownloader:
         try:
             _, stdout, stderr = await self._run_yt_dlp_subprocess(cmd, env, timeout=30.0)
         except Exception as e:
-            error_logger.warning(f"🎵 Could not resolve YouTube Music playlist {url}: {e}")
-            return None
-        ids = [line.strip() for line in (stdout or b"").decode().splitlines() if line.strip()]
-        if not ids:
+            error_logger.warning(f"🎵 Could not list YouTube Music playlist {url}: {e}")
+            return []
+        tracks = []
+        for line in (stdout or b"").decode().splitlines():
+            try:
+                entry = json.loads(line)
+            except Exception:
+                continue
+            if isinstance(entry, dict) and entry.get("id"):
+                tracks.append(entry)
+        if not tracks:
             error_logger.warning(f"🎵 YouTube Music playlist has no tracks: {url} {(stderr or b'').decode()[-300:]}")
+        return tracks
+
+    async def _resolve_youtube_music_track_url(self, url: str) -> str | None:
+        """Reduce a YouTube Music link to a single-track watch URL.
+
+        A playlist/album link (``playlist?list=``, ``browse/``) would make the
+        service and yt-dlp fetch every track, so it resolves to its first track.
+        A watch link drops its ``list`` param. Returns None if nothing resolves.
+        """
+        video_id = (parse_qs(urlparse(url).query).get("v") or [""])[0]
+        if video_id:
+            return f"https://music.youtube.com/watch?v={video_id}"
+        if not self._is_youtube_music_playlist(url):
+            return url
+        tracks = await self.list_youtube_music_playlist(url, limit=1)
+        if not tracks:
             return None
-        error_logger.info(f"🎵 Playlist {url} resolved to first track {ids[0]}")
-        return f"https://music.youtube.com/watch?v={ids[0]}"
+        error_logger.info(f"🎵 Playlist {url} resolved to first track {tracks[0]['id']}")
+        return f"https://music.youtube.com/watch?v={tracks[0]['id']}"
 
     async def _download_youtube_music_impl(
         self, url: str
@@ -3701,6 +3726,9 @@ class VideoDownloader:
                     cached = self.video_cache.get(url)
                     if cached and await self._send_cached_media(update, context, cached, source_url=url):
                         continue
+                if is_youtube_music and self._is_youtube_music_playlist(url):
+                    if await self._offer_playlist_tracks(update, url):
+                        continue
                 if not is_youtube_music and (self._get_platform(url) == Platform.TIKTOK or social_images.is_x_url(url)):
                     if await self._try_send_image_post(update, context, url):
                         continue
@@ -3742,6 +3770,17 @@ class VideoDownloader:
             await self._handle_processing_error(update, e, message_text)
         finally:
             await self._cleanup(processing_msg, filename, update)
+
+    async def _offer_playlist_tracks(self, update: Update, url: str) -> bool:
+        """Reply with a track picker for a playlist. False when there is nothing to pick."""
+        tracks = await self.list_youtube_music_playlist(url, limit=_PLAYLIST_PICKER_LIMIT)
+        if len(tracks) < 2:
+            return False
+        from modules.handlers.song_command import _show_song_selection
+
+        header = f"🎶 Playlist: first {len(tracks)} tracks" if len(tracks) == _PLAYLIST_PICKER_LIMIT else "🎶 Playlist"
+        await _show_song_selection(update, tracks, header=header, delete_source=False)
+        return True
 
     async def _try_send_image_post(self, update: Update, context: ContextTypes.DEFAULT_TYPE, url: str) -> bool:
         """Send a TikTok/X photo post for a chat message. False if not a photo post."""

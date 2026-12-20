@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from contextlib import AbstractAsyncContextManager
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 # Add the project root to the Python path so we can import modules
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..")))
@@ -732,7 +732,9 @@ class TestVideoDownloader(unittest.TestCase):
 
     def test_youtube_music_playlist_resolves_to_first_track(self):
         """A playlist link downloads only its first track, never the whole list."""
-        self.video_downloader._run_yt_dlp_subprocess = AsyncMock(return_value=(0, b"abc123\n", b""))
+        self.video_downloader._run_yt_dlp_subprocess = AsyncMock(
+            return_value=(0, b'{"id": "abc123", "title": "Song"}\n', b"")
+        )
         self.video_downloader._download_audio_from_service = AsyncMock(
             return_value=("/m/a.mp3", "T", "P", None, "abc123")
         )
@@ -746,6 +748,41 @@ class TestVideoDownloader(unittest.TestCase):
             "https://music.youtube.com/watch?v=abc123"
         )
         self.assertEqual(result[0], "/m/a.mp3")
+
+    def test_playlist_link_offers_track_picker(self):
+        """A playlist with several tracks gets one song_select button per track."""
+        tracks = [{"id": f"id{i}", "title": f"Song {i}", "uploader": "Artist", "duration": 185} for i in range(3)]
+        self.video_downloader.list_youtube_music_playlist = AsyncMock(return_value=tracks)
+        update = MagicMock()
+        update.message.reply_text = AsyncMock()
+        update.message.delete = AsyncMock()
+        offered = asyncio.run(
+            self.video_downloader._offer_playlist_tracks(update, "https://music.youtube.com/playlist?list=PLxyz")
+        )
+        self.assertTrue(offered)
+        markup = update.message.reply_text.await_args.kwargs["reply_markup"]
+        data = [row[0].callback_data for row in markup.inline_keyboard]
+        self.assertEqual(data, ["song_select:id0", "song_select:id1", "song_select:id2"])
+        self.assertIn("Artist — Song 0 (3:05)", markup.inline_keyboard[0][0].text)
+        update.message.delete.assert_not_awaited()
+
+    def test_single_track_playlist_skips_picker(self):
+        """One track (or a failed listing) falls through to a direct download."""
+        self.video_downloader.list_youtube_music_playlist = AsyncMock(return_value=[{"id": "only"}])
+        update = MagicMock()
+        update.message.reply_text = AsyncMock()
+        offered = asyncio.run(
+            self.video_downloader._offer_playlist_tracks(update, "https://music.youtube.com/playlist?list=PLxyz")
+        )
+        self.assertFalse(offered)
+        update.message.reply_text.assert_not_awaited()
+
+    def test_is_youtube_music_playlist(self):
+        vd = self.video_downloader
+        self.assertTrue(vd._is_youtube_music_playlist("https://music.youtube.com/playlist?list=PLx"))
+        self.assertTrue(vd._is_youtube_music_playlist("https://music.youtube.com/browse/MPREb_abc"))
+        self.assertFalse(vd._is_youtube_music_playlist("https://music.youtube.com/watch?v=a&list=PLx"))
+        self.assertFalse(vd._is_youtube_music_playlist("https://www.youtube.com/playlist?list=PLx"))
 
     def test_youtube_music_watch_link_drops_list(self):
         """A watch link inside a playlist keeps only the track id, with no lookup."""
