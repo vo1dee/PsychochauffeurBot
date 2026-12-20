@@ -336,6 +336,7 @@ class TestCallbackHandlerServiceIntegration:
             r"^ch:",  # Chess
             r"^wx:",  # Weather
             r"^song_select:[a-zA-Z0-9_-]+$",  # Song search results
+            r"^sp_select:[A-Za-z0-9]+$",  # Spotify playlist picker
             r"^ttaudio:[0-9a-f]{8}$",  # TikTok audio
         }
 
@@ -354,6 +355,7 @@ class TestCallbackHandlerServiceIntegration:
             ("ch:a:100:200:w", True),
             ("wx:refresh", True),
             ("song_select:abc_123", True),
+            ("sp_select:4cOdK2wGLETKBW3PvgPWqT", True),
             ("ttaudio:0123abcd", True),
             ("invalid_pattern", False),
             ("", False),

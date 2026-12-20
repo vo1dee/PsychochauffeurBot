@@ -79,6 +79,7 @@ _SERVICE_HEALTH_TIMEOUT = 10
 _SERVICE_DOWNLOAD_BUDGET = float(os.getenv("SERVICE_DOWNLOAD_BUDGET", "45"))
 # Overall wall-clock limit for one video request (service + direct fallbacks).
 _VIDEO_DOWNLOAD_TIMEOUT = float(os.getenv("VIDEO_DOWNLOAD_TIMEOUT", "240"))
+_SPOTIFY_PLAYLIST_RE = re.compile(r"spotify\.com/(?:intl-[\w-]+/)?playlist/([A-Za-z0-9]+)")
 # Concurrency cap for video/audio downloads (default 2 for 1 GB VM safety).
 MAX_CONCURRENT_DOWNLOADS = max(1, int(os.getenv("MAX_CONCURRENT_DOWNLOADS", "2")))
 _PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -2259,6 +2260,42 @@ class VideoDownloader:
         general_logger.info(f"Spotify {kind} {collection_id}: picked {how} track '{artist} - {title}' of {len(tracks)}")
         return title, artist, duration_s
 
+    async def list_spotify_playlist(self, url: str, limit: int = 10) -> list[dict]:
+        """First ``limit`` playable tracks of a Spotify playlist, from its embed page.
+
+        Each dict has id (Spotify track id), title, artist, duration (seconds).
+        Returns [] for a non-playlist URL or on failure.
+        """
+        match = _SPOTIFY_PLAYLIST_RE.search(url)
+        if not match:
+            return []
+        try:
+            entity = await self._fetch_spotify_embed_entity(get_http_client(), "playlist", match.group(1))
+        except Exception as e:
+            general_logger.warning(f"Spotify embed fetch failed for playlist {match.group(1)}: {e}")
+            return []
+        tracks: list[dict] = []
+        for t in (entity or {}).get("trackList") or []:
+            if not isinstance(t, dict) or not t.get("title") or not t.get("isPlayable", True):
+                continue
+            uri = t.get("uri") or ""
+            track_id = uri.rsplit(":", 1)[-1] if uri.startswith("spotify:track:") else None
+            if not track_id or not re.fullmatch(r"[A-Za-z0-9]+", track_id):
+                continue
+            duration_ms = t.get("duration")
+            artist = t.get("subtitle") or (entity or {}).get("subtitle")
+            tracks.append(
+                {
+                    "id": track_id,
+                    "title": self._normalize_spotify_title(t.get("title")),
+                    "artist": artist.replace("\xa0", " ") if isinstance(artist, str) else None,
+                    "duration": duration_ms // 1000 if isinstance(duration_ms, int) else None,
+                }
+            )
+            if len(tracks) >= limit:
+                break
+        return tracks
+
     async def _resolve_spotify_via_embed(
         self, session: httpx.AsyncClient, track_id: str
     ) -> tuple[str | None, str | None, int | None]:
@@ -3007,6 +3044,8 @@ class VideoDownloader:
             return
 
         general_logger.info(f"Music platform link detected: {music_url}")
+        if await self._offer_spotify_playlist_tracks(update, music_url):
+            return
         processing_msg = await update.message.reply_text("⏳ Downloading track...")
 
         filename = None
@@ -3768,6 +3807,16 @@ class VideoDownloader:
             await self._handle_processing_error(update, e, message_text)
         finally:
             await self._cleanup(processing_msg, filename, update)
+
+    async def _offer_spotify_playlist_tracks(self, update: Update, url: str) -> bool:
+        """Reply with a track picker for a Spotify playlist. False when there is nothing to pick."""
+        from modules.handlers.song_command import PLAYLIST_PICKER_LIMIT, SPOTIFY_SELECT_PREFIX, show_playlist_picker
+
+        tracks = await self.list_spotify_playlist(url, limit=PLAYLIST_PICKER_LIMIT)
+        if len(tracks) < 2:
+            return False
+        await show_playlist_picker(update, tracks, delete_source=False, callback_prefix=SPOTIFY_SELECT_PREFIX)
+        return True
 
     async def _offer_playlist_tracks(self, update: Update, url: str) -> bool:
         """Reply with a track picker for a playlist. False when there is nothing to pick."""

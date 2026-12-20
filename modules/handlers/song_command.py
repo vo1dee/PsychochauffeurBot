@@ -288,6 +288,10 @@ def _format_duration(seconds) -> str:
         return ""
 
 
+SONG_SELECT_PREFIX = "song_select"  # YouTube video id
+SPOTIFY_SELECT_PREFIX = "sp_select"  # Spotify track id
+
+
 async def _show_song_selection(
     update: Update,
     candidates: list,
@@ -295,6 +299,7 @@ async def _show_song_selection(
     *,
     header: str | None = None,
     delete_source: bool = True,
+    callback_prefix: str = SONG_SELECT_PREFIX,
 ) -> None:
     """Reply with one song_select button per candidate.
 
@@ -318,7 +323,7 @@ async def _show_song_selection(
             label += f" ({dur})"
         if len(label) > 60:
             label = label[:57] + "…"
-        buttons.append([InlineKeyboardButton(label, callback_data=f"song_select:{video_id}")])
+        buttons.append([InlineKeyboardButton(label, callback_data=f"{callback_prefix}:{video_id}")])
 
     if not buttons:
         await message.reply_text("❌ No results found.")
@@ -355,10 +360,14 @@ def youtube_playlist_url(url: str) -> str | None:
     return None
 
 
-async def show_playlist_picker(update: Update, tracks: list, *, delete_source: bool) -> None:
-    """Reply with one song_select button per playlist track."""
+async def show_playlist_picker(
+    update: Update, tracks: list, *, delete_source: bool, callback_prefix: str = SONG_SELECT_PREFIX
+) -> None:
+    """Reply with one button per playlist track."""
     header = f"🎶 Playlist: first {len(tracks)} tracks" if len(tracks) >= PLAYLIST_PICKER_LIMIT else "🎶 Playlist"
-    await _show_song_selection(update, tracks, header=header, delete_source=delete_source)
+    await _show_song_selection(
+        update, tracks, header=header, delete_source=delete_source, callback_prefix=callback_prefix
+    )
 
 
 async def _send_audio_from_callback(
@@ -433,15 +442,8 @@ async def _send_audio_from_callback(
         await record_bot_event("song_sent", chat_id, user_id)
 
 
-async def handle_song_selection_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Handle a song_select:<video_id> inline button press."""
-    query = update.callback_query
-    if not query or not query.data:
-        return
-
-    video_id = query.data[len("song_select:") :]
-    music_url = f"https://music.youtube.com/watch?v={video_id}"
-
+async def _download_selected_track(query: CallbackQuery, context: ContextTypes.DEFAULT_TYPE, source: str) -> None:
+    """Download the track behind a picker button and send it in place of the picker."""
     video_downloader = context.bot_data.get("video_downloader")
     if not video_downloader:
         await query.edit_message_text("❌ Audio download service unavailable.")
@@ -451,16 +453,22 @@ async def handle_song_selection_callback(update: Update, context: ContextTypes.D
 
     filename = None
     try:
-        filename, title, performer, youtube_url, vid_id = await asyncio.wait_for(
-            video_downloader.download_youtube_music(music_url),
-            timeout=_MULTI_STRATEGY_TIMEOUT,
-        )
+        if "spotify.com" in source:
+            filename, title, performer, youtube_url, vid_id, _ = await asyncio.wait_for(
+                video_downloader.download_music_platform_url(source),
+                timeout=_PLATFORM_TIMEOUT,
+            )
+        else:
+            filename, title, performer, youtube_url, vid_id = await asyncio.wait_for(
+                video_downloader.download_youtube_music(source),
+                timeout=_MULTI_STRATEGY_TIMEOUT,
+            )
         if not filename or not await _path_exists(filename):
             await query.edit_message_text("❌ Failed to download track.")
             return
         await _send_audio_from_callback(query, context, filename, title, performer, youtube_url, vid_id)
     except TimeoutError:
-        logger.error(f"song selection callback timed out for: {music_url}")
+        logger.error(f"song selection callback timed out for: {source}")
         try:
             await query.edit_message_text("❌ Download timed out. Please try again.")
         except Exception:
@@ -473,6 +481,19 @@ async def handle_song_selection_callback(update: Update, context: ContextTypes.D
             pass
     finally:
         await _remove_file(filename)
+
+
+async def handle_song_selection_callback(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Handle a song_select:<video_id> or sp_select:<spotify_track_id> button press."""
+    query = update.callback_query
+    if not query or not query.data:
+        return
+    prefix, _, track_id = query.data.partition(":")
+    if prefix == SPOTIFY_SELECT_PREFIX:
+        source = f"https://open.spotify.com/track/{track_id}"
+    else:
+        source = f"https://music.youtube.com/watch?v={track_id}"
+    await _download_selected_track(query, context, source)
 
 
 async def _resolve_and_download(
@@ -604,6 +625,10 @@ async def _download_platform_url(
     """Resolve a streaming platform URL to a track and download it (Mode B)."""
     message = update.message
     if not message:
+        return None, None
+    tracks = await video_downloader.list_spotify_playlist(platform_url, limit=PLAYLIST_PICKER_LIMIT)
+    if len(tracks) >= 2:
+        await show_playlist_picker(update, tracks, delete_source=True, callback_prefix=SPOTIFY_SELECT_PREFIX)
         return None, None
     processing_msg = await message.reply_text("⏳ Resolving track…")
     filename = None
