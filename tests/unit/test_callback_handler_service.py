@@ -422,6 +422,7 @@ class TestCallbackHandlerService:
             r"^ch:",
             r"^wx:",
             r"^song_select:[a-zA-Z0-9_-]+$",
+            r"^sp_select:[A-Za-z0-9]+$",
             r"^ttaudio:[0-9a-f]{8}$",
             r"^speechrec_",
             r"^lang_",
