@@ -288,7 +288,19 @@ def _format_duration(seconds) -> str:
         return ""
 
 
-async def _show_song_selection(update: Update, candidates: list, query_str: str) -> None:
+async def _show_song_selection(
+    update: Update,
+    candidates: list,
+    query_str: str = "",
+    *,
+    header: str | None = None,
+    delete_source: bool = True,
+) -> None:
+    """Reply with one song_select button per candidate.
+
+    ``header`` replaces the "Results for" line (plain text). ``delete_source``
+    deletes the user's message after replying.
+    """
     message = update.message
     if not message:
         return
@@ -312,12 +324,13 @@ async def _show_song_selection(update: Update, candidates: list, query_str: str)
         await message.reply_text("❌ No results found.")
         return
 
-    escaped_query = _escape_md(query_str)
-    await message.reply_text(
-        f"🔎 Results for: *{escaped_query}*\nSelect a track:",
-        parse_mode="MarkdownV2",
-        reply_markup=InlineKeyboardMarkup(buttons),
-    )
+    if header is not None:
+        text = f"{_escape_md(header)}\nSelect a track:"
+    else:
+        text = f"🔎 Results for: *{_escape_md(query_str)}*\nSelect a track:"
+    await message.reply_text(text, parse_mode="MarkdownV2", reply_markup=InlineKeyboardMarkup(buttons))
+    if not delete_source:
+        return
     try:
         await message.delete()
     except Exception:
