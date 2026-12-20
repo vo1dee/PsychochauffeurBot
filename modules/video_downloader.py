@@ -1490,10 +1490,58 @@ class VideoDownloader:
         async with self._download_semaphore:
             return await self._download_youtube_music_impl(url)
 
+    async def _resolve_youtube_music_track_url(self, url: str) -> str | None:
+        """Reduce a YouTube Music link to a single-track watch URL.
+
+        A playlist/album link (``playlist?list=``, ``browse/``) would make the
+        service and yt-dlp fetch every track, so it resolves to its first track.
+        A watch link drops its ``list`` param. Returns None if nothing resolves.
+        """
+        parsed = urlparse(url)
+        query = parse_qs(parsed.query)
+        video_id = (query.get("v") or [""])[0]
+        if video_id:
+            return f"https://music.youtube.com/watch?v={video_id}"
+        if not (query.get("list") or parsed.path.startswith("/browse/")):
+            return url
+
+        env = await _yt_dlp_env()
+        cmd = [
+            self.yt_dlp_path,
+            url,
+            "--flat-playlist",
+            "--playlist-items",
+            "1",
+            "--no-check-certificate",
+            "--socket-timeout",
+            "10",
+            "--print",
+            "id",
+        ]
+        yt_cookies_path = self._youtube_cookies_path()
+        if yt_cookies_path:
+            cmd.extend(["--cookies", yt_cookies_path])
+        try:
+            _, stdout, stderr = await self._run_yt_dlp_subprocess(cmd, env, timeout=30.0)
+        except Exception as e:
+            error_logger.warning(f"🎵 Could not resolve YouTube Music playlist {url}: {e}")
+            return None
+        ids = [line.strip() for line in (stdout or b"").decode().splitlines() if line.strip()]
+        if not ids:
+            error_logger.warning(f"🎵 YouTube Music playlist has no tracks: {url} {(stderr or b'').decode()[-300:]}")
+            return None
+        error_logger.info(f"🎵 Playlist {url} resolved to first track {ids[0]}")
+        return f"https://music.youtube.com/watch?v={ids[0]}"
+
     async def _download_youtube_music_impl(
         self, url: str
     ) -> tuple[str | None, str | None, str | None, str | None, str | None]:
         error_logger.info(f"🎵 Starting YouTube Music download for: {url}")
+
+        track_url = await self._resolve_youtube_music_track_url(url)
+        if not track_url:
+            return None, None, None, None, None
+        url = track_url
 
         filename, display_title, performer, webpage_url, video_id = await self._download_audio_from_service(url)
         if filename:
@@ -3660,7 +3708,7 @@ class VideoDownloader:
                     if is_youtube_music:
                         # Handle YouTube Music - download as MP3
                         filename, title, performer, youtube_url, video_id = await asyncio.wait_for(
-                            self.download_youtube_music(url), timeout=60
+                            self.download_youtube_music(url), timeout=_VIDEO_DOWNLOAD_TIMEOUT
                         )
                     else:
                         # Handle regular video platforms

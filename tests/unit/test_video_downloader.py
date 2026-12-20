@@ -730,6 +730,42 @@ class TestVideoDownloader(unittest.TestCase):
         self.assertIn("All YouTube Music strategies failed", final)
         self.assertIn("ERROR: [youtube] x: Requested format is not available.", final)
 
+    def test_youtube_music_playlist_resolves_to_first_track(self):
+        """A playlist link downloads only its first track, never the whole list."""
+        self.video_downloader._run_yt_dlp_subprocess = AsyncMock(return_value=(0, b"abc123\n", b""))
+        self.video_downloader._download_audio_from_service = AsyncMock(
+            return_value=("/m/a.mp3", "T", "P", None, "abc123")
+        )
+        result = asyncio.run(
+            self.video_downloader.download_youtube_music("https://music.youtube.com/playlist?list=PLxyz")
+        )
+        resolve_cmd = self.video_downloader._run_yt_dlp_subprocess.await_args[0][0]
+        self.assertIn("--flat-playlist", resolve_cmd)
+        self.assertIn("--playlist-items", resolve_cmd)
+        self.video_downloader._download_audio_from_service.assert_awaited_once_with(
+            "https://music.youtube.com/watch?v=abc123"
+        )
+        self.assertEqual(result[0], "/m/a.mp3")
+
+    def test_youtube_music_watch_link_drops_list(self):
+        """A watch link inside a playlist keeps only the track id, with no lookup."""
+        self.video_downloader._run_yt_dlp_subprocess = AsyncMock()
+        result = asyncio.run(
+            self.video_downloader._resolve_youtube_music_track_url("https://music.youtube.com/watch?v=abc&list=PLxyz")
+        )
+        self.assertEqual(result, "https://music.youtube.com/watch?v=abc")
+        self.video_downloader._run_yt_dlp_subprocess.assert_not_awaited()
+
+    def test_youtube_music_empty_playlist_fails_fast(self):
+        """An unresolvable playlist returns the failure tuple without downloading."""
+        self.video_downloader._run_yt_dlp_subprocess = AsyncMock(return_value=(1, b"", b"ERROR: gone"))
+        self.video_downloader._download_audio_from_service = AsyncMock()
+        result = asyncio.run(
+            self.video_downloader.download_youtube_music("https://music.youtube.com/playlist?list=PLxyz")
+        )
+        self.assertEqual(result, (None, None, None, None, None))
+        self.video_downloader._download_audio_from_service.assert_not_awaited()
+
     def test_download_by_url_falls_back_to_local_ytdlp(self):
         """When the service cannot do audio, local yt-dlp is still used."""
         self.video_downloader._download_audio_from_service = AsyncMock(return_value=(None, None, None, None, None))
