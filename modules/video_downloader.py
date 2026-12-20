@@ -79,8 +79,6 @@ _SERVICE_HEALTH_TIMEOUT = 10
 _SERVICE_DOWNLOAD_BUDGET = float(os.getenv("SERVICE_DOWNLOAD_BUDGET", "45"))
 # Overall wall-clock limit for one video request (service + direct fallbacks).
 _VIDEO_DOWNLOAD_TIMEOUT = float(os.getenv("VIDEO_DOWNLOAD_TIMEOUT", "240"))
-# Tracks offered as buttons when a YouTube Music playlist link is sent.
-_PLAYLIST_PICKER_LIMIT = 10
 # Concurrency cap for video/audio downloads (default 2 for 1 GB VM safety).
 MAX_CONCURRENT_DOWNLOADS = max(1, int(os.getenv("MAX_CONCURRENT_DOWNLOADS", "2")))
 _PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -3773,13 +3771,12 @@ class VideoDownloader:
 
     async def _offer_playlist_tracks(self, update: Update, url: str) -> bool:
         """Reply with a track picker for a playlist. False when there is nothing to pick."""
-        tracks = await self.list_youtube_music_playlist(url, limit=_PLAYLIST_PICKER_LIMIT)
+        from modules.handlers.song_command import PLAYLIST_PICKER_LIMIT, show_playlist_picker
+
+        tracks = await self.list_youtube_music_playlist(url, limit=PLAYLIST_PICKER_LIMIT)
         if len(tracks) < 2:
             return False
-        from modules.handlers.song_command import _show_song_selection
-
-        header = f"🎶 Playlist: first {len(tracks)} tracks" if len(tracks) == _PLAYLIST_PICKER_LIMIT else "🎶 Playlist"
-        await _show_song_selection(update, tracks, header=header, delete_source=False)
+        await show_playlist_picker(update, tracks, delete_source=False)
         return True
 
     async def _try_send_image_post(self, update: Update, context: ContextTypes.DEFAULT_TYPE, url: str) -> bool:
