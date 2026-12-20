@@ -16,7 +16,7 @@ import re
 import unicodedata
 from difflib import SequenceMatcher
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 from telegram import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ChatAction
@@ -337,6 +337,30 @@ async def _show_song_selection(
         pass
 
 
+# Tracks offered as buttons for a playlist link.
+PLAYLIST_PICKER_LIMIT = 10
+_YOUTUBE_HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com"}
+
+
+def youtube_playlist_url(url: str) -> str | None:
+    """The URL itself if it is a YouTube/YouTube Music playlist or album with no track picked."""
+    parsed = urlparse(url)
+    if (parsed.hostname or "").lower() not in _YOUTUBE_HOSTS:
+        return None
+    query = parse_qs(parsed.query)
+    if query.get("v"):
+        return None
+    if query.get("list") or parsed.path.startswith("/browse/"):
+        return url
+    return None
+
+
+async def show_playlist_picker(update: Update, tracks: list, *, delete_source: bool) -> None:
+    """Reply with one song_select button per playlist track."""
+    header = f"🎶 Playlist: first {len(tracks)} tracks" if len(tracks) >= PLAYLIST_PICKER_LIMIT else "🎶 Playlist"
+    await _show_song_selection(update, tracks, header=header, delete_source=delete_source)
+
+
 async def _send_audio_from_callback(
     query: CallbackQuery,
     context: ContextTypes.DEFAULT_TYPE,
@@ -633,7 +657,18 @@ async def _download_direct_youtube_url(
     message = update.message
     if not message:
         return None, None
-    music_url = convert_to_youtube_music_url(youtube_url)
+    music_url = None
+    playlist_url = youtube_playlist_url(youtube_url)
+    if playlist_url:
+        tracks = await video_downloader.list_youtube_music_playlist(playlist_url, limit=PLAYLIST_PICKER_LIMIT)
+        if len(tracks) >= 2:
+            await show_playlist_picker(update, tracks, delete_source=True)
+            return None, None
+        if not tracks:
+            await message.reply_text("❌ Could not read the playlist.")
+            return None, None
+        music_url = f"https://music.youtube.com/watch?v={tracks[0]['id']}"
+    music_url = music_url or convert_to_youtube_music_url(youtube_url)
     if not music_url:
         await message.reply_text("❌ Could not convert the link to a YouTube Music URL.")
         return None, None
