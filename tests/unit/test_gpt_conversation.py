@@ -170,6 +170,53 @@ async def test_reply_to_speech_transcript_puts_transcript_in_context(history):
     assert any("looking through you" in m["content"] for m in messages)
 
 
+def make_audio_reply(from_id=BOT_ID, title="Slip", performer="Autechre"):
+    reply = make_reply(3, None, from_id=from_id)
+    reply.audio.title = title
+    reply.audio.performer = performer
+    return reply
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "а прийшли повний трек",
+        "надішли повністю",
+        "скинь цілий",
+        "пришли полный трек",
+        "Send the full track",
+    ],
+)
+def test_track_request_in_reply_to_bot_audio_triggers_conversation(history, text):
+    update = make_update(text, 5, reply_to=make_audio_reply())
+
+    assert needs_gpt_response(update, make_context(), text) == (True, "mention")
+
+
+@pytest.mark.parametrize(
+    ("text", "reply"),
+    [
+        ("класний трек", make_audio_reply()),  # a comment, not a request
+        ("а прийшли повний трек", make_audio_reply(from_id=5)),  # someone else's audio
+        ("а прийшли повний трек", make_audio_reply(title=None)),  # nothing to search for
+    ],
+)
+def test_other_replies_to_audio_are_ignored(history, text, reply):
+    update = make_update(text, 5, reply_to=reply)
+
+    assert needs_gpt_response(update, make_context(), text) == (False, "")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("response_type", ["mention", "command"])
+async def test_replied_audio_is_named_in_context(history, response_type):
+    update = make_update("а прийшли повний трек", 5, reply_to=make_audio_reply())
+
+    messages = await get_context_messages(update, make_context(), response_type)
+
+    assert "«Autechre - Slip»" in messages[-1]["content"]
+
+
 def test_reply_to_non_gpt_bot_message_is_ignored(history):
     add(history, 3, "Modified link", is_user=False)
     update = make_update("thanks", 5, reply_to=make_reply(3, "Modified link", from_id=BOT_ID))

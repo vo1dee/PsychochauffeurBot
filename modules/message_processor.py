@@ -2,6 +2,7 @@
 Message processing module for handling message-related operations.
 """
 
+import re
 from collections import OrderedDict
 from typing import Any
 
@@ -18,6 +19,17 @@ MAX_TRACKED_USERS = 5000
 last_user_messages: OrderedDict[int, dict[str, str]] = OrderedDict()
 
 SPEECH_TRANSCRIPT_PREFIX = "🗣️ Recognized speech:"
+
+# "Send (me) the full track" and the like, said in reply to an audio the bot posted.
+# Kept to requests so that plain comments on a track don't get an answer.
+_TRACK_REQUEST_RE = re.compile(
+    r"\b(?:"
+    r"(?:прий|при|наді|пере)шли(?:те|іть)?|скин(?:ь|ьте|и|еш)|кинь(?:те)?|відправ(?:те|и|ь)?|отправь(?:те)?|"
+    r"повн(?:ий|у|а|іст\w*)|полн(?:ый|ую|ая|остью)|ціл(?:ий|у|а|ком)|цел(?:ый|иком)|"
+    r"send|full|whole|entire"
+    r")\b",
+    re.IGNORECASE,
+)
 
 
 def needs_gpt_response(
@@ -58,7 +70,7 @@ def needs_gpt_response(
     if is_private_chat and not (contains_video_platform or contains_modified_domain):
         return True, "private"
 
-    if is_reply_to_bot_gpt_message(update, context):
+    if is_reply_to_bot_gpt_message(update, context) or is_track_request_reply(update, context, message_text):
         return True, "mention"
 
     return False, ""
@@ -78,6 +90,25 @@ def is_reply_to_bot_gpt_message(update: Update, context: CallbackContext[Any, An
 
     stored = chat_history_manager.find_message(update.effective_chat.id, reply.message_id)
     return bool(stored and stored.get("is_gpt"))
+
+
+def replied_audio_label(message: Any) -> str | None:
+    """Return "Performer - Title" of the audio file the message replies to, if it has a title."""
+    audio = getattr(getattr(message, "reply_to_message", None), "audio", None)
+    title = getattr(audio, "title", None)
+    if not isinstance(title, str) or not title.strip():
+        return None
+    performer = getattr(audio, "performer", None)
+    parts = [performer, title] if isinstance(performer, str) and performer.strip() else [title]
+    return " - ".join(part.strip() for part in parts)
+
+
+def is_track_request_reply(update: Update, context: CallbackContext[Any, Any, Any, Any], message_text: str) -> bool:
+    """Return whether the message replies to an audio posted by the bot and asks for the track."""
+    reply = update.message.reply_to_message if update.message else None
+    if not reply or not reply.from_user or reply.from_user.id != context.bot.id:
+        return False
+    return bool(replied_audio_label(update.message) and _TRACK_REQUEST_RE.search(message_text))
 
 
 def update_message_history(user_id: int, message_text: str) -> None:

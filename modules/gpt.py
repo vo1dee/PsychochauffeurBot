@@ -32,6 +32,7 @@ from modules.error_handler import ErrorHandler
 from modules.http_client import get_http_client
 from modules.link_reader import linked_content_context, message_link_texts
 from modules.logger import chat_logger, error_logger, general_logger
+from modules.message_processor import replied_audio_label
 from modules.song_tool import (
     SEND_SONG_TOOL,
     SEND_SONG_TOOL_NAME,
@@ -528,6 +529,22 @@ def _quote_context_message(quote: str) -> dict[str, str]:
     }
 
 
+def _replied_audio_message(update: Update) -> dict[str, str] | None:
+    """Context naming the audio file the current message replies to, None if there is none."""
+    label = replied_audio_label(update.message)
+    if not label:
+        return None
+    return {
+        "role": "system",
+        "content": (
+            f"The user's next message replies to an audio file in the chat: «{label}». "
+            "It may be only a short clip of the track (e.g. the sound of a TikTok post). If the user asks "
+            "for the full track or to send it, that means this exact track, not another one. If the name is "
+            "not a real song (e.g. 'original sound'), say you can't tell which track it is."
+        ),
+    }
+
+
 def _build_reply_thread(update: Update, chat_history: list[dict[str, Any]], bot_id: int | None) -> list[dict[str, Any]]:
     """
     Follow the reply chain of the current message back through the chat history.
@@ -705,6 +722,9 @@ async def get_context_messages(
                 quote = _quoted_text(update)
                 if quote:
                     messages.append(_quote_context_message(quote))
+            audio_message = _replied_audio_message(update)
+            if audio_message:
+                messages.append(audio_message)
             return messages
 
         # Get context messages count from typed config
@@ -765,6 +785,9 @@ async def get_context_messages(
         quote = _quoted_text(update)
         if quote and thread:
             messages.append(_quote_context_message(quote))
+        audio_message = _replied_audio_message(update)
+        if audio_message:
+            messages.append(audio_message)
 
     except Exception as e:
         from modules.logger import error_logger
