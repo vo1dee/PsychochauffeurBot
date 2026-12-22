@@ -14,6 +14,10 @@ from modules.logger import error_logger, general_logger
 
 # Constants
 RESTRICT_DURATION_RANGE = (1, 15)  # min and max minutes
+# Telegram's own expiry is set this much later than the auto-unrestrict job. If both landed
+# on the same second, the job would find the user already unrestricted and skip the notice.
+# Telegram's expiry stays as a fallback in case the job is lost (e.g. bot restart).
+UNRESTRICT_GRACE_SECONDS = 60
 
 
 async def _unrestrict_user(context: CallbackContext[Any, Any, Any, Any]) -> None:
@@ -118,7 +122,7 @@ async def restrict_user(update: Update, context: CallbackContext[Any, Any, Any, 
 
         # Set up restriction
         restrict_duration = random.randint(*RESTRICT_DURATION_RANGE)
-        until_date = int(time.time()) + restrict_duration * 60
+        until_date = int(time.time()) + restrict_duration * 60 + UNRESTRICT_GRACE_SECONDS
         permissions = ChatPermissions(can_send_messages=False)
         general_logger.info(
             f"Attempting to restrict user {user.id} in chat {chat.id} for {restrict_duration} min (until_date={until_date})"
@@ -207,7 +211,7 @@ async def handle_restriction_sticker(update: Update, context: CallbackContext[An
         return
     # Restrict user
     restrict_duration = random.randint(*RESTRICT_DURATION_RANGE)
-    until_date = int(time.time()) + restrict_duration * 60
+    until_date = int(time.time()) + restrict_duration * 60 + UNRESTRICT_GRACE_SECONDS
     permissions = ChatPermissions(can_send_messages=False)
     try:
         result = await context.bot.restrict_chat_member(
