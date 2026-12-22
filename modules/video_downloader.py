@@ -3880,7 +3880,7 @@ class VideoDownloader:
                 self.video_cache.set(cache_url, file_id, cache_title, "animation")
         return "sent"
 
-    async def try_send_x_textless_gif(
+    async def try_send_x_gif(
         self,
         update: Update,
         context: ContextTypes.DEFAULT_TYPE,
@@ -3888,10 +3888,10 @@ class VideoDownloader:
         *,
         delete_original: bool = True,
     ) -> bool:
-        """Extract and send an X/Twitter GIF via send_animation if the tweet has no text.
+        """Send a GIF-only X/Twitter post via send_animation, with the tweet text as caption.
 
         Returns True when the GIF was delivered (or Telegram timed out after likely delivery),
-        and False when the tweet has text/context/non-GIF media or could not be fetched so the
+        and False when the tweet has a quote/poll/article/non-GIF media or could not be fetched so the
         caller can fall back to the normal fixupx.com preview message.
         """
         from telegram.error import TimedOut
@@ -3900,15 +3900,15 @@ class VideoDownloader:
             return False
 
         try:
-            post = await social_images.fetch_x_textless_gif_post(url)
+            post = await social_images.fetch_x_gif_post(url)
         except Exception as e:
-            error_logger.warning(f"Textless GIF lookup failed for {url}: {e!r}")
+            error_logger.warning(f"X GIF lookup failed for {url}: {e!r}")
             return False
         if not post:
             return False
 
         chat_id = update.effective_chat.id
-        caption, entities = self._build_media_caption(update, None, url)
+        caption, entities = self._build_media_caption(update, post.title, url)
         if delete_original:
             reply_to = (
                 update.message.reply_to_message.message_id
@@ -3965,14 +3965,14 @@ class VideoDownloader:
                         caption_entities=entities if idx == 0 else None,
                         reply_kwargs=reply_kwargs if idx == 0 else None,
                         cache_url=url if len(items) == 1 else None,
-                        cache_title=None,
+                        cache_title=post.title,
                     )
                     sent_any = True
                     if status == "timed_out":
                         error_logger.warning(f"Telegram timed out sending X GIF for {url}; likely delivered")
                         timed_out = True
             except Exception as e:
-                error_logger.error(f"Textless X GIF sending error for {url}: {e!r}", exc_info=True)
+                error_logger.error(f"X GIF sending error for {url}: {e!r}", exc_info=True)
                 if not sent_any:
                     return False
                 partial_error = True
@@ -4119,7 +4119,7 @@ class VideoDownloader:
             media_kind = entry.get("media_kind")
             if media_kind not in ("video", "photo", "animation") or not entry.get("file_id"):
                 return False
-            title = entry.get("title") if media_kind == "video" else None
+            title = entry.get("title") if media_kind in ("video", "animation") else None
             caption, caption_entities = self._build_media_caption(update, title, source_url)
             if update.message and update.message.reply_to_message:
                 if media_kind == "photo":
