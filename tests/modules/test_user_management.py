@@ -5,10 +5,12 @@ Tests for the user management module.
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
-from telegram import Chat, Message, Update
+from telegram import Chat, ChatPermissions, Message, Update
+from telegram.error import TelegramError
 from telegram.ext import CallbackContext
 
 from config_v2.schema import ChatBehaviorConfig
+from modules.handlers.admin_commands import mute_command, unmute_command
 from modules.user_management import (
     RESTRICT_DURATION_RANGE,
     _unrestrict_user,
@@ -121,6 +123,7 @@ class TestAutoUnrestrict:
         context = Mock()
         context.bot = AsyncMock()
         context.bot.get_chat_member.return_value = Mock(status="member")
+        context.job_queue.get_jobs_by_name.return_value = []
         return context
 
     @pytest.mark.asyncio
@@ -151,6 +154,9 @@ class TestAutoUnrestrict:
         with patch("modules.user_management.privacy.is_private", return_value=False):
             await job.args[0](context)
         assert "Daria, вас розпсихопаркували" in context.bot.send_message.call_args.kwargs["text"]
+        # Anything less than every permission leaves the user partly restricted for good
+        permissions = context.bot.restrict_chat_member.call_args.kwargs["permissions"]
+        assert permissions == ChatPermissions.all_permissions()
 
     @pytest.mark.asyncio
     async def test_no_notice_when_already_unrestricted(self):
@@ -158,3 +164,50 @@ class TestAutoUnrestrict:
         context.job = Mock(data={"chat_id": -100, "user_id": 7, "user_name": "Daria"})
         await _unrestrict_user(context)
         context.bot.send_message.assert_not_called()
+
+
+class TestMuteCommands:
+    """/mute and /unmute manage the restriction together with its auto-unmute job."""
+
+    @staticmethod
+    def _setup(args: list[str]) -> tuple[Mock, Mock, Mock]:
+        update = Mock(message=Mock(reply_text=AsyncMock(), reply_to_message=None))
+        update.effective_chat = Mock(id=-100, type="supergroup")
+        update.effective_user = Mock(id=1)
+        target = Mock(status="member", user=Mock(id=7, first_name="Daria", username=None))
+        context = Mock(args=args, bot=AsyncMock())
+        context.bot.get_chat_member.side_effect = [Mock(status="administrator"), target]
+        old_job = Mock()
+        context.job_queue.get_jobs_by_name.side_effect = lambda name: [old_job] if name == "unrestrict_-100_7" else []
+        return update, context, old_job
+
+    @pytest.mark.asyncio
+    async def test_mute_again_replaces_previous_job(self):
+        update, context, old_job = self._setup(["7", "60"])
+        await mute_command(update, context)
+
+        old_job.schedule_removal.assert_called_once()
+        context.job_queue.run_once.assert_called_once()
+        job = context.job_queue.run_once.call_args.kwargs
+        assert job["when"] == 3600
+        assert job["name"] == "unrestrict_-100_7"
+        permissions = context.bot.restrict_chat_member.call_args.kwargs["permissions"]
+        assert permissions == ChatPermissions.no_permissions()
+
+    @pytest.mark.asyncio
+    async def test_failed_mute_keeps_previous_job(self):
+        update, context, old_job = self._setup(["7", "60"])
+        context.bot.restrict_chat_member.side_effect = TelegramError("no rights")
+        await mute_command(update, context)
+
+        old_job.schedule_removal.assert_not_called()
+        context.job_queue.run_once.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_unmute_restores_all_permissions_and_cancels_job(self):
+        update, context, old_job = self._setup(["7"])
+        await unmute_command(update, context)
+
+        permissions = context.bot.restrict_chat_member.call_args.kwargs["permissions"]
+        assert permissions == ChatPermissions.all_permissions()
+        old_job.schedule_removal.assert_called_once()

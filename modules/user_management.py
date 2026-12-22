@@ -20,6 +20,48 @@ RESTRICT_DURATION_RANGE = (1, 15)  # min and max minutes
 UNRESTRICT_GRACE_SECONDS = 60
 
 
+def cancel_unrestrict_jobs(context: CallbackContext[Any, Any, Any, Any], chat_id: int, user_id: int) -> None:
+    """Cancel pending auto-unrestrict jobs for a user."""
+    if context.job_queue:
+        for job in context.job_queue.get_jobs_by_name(f"unrestrict_{chat_id}_{user_id}"):
+            job.schedule_removal()
+
+
+async def restrict_temporarily(
+    context: CallbackContext[Any, Any, Any, Any], chat_id: int, user_id: int, user_name: str, minutes: int
+) -> int:
+    """Mute a user and schedule the auto-unrestrict job, replacing any earlier one.
+
+    Returns Telegram's own expiry timestamp. Raises TelegramError if the restriction fails,
+    in which case an earlier job is left in place.
+    """
+    until_date = int(time.time()) + minutes * 60 + UNRESTRICT_GRACE_SECONDS
+    await context.bot.restrict_chat_member(
+        chat_id=chat_id, user_id=user_id, permissions=ChatPermissions.no_permissions(), until_date=until_date
+    )
+    # Otherwise the job of an earlier, shorter mute would end this one too soon
+    cancel_unrestrict_jobs(context, chat_id, user_id)
+    if context.job_queue:
+        context.job_queue.run_once(
+            _unrestrict_user,
+            when=minutes * 60,
+            data={"chat_id": chat_id, "user_id": user_id, "user_name": user_name},
+            name=f"unrestrict_{chat_id}_{user_id}",
+        )
+    return until_date
+
+
+async def lift_restrictions(context: CallbackContext[Any, Any, Any, Any], chat_id: int, user_id: int) -> None:
+    """Remove all restrictions from a user.
+
+    Telegram only lifts a restriction fully when every permission is granted;
+    the group's default permissions still apply.
+    """
+    await context.bot.restrict_chat_member(
+        chat_id=chat_id, user_id=user_id, permissions=ChatPermissions.all_permissions()
+    )
+
+
 async def _unrestrict_user(context: CallbackContext[Any, Any, Any, Any]) -> None:
     """Job callback to unrestrict a user and notify them."""
     job = context.job
@@ -40,21 +82,8 @@ async def _unrestrict_user(context: CallbackContext[Any, Any, Any, Any]) -> None
         error_logger.error(f"Failed to check restriction status for user {user_id} in chat {chat_id}: {e}")
         return
 
-    permissions = ChatPermissions(
-        can_send_messages=True,
-        can_send_polls=True,
-        can_send_other_messages=True,
-        can_add_web_page_previews=True,
-        can_invite_users=True,
-        can_pin_messages=False,
-        can_change_info=False,
-    )
     try:
-        await context.bot.restrict_chat_member(
-            chat_id=chat_id,
-            user_id=user_id,
-            permissions=permissions,
-        )
+        await lift_restrictions(context, chat_id, user_id)
         if privacy.is_private(user_id, chat_id):
             # Private mode (/private): no name in the notice
             text = "🔓 Учасника розпсихопарковано. Можна знову писати."
@@ -122,14 +151,10 @@ async def restrict_user(update: Update, context: CallbackContext[Any, Any, Any, 
 
         # Set up restriction
         restrict_duration = random.randint(*RESTRICT_DURATION_RANGE)
-        until_date = int(time.time()) + restrict_duration * 60 + UNRESTRICT_GRACE_SECONDS
-        permissions = ChatPermissions(can_send_messages=False)
-        general_logger.info(
-            f"Attempting to restrict user {user.id} in chat {chat.id} for {restrict_duration} min (until_date={until_date})"
-        )
+        general_logger.info(f"Attempting to restrict user {user.id} in chat {chat.id} for {restrict_duration} min")
         try:
-            await context.bot.restrict_chat_member(
-                chat_id=chat.id, user_id=user.id, permissions=permissions, until_date=until_date
+            until_date = await restrict_temporarily(
+                context, chat.id, user.id, user.first_name or "User", restrict_duration
             )
             general_logger.info(f"Restriction API call succeeded for user {user.id}")
         except TelegramError as e:
@@ -140,16 +165,6 @@ async def restrict_user(update: Update, context: CallbackContext[Any, Any, Any, 
             error_logger.error(f"Unexpected error while restricting user {user.id}: {e}")
             await update.message.reply_text("An unexpected error occurred.")
             return
-
-        # Schedule auto-unrestrict job
-        user_name = user.first_name or "User"
-        if context.job_queue:
-            context.job_queue.run_once(
-                _unrestrict_user,
-                when=restrict_duration * 60,
-                data={"chat_id": chat.id, "user_id": user.id, "user_name": user_name},
-                name=f"unrestrict_{chat.id}_{user.id}",
-            )
 
         # Send notification
         await update.message.reply_text(f"Вас запсихопаркували на {restrict_duration} хвилин.")
@@ -211,24 +226,8 @@ async def handle_restriction_sticker(update: Update, context: CallbackContext[An
         return
     # Restrict user
     restrict_duration = random.randint(*RESTRICT_DURATION_RANGE)
-    until_date = int(time.time()) + restrict_duration * 60 + UNRESTRICT_GRACE_SECONDS
-    permissions = ChatPermissions(can_send_messages=False)
     try:
-        result = await context.bot.restrict_chat_member(
-            chat_id=chat.id, user_id=user.id, permissions=permissions, until_date=until_date
-        )
-        general_logger.info(f"[handle_restriction_sticker] restrict_chat_member result: {result}")
-
-        # Schedule auto-unrestrict job
-        user_name = user.first_name or "User"
-        if context.job_queue:
-            context.job_queue.run_once(
-                _unrestrict_user,
-                when=restrict_duration * 60,
-                data={"chat_id": chat.id, "user_id": user.id, "user_name": user_name},
-                name=f"unrestrict_{chat.id}_{user.id}",
-            )
-
+        until_date = await restrict_temporarily(context, chat.id, user.id, user.first_name or "User", restrict_duration)
         await message.reply_text(f"Вас запсихопаркували на {restrict_duration} хвилин.")
         try:
             await context.bot.send_sticker(chat_id=chat.id, sticker=random.choice(Stickers.RESTRICTION_STICKERS))
