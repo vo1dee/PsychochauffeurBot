@@ -266,17 +266,19 @@ async def button_callback(update: Update, context: CallbackContext[Any, Any, Any
                 if post:
                     try:
                         caption = (post.title or "")[:1000]
+                        is_gif_only = all(m.kind == "gif" for m in post.media)
                         if len(post.image_urls) == len(post.media):
                             icon = "📷"
-                        elif all(m.kind == "gif" for m in post.media):
+                        elif is_gif_only:
                             icon = "🎞"
                         else:
                             icon = "📎"
+                        post_caption = f"{icon} {caption}" if caption else (None if is_gif_only else icon)
                         sent_ok = await video_downloader.send_image_post(
                             context.bot,
                             chat_id,
                             post,
-                            f"{icon} {caption}" if caption else icon,
+                            post_caption,
                             source_url=original_link,
                         )
                     finally:

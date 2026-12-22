@@ -618,6 +618,85 @@ class TestVideoDownloaderPhotoPosts:
         await downloader.video_cache.flush()
 
     @pytest.mark.asyncio
+    async def test_try_send_x_textless_gif_cache_timeout_does_not_double_send(self, downloader):
+        from telegram.error import TimedOut
+
+        url = "https://fixupx.com/u/status/999"
+        downloader.video_cache.set(url, "cached-anim-999", None, "animation")
+        post = ImagePost(
+            platform="x",
+            media=[MediaItem("gif", "https://video.twimg.com/tweet_video/999.mp4")],
+            title=None,
+        )
+        message = MagicMock(message_id=70, reply_to_message=None)
+        message.delete = AsyncMock()
+        update = SimpleNamespace(
+            message=message,
+            effective_chat=SimpleNamespace(id=-1001, type="supergroup"),
+            effective_user=SimpleNamespace(id=99, username="alice", first_name="Alice"),
+        )
+        context = SimpleNamespace(bot=MagicMock())
+        context.bot.send_animation = AsyncMock(side_effect=TimedOut())
+
+        with (
+            patch.object(social_images, "fetch_x_textless_gif_post", AsyncMock(return_value=post)),
+            patch.object(social_images, "download_media", AsyncMock()) as dl_mock,
+        ):
+            handled = await downloader.try_send_x_textless_gif(update, context, url, delete_original=True)
+
+        assert handled is True
+        dl_mock.assert_not_awaited()
+        message.delete.assert_not_awaited()
+        await downloader.video_cache.flush()
+
+    @pytest.mark.asyncio
+    async def test_try_send_x_textless_gif_cache_bad_request_evicts_and_downloads(self, downloader, tmp_path):
+        from telegram.error import BadRequest
+
+        url = "https://fixupx.com/u/status/998"
+        downloader.video_cache.set(url, "stale-anim-998", None, "animation")
+        post = ImagePost(
+            platform="x",
+            media=[MediaItem("gif", "https://video.twimg.com/tweet_video/998.mp4")],
+            title=None,
+        )
+
+        async def fake_download(items, download_dir, prefix, referer=None):
+            p = tmp_path / "fresh_998.mp4"
+            p.write_bytes(b"fresh")
+            items[0].path = str(p)
+
+        message = MagicMock(message_id=71, reply_to_message=None)
+        message.delete = AsyncMock()
+        update = SimpleNamespace(
+            message=message,
+            effective_chat=SimpleNamespace(id=-1001, type="supergroup"),
+            effective_user=SimpleNamespace(id=99, username="alice", first_name="Alice"),
+        )
+        context = SimpleNamespace(bot=MagicMock())
+        context.bot.send_chat_action = AsyncMock()
+        context.bot.send_animation = AsyncMock(
+            side_effect=[
+                BadRequest("wrong file id"),
+                SimpleNamespace(animation=SimpleNamespace(file_id="fresh-id-998")),
+            ]
+        )
+
+        with (
+            patch.object(social_images, "fetch_x_textless_gif_post", AsyncMock(return_value=post)),
+            patch.object(social_images, "download_media", side_effect=fake_download),
+            patch("modules.event_tracker.record_bot_event", AsyncMock()),
+        ):
+            handled = await downloader.try_send_x_textless_gif(update, context, url, delete_original=True)
+
+        assert handled is True
+        assert context.bot.send_animation.await_count == 2
+        cached = downloader.video_cache.get(url)
+        assert cached is not None and cached["file_id"] == "fresh-id-998"
+        message.delete.assert_awaited_once()
+        await downloader.video_cache.flush()
+
+    @pytest.mark.asyncio
     async def test_audio_callback_sends_audio_and_removes_button_message(self, downloader):
         downloader._post_audio_requests["abcd1234"] = {
             "url": "https://cdn/s.mp3",

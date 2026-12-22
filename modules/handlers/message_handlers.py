@@ -144,11 +144,6 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             for k in list(shorts_cache.keys())[:500]:
                 del shorts_cache[k]
 
-    if modified_links and update.effective_chat and update.effective_user:
-        from modules.event_tracker import record_bot_event
-
-        asyncio.ensure_future(record_bot_event("url_modification", update.effective_chat.id, update.effective_user.id))
-
     # If all modified links are AliExpress, skip sending the "modified link" message
     if modified_links and all(
         (lambda host: host == "aliexpress.com" or host.endswith(".aliexpress.com"))(urlparse(link).hostname or "")
@@ -306,16 +301,13 @@ async def process_urls(
     remaining_text = message_text
 
     if video_downloader and any(is_x_url(u) for u in urls):
-        non_url_text = message_text
-        for found_url in extract_urls(message_text):
-            non_url_text = non_url_text.replace(found_url, "")
-        non_url_text = non_url_text.strip()
-
+        stripped_text = message_text.strip()
         remaining_urls = []
         extracted_urls: list[str] = []
         for url in urls:
             if is_x_url(url):
-                delete_original = len(urls) == 1 and not non_url_text
+                # Only delete the original message when it consisted solely of this single link.
+                delete_original = stripped_text == url
                 if await video_downloader.try_send_x_textless_gif(
                     update,
                     context,
@@ -338,6 +330,10 @@ async def process_urls(
         username = None  # 1:1 chat or private mode (/private): no name in the reply
 
     if remaining_urls:
+        if update.effective_user:
+            from modules.event_tracker import record_bot_event
+
+            asyncio.ensure_future(record_bot_event("url_modification", chat_id, update.effective_user.id))
         await construct_and_send_message(chat_id, username, remaining_text, remaining_urls, update, context)
 
 

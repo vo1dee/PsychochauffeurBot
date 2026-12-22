@@ -34,7 +34,10 @@ class TestProcessUrlsTextlessXGif:
         context = SimpleNamespace(bot_data={"video_downloader": vd})
         url = "https://fixupx.com/user/status/123"
 
-        with patch("modules.handlers.message_handlers.construct_and_send_message", AsyncMock()) as send_fixup:
+        with (
+            patch("modules.handlers.message_handlers.construct_and_send_message", AsyncMock()) as send_fixup,
+            patch("modules.event_tracker.record_bot_event", AsyncMock()),
+        ):
             await process_urls(update, context, [url], url)
 
         vd.try_send_x_textless_gif.assert_awaited_once_with(update, context, url, delete_original=True)
@@ -55,6 +58,21 @@ class TestProcessUrlsTextlessXGif:
         send_fixup.assert_not_awaited()
 
     @pytest.mark.asyncio
+    async def test_textless_gif_with_unmodified_link_keeps_original(self):
+        """A message with another (unmodified) link must NOT delete the user's message."""
+        vd = MagicMock()
+        vd.try_send_x_textless_gif = AsyncMock(return_value=True)
+        update = _make_update()
+        context = SimpleNamespace(bot_data={"video_downloader": vd})
+        url = "https://fixupx.com/user/status/123"
+
+        with patch("modules.handlers.message_handlers.construct_and_send_message", AsyncMock()) as send_fixup:
+            await process_urls(update, context, [url], f"https://example.com/article {url}")
+
+        vd.try_send_x_textless_gif.assert_awaited_once_with(update, context, url, delete_original=False)
+        send_fixup.assert_not_awaited()
+
+    @pytest.mark.asyncio
     async def test_tweet_with_text_falls_back_to_fixupx(self):
         vd = MagicMock()
         vd.try_send_x_textless_gif = AsyncMock(return_value=False)
@@ -62,7 +80,10 @@ class TestProcessUrlsTextlessXGif:
         context = SimpleNamespace(bot_data={"video_downloader": vd})
         url = "https://fixupx.com/user/status/123"
 
-        with patch("modules.handlers.message_handlers.construct_and_send_message", AsyncMock()) as send_fixup:
+        with (
+            patch("modules.handlers.message_handlers.construct_and_send_message", AsyncMock()) as send_fixup,
+            patch("modules.event_tracker.record_bot_event", AsyncMock()),
+        ):
             await process_urls(update, context, [url], url)
 
         vd.try_send_x_textless_gif.assert_awaited_once()
@@ -77,7 +98,10 @@ class TestProcessUrlsTextlessXGif:
         update = _make_update()
         context = SimpleNamespace(bot_data={"video_downloader": vd})
 
-        with patch("modules.handlers.message_handlers.construct_and_send_message", AsyncMock()) as send_fixup:
+        with (
+            patch("modules.handlers.message_handlers.construct_and_send_message", AsyncMock()) as send_fixup,
+            patch("modules.event_tracker.record_bot_event", AsyncMock()),
+        ):
             await process_urls(update, context, [gif_url, text_url], f"{gif_url}\n{text_url}")
 
         assert vd.try_send_x_textless_gif.await_count == 2

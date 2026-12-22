@@ -216,42 +216,33 @@ def _x_post(items: list[MediaItem], text: Any) -> ImagePost | None:
     )
 
 
+def _extract_x_items(entries: Any, photo_type: str) -> list[MediaItem]:
+    items: list[MediaItem] = []
+    for entry in entries or []:
+        if not isinstance(entry, dict):
+            continue
+        url = entry.get("url")
+        if not url:
+            continue
+        width, height = _entry_dimensions(entry)
+        entry_type = entry.get("type")
+        if entry_type == photo_type:
+            items.append(MediaItem("photo", _x_large_image(url), width=width, height=height))
+        elif _is_x_gif_entry(entry):
+            items.append(MediaItem("gif", url, width=width, height=height))
+        elif entry_type == "video":
+            items.append(MediaItem("video", url, width=width, height=height))
+    return items
+
+
 def _extract_fxtwitter_items(tweet: dict[str, Any]) -> list[MediaItem]:
     media = tweet.get("media") or {}
     entries = media.get("all") or ((media.get("photos") or []) + (media.get("videos") or []))
-    items: list[MediaItem] = []
-    for entry in entries:
-        if not isinstance(entry, dict):
-            continue
-        url = entry.get("url")
-        if not url:
-            continue
-        width, height = _entry_dimensions(entry)
-        if entry.get("type") == "photo":
-            items.append(MediaItem("photo", _x_large_image(url), width=width, height=height))
-        elif _is_x_gif_entry(entry):
-            items.append(MediaItem("gif", url, width=width, height=height))
-        elif entry.get("type") == "video":
-            items.append(MediaItem("video", url, width=width, height=height))
-    return items
+    return _extract_x_items(entries, photo_type="photo")
 
 
 def _extract_vxtwitter_items(data: dict[str, Any]) -> list[MediaItem]:
-    items: list[MediaItem] = []
-    for entry in data.get("media_extended") or []:
-        if not isinstance(entry, dict):
-            continue
-        url = entry.get("url")
-        if not url:
-            continue
-        width, height = _entry_dimensions(entry)
-        if entry.get("type") == "image":
-            items.append(MediaItem("photo", _x_large_image(url), width=width, height=height))
-        elif _is_x_gif_entry(entry):
-            items.append(MediaItem("gif", url, width=width, height=height))
-        elif entry.get("type") == "video":
-            items.append(MediaItem("video", url, width=width, height=height))
-    return items
+    return _extract_x_items(data.get("media_extended"), photo_type="image")
 
 
 def parse_fxtwitter(data: dict[str, Any]) -> ImagePost | None:
@@ -339,29 +330,32 @@ async def _get_json(url: str, timeout: float = 15) -> dict[str, Any] | None:
         return None
 
 
-async def fetch_x_image_post(url: str) -> ImagePost | None:
-    """Resolve an X/Twitter status URL to its media (None for a single regular video)."""
-    status_id = extract_x_status_id(url)
-    if not status_id:
-        return None
-    data = await _get_json(f"https://api.fxtwitter.com/status/{status_id}")
-    if data is not None and data.get("code") == 200:
-        # fxtwitter answered authoritatively; don't second-guess a video tweet.
-        return parse_fxtwitter(data)
-    data = await _get_json(f"https://api.vxtwitter.com/Twitter/status/{status_id}")
-    return parse_vxtwitter(data) if data else None
-
-
-async def fetch_x_textless_gif_post(url: str, timeout: float = 5.0) -> ImagePost | None:
-    """Resolve an X/Twitter status URL if it is a textless GIF-only tweet, else None."""
+async def _fetch_x_post(
+    url: str,
+    fx_parser: Any,
+    vx_parser: Any,
+    *,
+    timeout: float = 15.0,
+) -> ImagePost | None:
     status_id = extract_x_status_id(url)
     if not status_id:
         return None
     data = await _get_json(f"https://api.fxtwitter.com/status/{status_id}", timeout=timeout)
     if data is not None and data.get("code") == 200:
-        return parse_fxtwitter_textless_gif(data)
+        # fxtwitter answered authoritatively; don't second-guess it with vxtwitter.
+        return fx_parser(data)
     data = await _get_json(f"https://api.vxtwitter.com/Twitter/status/{status_id}", timeout=timeout)
-    return parse_vxtwitter_textless_gif(data) if data else None
+    return vx_parser(data) if data else None
+
+
+async def fetch_x_image_post(url: str) -> ImagePost | None:
+    """Resolve an X/Twitter status URL to its media (None for a single regular video)."""
+    return await _fetch_x_post(url, parse_fxtwitter, parse_vxtwitter)
+
+
+async def fetch_x_textless_gif_post(url: str, timeout: float = 5.0) -> ImagePost | None:
+    """Resolve an X/Twitter status URL if it is a textless GIF-only tweet, else None."""
+    return await _fetch_x_post(url, parse_fxtwitter_textless_gif, parse_vxtwitter_textless_gif, timeout=timeout)
 
 
 # Photos above this size/side are re-encoded before upload: Telegram downscales

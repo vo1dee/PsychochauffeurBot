@@ -3828,6 +3828,58 @@ class VideoDownloader:
         await show_playlist_picker(update, tracks, delete_source=False)
         return True
 
+    async def _send_animation_item(
+        self,
+        bot: Any,
+        chat_id: int,
+        item: social_images.MediaItem,
+        *,
+        caption: str | None = None,
+        caption_entities: list | None = None,
+        reply_kwargs: dict[str, Any] | None = None,
+        reply_markup: Any = None,
+        timeouts: dict[str, Any] | None = None,
+        cache_url: str | None = None,
+        cache_title: str | None = None,
+    ) -> str:
+        """Upload one local GIF file via send_animation and optionally cache its file_id.
+
+        Returns "sent" or "timed_out".
+        """
+        from telegram.error import TimedOut
+
+        assert item.path is not None
+        if timeouts is None:
+            file_size = await _path_getsize(item.path)
+            timeouts = dict(upload_timeouts(file_size), pool_timeout=10)
+        anim_kwargs: dict[str, Any] = {}
+        if item.width:
+            anim_kwargs["width"] = item.width
+        if item.height:
+            anim_kwargs["height"] = item.height
+        if reply_markup is not None:
+            anim_kwargs["reply_markup"] = reply_markup
+
+        try:
+            sent_msg = await bot.send_animation(
+                chat_id=chat_id,
+                animation=Path(item.path),
+                caption=caption,
+                caption_entities=caption_entities,
+                **(reply_kwargs or {}),
+                **anim_kwargs,
+                **timeouts,
+            )
+        except TimedOut:
+            return "timed_out"
+
+        if cache_url and sent_msg is not None:
+            animation = getattr(sent_msg, "animation", None)
+            file_id = getattr(animation, "file_id", None)
+            if isinstance(file_id, str) and file_id:
+                self.video_cache.set(cache_url, file_id, cache_title, "animation")
+        return "sent"
+
     async def try_send_x_textless_gif(
         self,
         update: Update,
@@ -3883,12 +3935,16 @@ class VideoDownloader:
                     )
                     await self._finalize_x_gif_delivery(update, delete_original=delete_original)
                     return True
+                except TimedOut:
+                    error_logger.warning(f"Telegram timed out sending cached X GIF for {url}; likely delivered")
+                    return True
                 except BadRequest:
                     self.video_cache.evict(url)
                 except Exception as e:
                     error_logger.warning(f"Cached X GIF send failed for {url}: {e!r}")
 
         timed_out = False
+        partial_error = False
         sent_any = False
         async with _chat_action(update, context, ChatAction.UPLOAD_VIDEO):
             try:
@@ -3901,36 +3957,25 @@ class VideoDownloader:
                 for idx, item in enumerate(items):
                     if item.path is None:
                         continue
-                    file_size = await _path_getsize(item.path)
-                    timeouts = dict(upload_timeouts(file_size), pool_timeout=10)
-                    anim_kwargs: dict[str, Any] = {}
-                    if item.width:
-                        anim_kwargs["width"] = item.width
-                    if item.height:
-                        anim_kwargs["height"] = item.height
-                    try:
-                        sent_msg = await context.bot.send_animation(
-                            chat_id=chat_id,
-                            animation=Path(item.path),
-                            caption=caption if idx == 0 else None,
-                            caption_entities=entities if idx == 0 else None,
-                            **(reply_kwargs if idx == 0 else {}),
-                            **anim_kwargs,
-                            **timeouts,
-                        )
-                        sent_any = True
-                        if len(items) == 1 and sent_msg is not None:
-                            animation = getattr(sent_msg, "animation", None)
-                            file_id = getattr(animation, "file_id", None)
-                            if isinstance(file_id, str) and file_id:
-                                self.video_cache.set(url, file_id, None, "animation")
-                    except TimedOut:
+                    status = await self._send_animation_item(
+                        context.bot,
+                        chat_id,
+                        item,
+                        caption=caption if idx == 0 else None,
+                        caption_entities=entities if idx == 0 else None,
+                        reply_kwargs=reply_kwargs if idx == 0 else None,
+                        cache_url=url if len(items) == 1 else None,
+                        cache_title=None,
+                    )
+                    sent_any = True
+                    if status == "timed_out":
                         error_logger.warning(f"Telegram timed out sending X GIF for {url}; likely delivered")
                         timed_out = True
-                        sent_any = True
             except Exception as e:
                 error_logger.error(f"Textless X GIF sending error for {url}: {e!r}", exc_info=True)
-                return False
+                if not sent_any:
+                    return False
+                partial_error = True
             finally:
                 for path in post.paths:
                     try:
@@ -3940,7 +3985,7 @@ class VideoDownloader:
 
         if not sent_any:
             return False
-        if timed_out:
+        if timed_out or partial_error:
             return True
 
         await self._finalize_x_gif_delivery(update, delete_original=delete_original)
@@ -4670,7 +4715,7 @@ class VideoDownloader:
         bot: Any,
         chat_id: int,
         post: ImagePost,
-        caption: str,
+        caption: str | None,
         caption_entities: list | None = None,
         reply_to_message_id: int | None = None,
         source_url: str | None = None,
@@ -4712,22 +4757,31 @@ class VideoDownloader:
             if item.path is None:
                 return None
             if item.kind == "gif":
-                send = bot.send_animation
-                media_kwargs: dict[str, Any] = {"animation": Path(item.path)}
-                if item.width:
-                    media_kwargs["width"] = item.width
-                if item.height:
-                    media_kwargs["height"] = item.height
-            elif item.kind == "video":
-                send = bot.send_video
-                media_kwargs = {"video": Path(item.path)}
-            else:
-                send = bot.send_photo
-                media_kwargs = {"photo": Path(item.path)}
+                status = await self._send_animation_item(
+                    bot,
+                    chat_id,
+                    item,
+                    caption=caption,
+                    caption_entities=caption_entities,
+                    reply_kwargs=reply_kwargs,
+                    reply_markup=audio_markup,
+                    timeouts=timeouts,
+                    cache_url=source_url,
+                    cache_title=post.title,
+                )
+                if status == "timed_out":
+                    error_logger.warning(
+                        f"Telegram timed out sending gif after {time.monotonic() - started:.0f}s; likely delivered"
+                    )
+                    return "timed_out"
+                general_logger.info(f"📤 gif sent in {time.monotonic() - started:.1f}s")
+                return "sent"
+
+            send = bot.send_video if item.kind == "video" else bot.send_photo
             try:
-                sent_msg = await send(
+                await send(
                     chat_id=chat_id,
-                    **media_kwargs,
+                    **{item.kind: Path(item.path)},
                     caption=caption,
                     caption_entities=caption_entities,
                     reply_markup=audio_markup,
@@ -4739,11 +4793,6 @@ class VideoDownloader:
                     f"Telegram timed out sending {item.kind} after {time.monotonic() - started:.0f}s; likely delivered"
                 )
                 return "timed_out"
-            if source_url and item.kind == "gif" and sent_msg is not None:
-                animation = getattr(sent_msg, "animation", None)
-                file_id = getattr(animation, "file_id", None)
-                if isinstance(file_id, str) and file_id:
-                    self.video_cache.set(source_url, file_id, post.title, "animation")
             general_logger.info(f"📤 {item.kind} sent in {time.monotonic() - started:.1f}s")
             return "sent"
 
