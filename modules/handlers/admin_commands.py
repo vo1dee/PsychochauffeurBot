@@ -5,15 +5,14 @@ Contains handlers for administrative commands like mute, ban, etc.
 """
 
 import logging
-import time
 
-from telegram import ChatPermissions, Update
+from telegram import Update
 from telegram.error import TelegramError
 from telegram.ext import ContextTypes
 
 from modules import privacy
 from modules.logger import error_logger, general_logger
-from modules.user_management import UNRESTRICT_GRACE_SECONDS, _unrestrict_user
+from modules.user_management import cancel_unrestrict_jobs, lift_restrictions, restrict_temporarily
 
 logger = logging.getLogger(__name__)
 
@@ -184,27 +183,8 @@ async def mute_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         await update.message.reply_text("❌ Failed to get user information.")
         return
 
-    # Calculate mute end time
-    now_ts = int(time.time())
-    mute_until = now_ts + mute_minutes * 60 + UNRESTRICT_GRACE_SECONDS
-    general_logger.info(f"[mute] now={now_ts}, until={mute_until}, delta={mute_minutes * 60}s")
-
     # Apply mute
-    permissions = ChatPermissions(
-        can_send_messages=False,
-        can_send_polls=False,
-        can_send_other_messages=False,
-        can_add_web_page_previews=False,
-        can_change_info=False,
-        can_invite_users=False,
-        can_pin_messages=False,
-    )
-
     try:
-        await context.bot.restrict_chat_member(
-            chat_id=chat.id, user_id=target_user_id, permissions=permissions, until_date=mute_until
-        )
-
         # Get target user info for better message
         target_name = target_member.user.first_name or "User"
         if target_member.user.username:
@@ -212,14 +192,7 @@ async def mute_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         if privacy.is_private(target_member.user.id, chat.id):
             target_name = privacy.ANON_LABEL  # private mode (/private)
 
-        # Schedule auto-unrestrict job
-        if context.job_queue:
-            context.job_queue.run_once(
-                _unrestrict_user,
-                when=mute_minutes * 60,
-                data={"chat_id": chat.id, "user_id": target_user_id, "user_name": target_name},
-                name=f"unrestrict_{chat.id}_{target_user_id}",
-            )
+        await restrict_temporarily(context, chat.id, target_user_id, target_name, mute_minutes)
 
         await update.message.reply_text(f"✅ {target_name} has been muted for {mute_minutes} minutes.")
 
@@ -335,23 +308,8 @@ async def unmute_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         return
 
     # Remove restrictions (unmute)
-    permissions = ChatPermissions(
-        can_send_messages=True,
-        can_send_polls=True,
-        can_send_other_messages=True,
-        can_add_web_page_previews=True,
-        can_change_info=False,  # Keep these restricted for regular users
-        can_invite_users=False,
-        can_pin_messages=False,
-    )
-
     try:
-        await context.bot.restrict_chat_member(
-            chat_id=chat.id,
-            user_id=target_user_id,
-            permissions=permissions,
-            until_date=None,  # Remove time limit
-        )
+        await lift_restrictions(context, chat.id, target_user_id)
 
         # Get target user info for better message
         target_name = target_member.user.first_name or "User"
@@ -361,10 +319,7 @@ async def unmute_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             target_name = privacy.ANON_LABEL  # private mode (/private)
 
         # Cancel any pending auto-unmute job so it doesn't fire a duplicate notification
-        job_name = f"unrestrict_{chat.id}_{target_user_id}"
-        if context.job_queue:
-            for job in context.job_queue.get_jobs_by_name(job_name):
-                job.schedule_removal()
+        cancel_unrestrict_jobs(context, chat.id, target_user_id)
 
         await update.message.reply_text(f"✅ {target_name} has been unmuted.")
 
