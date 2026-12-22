@@ -183,23 +183,15 @@ def _entry_dimensions(entry: dict[str, Any]) -> tuple[int | None, int | None]:
     return width, height
 
 
-def _has_meaningful_tweet_text(
-    text: Any,
-    *,
-    strip_trailing_tco: bool = False,
-    has_quote: bool = False,
-    has_poll: bool = False,
-    has_article: bool = False,
-) -> bool:
-    """Return True when a tweet carries text or embedded context (quote/poll/article)."""
-    if has_quote or has_poll or has_article:
-        return True
-    if not isinstance(text, str):
-        return False
-    cleaned = text.strip()
-    if strip_trailing_tco and cleaned:
-        cleaned = _TRAILING_TCO_RE.sub("", cleaned).strip()
-    return bool(cleaned)
+def _x_gif_post(items: list[MediaItem], text: Any, *, strip_trailing_tco: bool = False) -> ImagePost | None:
+    """Build a post titled with the tweet text when every media item is a GIF, else None."""
+    if not items or not all(m.kind == "gif" for m in items):
+        return None
+    title = text.strip() if isinstance(text, str) else ""
+    if strip_trailing_tco:
+        # Raw tweet text ends with a t.co link to the tweet's own media
+        title = _TRAILING_TCO_RE.sub("", title).strip()
+    return ImagePost(platform="x", media=items, title=title or None)
 
 
 def _x_post(items: list[MediaItem], text: Any) -> ImagePost | None:
@@ -266,51 +258,30 @@ def parse_vxtwitter(data: dict[str, Any]) -> ImagePost | None:
     return _x_post(_extract_vxtwitter_items(data), data.get("text"))
 
 
-def parse_fxtwitter_textless_gif(data: dict[str, Any]) -> ImagePost | None:
-    """Build a GIF-only ImagePost from api.fxtwitter.com when the tweet has no text/context."""
+def parse_fxtwitter_gif(data: dict[str, Any]) -> ImagePost | None:
+    """Build a GIF-only post from api.fxtwitter.com, or None.
+
+    Tweets with a quote, poll or article → None: the GIF alone would lose that context.
+    """
     if not isinstance(data, dict):
         return None
     tweet = data.get("tweet")
-    if not isinstance(tweet, dict):
+    if not isinstance(tweet, dict) or tweet.get("quote") or tweet.get("poll") or tweet.get("article"):
         return None
 
     text = tweet.get("text")
-    strip_tco = False
-    if text is None and isinstance(tweet.get("raw_text"), dict):
-        text = tweet["raw_text"].get("text")
-        strip_tco = True
-
-    if _has_meaningful_tweet_text(
-        text,
-        strip_trailing_tco=strip_tco,
-        has_quote=bool(tweet.get("quote")),
-        has_poll=bool(tweet.get("poll")),
-        has_article=bool(tweet.get("article")),
-    ):
-        return None
-
-    items = _extract_fxtwitter_items(tweet)
-    if not items or not all(m.kind == "gif" for m in items):
-        return None
-    return ImagePost(platform="x", media=items, title=None)
+    raw_text = tweet.get("raw_text")
+    use_raw = text is None and isinstance(raw_text, dict)
+    if use_raw:
+        text = raw_text.get("text")
+    return _x_gif_post(_extract_fxtwitter_items(tweet), text, strip_trailing_tco=use_raw)
 
 
-def parse_vxtwitter_textless_gif(data: dict[str, Any]) -> ImagePost | None:
-    """Build a GIF-only ImagePost from api.vxtwitter.com when the tweet has no text/context."""
-    if not isinstance(data, dict):
+def parse_vxtwitter_gif(data: dict[str, Any]) -> ImagePost | None:
+    """Build a GIF-only post from api.vxtwitter.com, or None (see parse_fxtwitter_gif)."""
+    if not isinstance(data, dict) or data.get("qrt") or data.get("pollData") or data.get("article"):
         return None
-    if _has_meaningful_tweet_text(
-        data.get("text"),
-        strip_trailing_tco=True,
-        has_quote=bool(data.get("qrt")),
-        has_poll=bool(data.get("pollData")),
-    ):
-        return None
-
-    items = _extract_vxtwitter_items(data)
-    if not items or not all(m.kind == "gif" for m in items):
-        return None
-    return ImagePost(platform="x", media=items, title=None)
+    return _x_gif_post(_extract_vxtwitter_items(data), data.get("text"), strip_trailing_tco=True)
 
 
 async def _get_json(url: str, timeout: float = 15) -> dict[str, Any] | None:
@@ -353,9 +324,9 @@ async def fetch_x_image_post(url: str) -> ImagePost | None:
     return await _fetch_x_post(url, parse_fxtwitter, parse_vxtwitter)
 
 
-async def fetch_x_textless_gif_post(url: str, timeout: float = 5.0) -> ImagePost | None:
-    """Resolve an X/Twitter status URL if it is a textless GIF-only tweet, else None."""
-    return await _fetch_x_post(url, parse_fxtwitter_textless_gif, parse_vxtwitter_textless_gif, timeout=timeout)
+async def fetch_x_gif_post(url: str, timeout: float = 5.0) -> ImagePost | None:
+    """Resolve an X/Twitter status URL if it is a GIF-only tweet without a quote, poll or article, else None."""
+    return await _fetch_x_post(url, parse_fxtwitter_gif, parse_vxtwitter_gif, timeout=timeout)
 
 
 # Photos above this size/side are re-encoded before upload: Telegram downscales

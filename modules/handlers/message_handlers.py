@@ -285,7 +285,7 @@ async def process_urls(
     urls: list[str],
     message_text: str,
 ) -> None:
-    """Process URLs in the message, extracting textless X/Twitter GIFs automatically."""
+    """Process URLs in the message, sending GIF-only X/Twitter posts as animations."""
     if not update.effective_chat:
         return
     chat_id = update.effective_chat.id
@@ -308,7 +308,7 @@ async def process_urls(
             if is_x_url(url):
                 # Only delete the original message when it consisted solely of this single link.
                 delete_original = stripped_text == url
-                if await video_downloader.try_send_x_textless_gif(
+                if await video_downloader.try_send_x_gif(
                     update,
                     context,
                     url,
