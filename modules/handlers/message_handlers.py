@@ -290,18 +290,55 @@ async def process_urls(
     urls: list[str],
     message_text: str,
 ) -> None:
-    """Process URLs in the message."""
+    """Process URLs in the message, extracting textless X/Twitter GIFs automatically."""
     if not update.effective_chat:
         return
     chat_id = update.effective_chat.id
     if not update.message or not update.message.from_user:
         return
+
+    from modules.social_images import is_x_url
+
+    bot_data = getattr(context, "bot_data", None)
+    video_downloader = bot_data.get("video_downloader") if isinstance(bot_data, dict) else None
+
+    remaining_urls = list(urls)
+    remaining_text = message_text
+
+    if video_downloader and any(is_x_url(u) for u in urls):
+        non_url_text = message_text
+        for found_url in extract_urls(message_text):
+            non_url_text = non_url_text.replace(found_url, "")
+        non_url_text = non_url_text.strip()
+
+        remaining_urls = []
+        extracted_urls: list[str] = []
+        for url in urls:
+            if is_x_url(url):
+                delete_original = len(urls) == 1 and not non_url_text
+                if await video_downloader.try_send_x_textless_gif(
+                    update,
+                    context,
+                    url,
+                    delete_original=delete_original,
+                ):
+                    extracted_urls.append(url)
+                    continue
+            remaining_urls.append(url)
+
+        if not remaining_urls:
+            return
+        if extracted_urls:
+            for extracted_url in extracted_urls:
+                remaining_text = remaining_text.replace(extracted_url, "")
+            remaining_text = "\n".join(line.strip() for line in remaining_text.splitlines() if line.strip())
+
     username = update.message.from_user.username or f"ID:{update.message.from_user.id}"
     if privacy.hide_sender(update.message.from_user.id, update.effective_chat.id if update.effective_chat else None):
         username = None  # 1:1 chat or private mode (/private): no name in the reply
 
-    if urls:
-        await construct_and_send_message(chat_id, username, message_text, urls, update, context)
+    if remaining_urls:
+        await construct_and_send_message(chat_id, username, remaining_text, remaining_urls, update, context)
 
 
 async def construct_and_send_message(

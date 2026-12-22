@@ -49,8 +49,19 @@ async def test_send_aliexpress_sticker_if_needed():
     msg.reply_sticker.assert_awaited_once()
 
 
-def test_modify_url_twitter_strips_query():
-    result = modify_url("https://x.com/user/status/123?s=20&t=abc")
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://x.com/user/status/123?s=20&t=abc",
+        "https://www.x.com/user/status/123?s=20",
+        "https://mobile.x.com/user/status/123?t=xyz",
+        "https://twitter.com/user/status/123?s=46",
+        "https://www.twitter.com/user/status/123?s=46",
+        "https://mobile.twitter.com/user/status/123?s=46",
+    ],
+)
+def test_modify_url_twitter_strips_query(url):
+    result = modify_url(url)
     assert result == "https://fixupx.com/user/status/123"
 
 

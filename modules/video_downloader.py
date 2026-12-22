@@ -3828,6 +3828,137 @@ class VideoDownloader:
         await show_playlist_picker(update, tracks, delete_source=False)
         return True
 
+    async def try_send_x_textless_gif(
+        self,
+        update: Update,
+        context: ContextTypes.DEFAULT_TYPE,
+        url: str,
+        *,
+        delete_original: bool = True,
+    ) -> bool:
+        """Extract and send an X/Twitter GIF via send_animation if the tweet has no text.
+
+        Returns True when the GIF was delivered (or Telegram timed out after likely delivery),
+        and False when the tweet has text/context/non-GIF media or could not be fetched so the
+        caller can fall back to the normal fixupx.com preview message.
+        """
+        from telegram.error import TimedOut
+
+        if not update.effective_chat:
+            return False
+
+        try:
+            post = await social_images.fetch_x_textless_gif_post(url)
+        except Exception as e:
+            error_logger.warning(f"Textless GIF lookup failed for {url}: {e!r}")
+            return False
+        if not post:
+            return False
+
+        chat_id = update.effective_chat.id
+        caption, entities = self._build_media_caption(update, None, url)
+        if delete_original:
+            reply_to = (
+                update.message.reply_to_message.message_id
+                if update.message and update.message.reply_to_message
+                else None
+            )
+        else:
+            reply_to = update.message.message_id if update.message else None
+        reply_kwargs: dict[str, Any] = (
+            {"reply_to_message_id": reply_to, "allow_sending_without_reply": True} if reply_to else {}
+        )
+
+        # Fast path: reuse cached Telegram animation file_id for single-GIF tweets.
+        if len(post.media) == 1:
+            cached = self.video_cache.get(url)
+            if cached and cached.get("media_kind") == "animation":
+                try:
+                    await context.bot.send_animation(
+                        chat_id=chat_id,
+                        animation=cached["file_id"],
+                        caption=caption,
+                        caption_entities=entities,
+                        **reply_kwargs,
+                    )
+                    await self._finalize_x_gif_delivery(update, delete_original=delete_original)
+                    return True
+                except BadRequest:
+                    self.video_cache.evict(url)
+                except Exception as e:
+                    error_logger.warning(f"Cached X GIF send failed for {url}: {e!r}")
+
+        timed_out = False
+        sent_any = False
+        async with _chat_action(update, context, ChatAction.UPLOAD_VIDEO):
+            try:
+                await social_images.download_media(post.media, self.download_path, "x_gif")
+                items = post.downloaded
+                if not items:
+                    error_logger.warning(f"No GIF media could be downloaded for {url}")
+                    return False
+
+                for idx, item in enumerate(items):
+                    if item.path is None:
+                        continue
+                    file_size = await _path_getsize(item.path)
+                    timeouts = dict(upload_timeouts(file_size), pool_timeout=10)
+                    anim_kwargs: dict[str, Any] = {}
+                    if item.width:
+                        anim_kwargs["width"] = item.width
+                    if item.height:
+                        anim_kwargs["height"] = item.height
+                    try:
+                        sent_msg = await context.bot.send_animation(
+                            chat_id=chat_id,
+                            animation=Path(item.path),
+                            caption=caption if idx == 0 else None,
+                            caption_entities=entities if idx == 0 else None,
+                            **(reply_kwargs if idx == 0 else {}),
+                            **anim_kwargs,
+                            **timeouts,
+                        )
+                        sent_any = True
+                        if len(items) == 1 and sent_msg is not None:
+                            animation = getattr(sent_msg, "animation", None)
+                            file_id = getattr(animation, "file_id", None)
+                            if isinstance(file_id, str) and file_id:
+                                self.video_cache.set(url, file_id, None, "animation")
+                    except TimedOut:
+                        error_logger.warning(f"Telegram timed out sending X GIF for {url}; likely delivered")
+                        timed_out = True
+                        sent_any = True
+            except Exception as e:
+                error_logger.error(f"Textless X GIF sending error for {url}: {e!r}", exc_info=True)
+                return False
+            finally:
+                for path in post.paths:
+                    try:
+                        await asyncio.to_thread(os.remove, path)
+                    except OSError:
+                        pass
+
+        if not sent_any:
+            return False
+        if timed_out:
+            return True
+
+        await self._finalize_x_gif_delivery(update, delete_original=delete_original)
+        return True
+
+    async def _finalize_x_gif_delivery(self, update: Update, *, delete_original: bool) -> None:
+        """Track analytics event and optionally delete the user's bare-link message."""
+        if update.effective_chat:
+            from modules.event_tracker import record_bot_event
+
+            user_id = update.effective_user.id if update.effective_user else None
+            asyncio.ensure_future(record_bot_event("video_download", update.effective_chat.id, user_id))
+        if delete_original and update.message:
+            try:
+                await asyncio.wait_for(update.message.delete(), timeout=10)
+            except Exception as e:
+                error_logger.error(f"Failed to delete original message: {e}")
+
     async def _try_send_image_post(self, update: Update, context: ContextTypes.DEFAULT_TYPE, url: str) -> bool:
         """Send a TikTok/X photo post for a chat message. False if not a photo post."""
         if not update.effective_chat:
@@ -3941,7 +4072,7 @@ class VideoDownloader:
         """Send cached Telegram media, evicting only stale bot-scoped file IDs."""
         try:
             media_kind = entry.get("media_kind")
-            if media_kind not in ("video", "photo") or not entry.get("file_id"):
+            if media_kind not in ("video", "photo", "animation") or not entry.get("file_id"):
                 return False
             title = entry.get("title") if media_kind == "video" else None
             caption, caption_entities = self._build_media_caption(update, title, source_url)
@@ -3949,6 +4080,12 @@ class VideoDownloader:
                 if media_kind == "photo":
                     await update.message.reply_to_message.reply_photo(
                         photo=entry["file_id"],
+                        caption=caption,
+                        caption_entities=caption_entities,
+                    )
+                elif media_kind == "animation":
+                    await update.message.reply_to_message.reply_animation(
+                        animation=entry["file_id"],
                         caption=caption,
                         caption_entities=caption_entities,
                     )
@@ -3963,6 +4100,13 @@ class VideoDownloader:
                     await context.bot.send_photo(
                         chat_id=update.effective_chat.id,
                         photo=entry["file_id"],
+                        caption=caption,
+                        caption_entities=caption_entities,
+                    )
+                elif media_kind == "animation":
+                    await context.bot.send_animation(
+                        chat_id=update.effective_chat.id,
+                        animation=entry["file_id"],
                         caption=caption,
                         caption_entities=caption_entities,
                     )
@@ -4456,7 +4600,7 @@ class VideoDownloader:
         if not post:
             return None
 
-        videos = sum(1 for m in post.media if m.kind == "video")
+        videos = sum(1 for m in post.media if m.kind in ("video", "gif"))
         await social_images.download_media(post.media, self.download_path, f"{post.platform}_media", referer)
         if post.platform == "tiktok":
             await self._retry_missing_tiktok_media(url, post, referer)
@@ -4567,11 +4711,23 @@ class VideoDownloader:
             item = items[0]
             if item.path is None:
                 return None
-            send = bot.send_video if item.kind == "video" else bot.send_photo
+            if item.kind == "gif":
+                send = bot.send_animation
+                media_kwargs: dict[str, Any] = {"animation": Path(item.path)}
+                if item.width:
+                    media_kwargs["width"] = item.width
+                if item.height:
+                    media_kwargs["height"] = item.height
+            elif item.kind == "video":
+                send = bot.send_video
+                media_kwargs = {"video": Path(item.path)}
+            else:
+                send = bot.send_photo
+                media_kwargs = {"photo": Path(item.path)}
             try:
-                await send(
+                sent_msg = await send(
                     chat_id=chat_id,
-                    **{item.kind: Path(item.path)},
+                    **media_kwargs,
                     caption=caption,
                     caption_entities=caption_entities,
                     reply_markup=audio_markup,
@@ -4583,6 +4739,11 @@ class VideoDownloader:
                     f"Telegram timed out sending {item.kind} after {time.monotonic() - started:.0f}s; likely delivered"
                 )
                 return "timed_out"
+            if source_url and item.kind == "gif" and sent_msg is not None:
+                animation = getattr(sent_msg, "animation", None)
+                file_id = getattr(animation, "file_id", None)
+                if isinstance(file_id, str) and file_id:
+                    self.video_cache.set(source_url, file_id, post.title, "animation")
             general_logger.info(f"📤 {item.kind} sent in {time.monotonic() - started:.1f}s")
             return "sent"
 
@@ -4605,7 +4766,7 @@ class VideoDownloader:
                             caption_entities=item_entities,
                             supports_streaming=True,
                         )
-                        if item.kind == "video"
+                        if item.kind in ("video", "gif")
                         else InputMediaPhoto(
                             media=h,
                             caption=item_caption,

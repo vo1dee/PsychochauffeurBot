@@ -9,6 +9,8 @@ def test_normalize_url_removes_social_tracking_and_aliases():
     assert normalize_url("https://TikTok.com/a/?is_from_webapp=1#x") == "https://tiktok.com/a"
     assert normalize_url("https://fixupx.com/user/status/1") == normalize_url("https://x.com/user/status/1/")
     assert normalize_url("https://twitter.com/user/status/1") == normalize_url("https://x.com/user/status/1")
+    assert normalize_url("https://vxtwitter.com/user/status/1") == normalize_url("https://x.com/user/status/1")
+    assert normalize_url("https://fixvx.com/user/status/1") == normalize_url("https://x.com/user/status/1")
     assert normalize_url("https://toinstagram.com/p/a") == "https://instagram.com/p/a"
 
 
@@ -29,6 +31,17 @@ def test_cache_persists_and_evicts_equivalent_urls(tmp_path):
     assert VideoCache(str(path)).get("https://twitter.com/user/status/1")["title"] == "Title"
     cache.evict("https://x.com/user/status/1")
     assert cache.get("https://fixupx.com/user/status/1") is None
+
+
+def test_cache_supports_animation_media_kind(tmp_path):
+    path = tmp_path / "anim-cache.json"
+    cache = VideoCache(str(path))
+    cache.set("https://fixupx.com/user/status/42", "anim-id-42", None, "animation")
+    reloaded = VideoCache(str(path)).get("https://x.com/user/status/42")
+    assert reloaded is not None
+    assert reloaded["file_id"] == "anim-id-42"
+    assert reloaded["media_kind"] == "animation"
+    assert reloaded["title"] is None
 
 
 def test_cache_tolerates_invalid_data_and_writes(tmp_path, monkeypatch):

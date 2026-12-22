@@ -58,10 +58,17 @@ def modify_url(url: str) -> str | None:
         domain = parsed.netloc.lower()
         general_logger.info(f"Processing URL: {url}, domain: {domain}")
 
-        # Special case for x.com/twitter.com: strip tracking query params that break language suffixes
-        if domain in ("x.com", "twitter.com"):
-            cleaned = urlunparse((parsed.scheme, parsed.netloc, parsed.path, "", "", ""))
-            modified = cleaned.replace(domain, "fixupx.com")
+        # Special case for x.com/twitter.com (incl. www./mobile.): strip tracking query params
+        # that break fixupx language suffixes and normalize to fixupx.com.
+        if domain in (
+            "x.com",
+            "www.x.com",
+            "mobile.x.com",
+            "twitter.com",
+            "www.twitter.com",
+            "mobile.twitter.com",
+        ):
+            modified = urlunparse((parsed.scheme, "fixupx.com", parsed.path, "", "", ""))
             general_logger.info(f"Modified x.com/twitter.com URL: {modified}")
             return modified
 

@@ -66,11 +66,13 @@ class PostAudio:
 
 @dataclass
 class MediaItem:
-    """One photo or video of a post; ``path`` is set once downloaded."""
+    """One photo, video, or GIF of a post; ``path`` is set once downloaded."""
 
-    kind: str  # "photo" or "video"
+    kind: str  # "photo", "video", or "gif"
     url: str
     path: str | None = None
+    width: int | None = None
+    height: int | None = None
 
 
 @dataclass
@@ -152,12 +154,60 @@ def parse_tikwm_images(data: dict[str, Any]) -> ImagePost | None:
     )
 
 
-def _x_post(items: list[MediaItem], text: Any) -> ImagePost | None:
-    """Tweets with photos or several items become a post.
+_TRAILING_TCO_RE = re.compile(r"(?:\s|^)https?://t\.co/[A-Za-z0-9]+\s*$")
 
-    A single video (or no media) → None: that stays on the yt-dlp video path.
+
+def _positive_int(value: Any) -> int | None:
+    if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+        return value
+    return None
+
+
+def _is_x_gif_entry(entry: dict[str, Any]) -> bool:
+    """Return True if an fxtwitter/vxtwitter media entry is a native X/Twitter GIF."""
+    entry_type = entry.get("type")
+    if entry_type == "gif":
+        return True
+    if entry_type == "video":
+        url = entry.get("url")
+        if isinstance(url, str) and "/tweet_video/" in url:
+            return True
+    return False
+
+
+def _entry_dimensions(entry: dict[str, Any]) -> tuple[int | None, int | None]:
+    raw_size = entry.get("size")
+    size: dict[str, Any] = raw_size if isinstance(raw_size, dict) else {}
+    width = _positive_int(entry.get("width")) or _positive_int(size.get("width"))
+    height = _positive_int(entry.get("height")) or _positive_int(size.get("height"))
+    return width, height
+
+
+def _has_meaningful_tweet_text(
+    text: Any,
+    *,
+    strip_trailing_tco: bool = False,
+    has_quote: bool = False,
+    has_poll: bool = False,
+    has_article: bool = False,
+) -> bool:
+    """Return True when a tweet carries text or embedded context (quote/poll/article)."""
+    if has_quote or has_poll or has_article:
+        return True
+    if not isinstance(text, str):
+        return False
+    cleaned = text.strip()
+    if strip_trailing_tco and cleaned:
+        cleaned = _TRAILING_TCO_RE.sub("", cleaned).strip()
+    return bool(cleaned)
+
+
+def _x_post(items: list[MediaItem], text: Any) -> ImagePost | None:
+    """Tweets with photos, GIFs, or several items become a post.
+
+    A single regular video (or no media) → None: that stays on the yt-dlp video path.
     """
-    if len(items) < 2 and not any(m.kind == "photo" for m in items):
+    if len(items) < 2 and not any(m.kind in ("photo", "gif") for m in items):
         return None
     return ImagePost(
         platform="x",
@@ -166,43 +216,110 @@ def _x_post(items: list[MediaItem], text: Any) -> ImagePost | None:
     )
 
 
-def parse_fxtwitter(data: dict[str, Any]) -> ImagePost | None:
-    """Build a post from an api.fxtwitter.com response.
-
-    Returns None for a single-video tweet — it stays on the yt-dlp video path.
-    Mixed and multi-video tweets keep every item in tweet order.
-    """
-    if not isinstance(data, dict):
-        return None
-    tweet = data.get("tweet") or {}
+def _extract_fxtwitter_items(tweet: dict[str, Any]) -> list[MediaItem]:
     media = tweet.get("media") or {}
     entries = media.get("all") or ((media.get("photos") or []) + (media.get("videos") or []))
     items: list[MediaItem] = []
     for entry in entries:
+        if not isinstance(entry, dict):
+            continue
         url = entry.get("url")
         if not url:
             continue
+        width, height = _entry_dimensions(entry)
         if entry.get("type") == "photo":
-            items.append(MediaItem("photo", _x_large_image(url)))
-        elif entry.get("type") in ("video", "gif"):
-            items.append(MediaItem("video", url))
-    return _x_post(items, tweet.get("text"))
+            items.append(MediaItem("photo", _x_large_image(url), width=width, height=height))
+        elif _is_x_gif_entry(entry):
+            items.append(MediaItem("gif", url, width=width, height=height))
+        elif entry.get("type") == "video":
+            items.append(MediaItem("video", url, width=width, height=height))
+    return items
+
+
+def _extract_vxtwitter_items(data: dict[str, Any]) -> list[MediaItem]:
+    items: list[MediaItem] = []
+    for entry in data.get("media_extended") or []:
+        if not isinstance(entry, dict):
+            continue
+        url = entry.get("url")
+        if not url:
+            continue
+        width, height = _entry_dimensions(entry)
+        if entry.get("type") == "image":
+            items.append(MediaItem("photo", _x_large_image(url), width=width, height=height))
+        elif _is_x_gif_entry(entry):
+            items.append(MediaItem("gif", url, width=width, height=height))
+        elif entry.get("type") == "video":
+            items.append(MediaItem("video", url, width=width, height=height))
+    return items
+
+
+def parse_fxtwitter(data: dict[str, Any]) -> ImagePost | None:
+    """Build a post from an api.fxtwitter.com response.
+
+    Returns None for a single regular-video tweet — it stays on the yt-dlp video path.
+    Single GIFs, photo tweets, mixed tweets, and multi-video tweets keep every item in order.
+    """
+    if not isinstance(data, dict):
+        return None
+    tweet = data.get("tweet") or {}
+    if not isinstance(tweet, dict):
+        return None
+    return _x_post(_extract_fxtwitter_items(tweet), tweet.get("text"))
 
 
 def parse_vxtwitter(data: dict[str, Any]) -> ImagePost | None:
     """Build a post from an api.vxtwitter.com response."""
     if not isinstance(data, dict):
         return None
-    items: list[MediaItem] = []
-    for entry in data.get("media_extended") or []:
-        url = entry.get("url")
-        if not url:
-            continue
-        if entry.get("type") == "image":
-            items.append(MediaItem("photo", _x_large_image(url)))
-        elif entry.get("type") in ("video", "gif"):
-            items.append(MediaItem("video", url))
-    return _x_post(items, data.get("text"))
+    return _x_post(_extract_vxtwitter_items(data), data.get("text"))
+
+
+def parse_fxtwitter_textless_gif(data: dict[str, Any]) -> ImagePost | None:
+    """Build a GIF-only ImagePost from api.fxtwitter.com when the tweet has no text/context."""
+    if not isinstance(data, dict):
+        return None
+    tweet = data.get("tweet")
+    if not isinstance(tweet, dict):
+        return None
+
+    text = tweet.get("text")
+    strip_tco = False
+    if text is None and isinstance(tweet.get("raw_text"), dict):
+        text = tweet["raw_text"].get("text")
+        strip_tco = True
+
+    if _has_meaningful_tweet_text(
+        text,
+        strip_trailing_tco=strip_tco,
+        has_quote=bool(tweet.get("quote")),
+        has_poll=bool(tweet.get("poll")),
+        has_article=bool(tweet.get("article")),
+    ):
+        return None
+
+    items = _extract_fxtwitter_items(tweet)
+    if not items or not all(m.kind == "gif" for m in items):
+        return None
+    return ImagePost(platform="x", media=items, title=None)
+
+
+def parse_vxtwitter_textless_gif(data: dict[str, Any]) -> ImagePost | None:
+    """Build a GIF-only ImagePost from api.vxtwitter.com when the tweet has no text/context."""
+    if not isinstance(data, dict):
+        return None
+    if _has_meaningful_tweet_text(
+        data.get("text"),
+        strip_trailing_tco=True,
+        has_quote=bool(data.get("qrt")),
+        has_poll=bool(data.get("pollData")),
+    ):
+        return None
+
+    items = _extract_vxtwitter_items(data)
+    if not items or not all(m.kind == "gif" for m in items):
+        return None
+    return ImagePost(platform="x", media=items, title=None)
 
 
 async def _get_json(url: str, timeout: float = 15) -> dict[str, Any] | None:
@@ -223,7 +340,7 @@ async def _get_json(url: str, timeout: float = 15) -> dict[str, Any] | None:
 
 
 async def fetch_x_image_post(url: str) -> ImagePost | None:
-    """Resolve an X/Twitter status URL to its media (None for a single video)."""
+    """Resolve an X/Twitter status URL to its media (None for a single regular video)."""
     status_id = extract_x_status_id(url)
     if not status_id:
         return None
@@ -233,6 +350,18 @@ async def fetch_x_image_post(url: str) -> ImagePost | None:
         return parse_fxtwitter(data)
     data = await _get_json(f"https://api.vxtwitter.com/Twitter/status/{status_id}")
     return parse_vxtwitter(data) if data else None
+
+
+async def fetch_x_textless_gif_post(url: str, timeout: float = 5.0) -> ImagePost | None:
+    """Resolve an X/Twitter status URL if it is a textless GIF-only tweet, else None."""
+    status_id = extract_x_status_id(url)
+    if not status_id:
+        return None
+    data = await _get_json(f"https://api.fxtwitter.com/status/{status_id}", timeout=timeout)
+    if data is not None and data.get("code") == 200:
+        return parse_fxtwitter_textless_gif(data)
+    data = await _get_json(f"https://api.vxtwitter.com/Twitter/status/{status_id}", timeout=timeout)
+    return parse_vxtwitter_textless_gif(data) if data else None
 
 
 # Photos above this size/side are re-encoded before upload: Telegram downscales
@@ -283,9 +412,10 @@ async def download_media(items: list[MediaItem], download_dir: str, prefix: str,
     semaphore = asyncio.Semaphore(4)
 
     async def fetch_one(client: httpx.AsyncClient, index: int, item: MediaItem) -> None:
-        limit = max_upload_bytes() if item.kind == "video" else MAX_PHOTO_BYTES
+        is_video_stream = item.kind in ("video", "gif")
+        limit = max_upload_bytes() if is_video_stream else MAX_PHOTO_BYTES
         stem = os.path.join(download_dir, f"{prefix}_{uuid.uuid4().hex[:8]}_{index:02d}")
-        dest_path = f"{stem}.mp4" if item.kind == "video" else f"{stem}.tmp"
+        dest_path = f"{stem}.mp4" if is_video_stream else f"{stem}.tmp"
         total_bytes = 0
         downloaded_ok = False
         async with semaphore:
@@ -294,7 +424,7 @@ async def download_media(items: list[MediaItem], download_dir: str, prefix: str,
                     "GET",
                     item.url,
                     headers=headers,
-                    timeout=120.0 if item.kind == "video" else 30.0,
+                    timeout=120.0 if is_video_stream else 30.0,
                 ) as response:
                     if response.status_code != 200:
                         error_logger.warning(f"Media {index} download returned HTTP {response.status_code}")
@@ -321,7 +451,7 @@ async def download_media(items: list[MediaItem], download_dir: str, prefix: str,
                 if not downloaded_ok:
                     _remove_quietly(dest_path)
 
-        if item.kind == "video":
+        if is_video_stream:
             item.path = dest_path
             return
 
