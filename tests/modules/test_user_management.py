@@ -2,13 +2,19 @@
 Tests for the user management module.
 """
 
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 from telegram import Chat, Message, Update
 from telegram.ext import CallbackContext
 
-from modules.user_management import RESTRICT_DURATION_RANGE, restrict_user
+from config_v2.schema import ChatBehaviorConfig
+from modules.user_management import (
+    RESTRICT_DURATION_RANGE,
+    _unrestrict_user,
+    handle_restriction_sticker,
+    restrict_user,
+)
 
 
 class TestUserManagement:
@@ -89,10 +95,6 @@ class TestUserManagementIntegration:
 
         context = Mock(spec=CallbackContext)
 
-        from unittest.mock import AsyncMock
-
-        from config_v2.schema import ChatBehaviorConfig
-
         with patch("modules.user_management.get_config", new=AsyncMock(return_value=ChatBehaviorConfig())):
             with patch("modules.user_management.general_logger"):
                 await restrict_user(update, context)
@@ -109,3 +111,50 @@ class TestUserManagementIntegration:
         # Test that functions are available
         assert hasattr(um, "restrict_user")
         assert callable(um.restrict_user)
+
+
+class TestAutoUnrestrict:
+    """The timeout ends with a notice in the chat."""
+
+    @staticmethod
+    def _context() -> Mock:
+        context = Mock()
+        context.bot = AsyncMock()
+        context.bot.get_chat_member.return_value = Mock(status="member")
+        return context
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("handler", [restrict_user, handle_restriction_sticker])
+    async def test_notice_sent_when_timeout_ends(self, handler):
+        message = Mock(reply_text=AsyncMock())
+        message.from_user = Mock(id=7, first_name="Daria")
+        message.sticker.file_unique_id = "trigger"
+        update = Mock(message=message, effective_message=message)
+        update.effective_chat = Mock(id=-100, type="supergroup")
+        context = self._context()
+        config = ChatBehaviorConfig(restrictions_enabled=True, restriction_sticker_unique_id="trigger")
+
+        with (
+            patch("modules.user_management.get_config", new=AsyncMock(return_value=config)),
+            patch("modules.user_management.time.time", return_value=1000),
+        ):
+            await handler(update, context)
+
+        until_date = context.bot.restrict_chat_member.call_args.kwargs["until_date"]
+        job = context.job_queue.run_once.call_args
+        # Telegram must still hold the restriction when the job fires, or the notice is skipped
+        still_restricted = 1000 + job.kwargs["when"] < until_date
+        assert still_restricted
+
+        context.job = Mock(data=job.kwargs["data"])
+        context.bot.get_chat_member.return_value = Mock(status="restricted", can_send_messages=False)
+        with patch("modules.user_management.privacy.is_private", return_value=False):
+            await job.args[0](context)
+        assert "Daria, вас розпсихопаркували" in context.bot.send_message.call_args.kwargs["text"]
+
+    @pytest.mark.asyncio
+    async def test_no_notice_when_already_unrestricted(self):
+        context = self._context()
+        context.job = Mock(data={"chat_id": -100, "user_id": 7, "user_name": "Daria"})
+        await _unrestrict_user(context)
+        context.bot.send_message.assert_not_called()

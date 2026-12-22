@@ -13,7 +13,7 @@ from telegram.ext import ContextTypes
 
 from modules import privacy
 from modules.logger import error_logger, general_logger
-from modules.user_management import _unrestrict_user
+from modules.user_management import UNRESTRICT_GRACE_SECONDS, _unrestrict_user
 
 logger = logging.getLogger(__name__)
 
@@ -186,7 +186,7 @@ async def mute_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
 
     # Calculate mute end time
     now_ts = int(time.time())
-    mute_until = now_ts + mute_minutes * 60
+    mute_until = now_ts + mute_minutes * 60 + UNRESTRICT_GRACE_SECONDS
     general_logger.info(f"[mute] now={now_ts}, until={mute_until}, delta={mute_minutes * 60}s")
 
     # Apply mute
