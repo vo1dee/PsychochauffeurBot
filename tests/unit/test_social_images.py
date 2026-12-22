@@ -83,7 +83,7 @@ class TestParsers:
         assert [(m.kind, m.url) for m in post.media] == [
             ("video", "https://video.twimg.com/v.mp4"),
             ("photo", "https://pbs.twimg.com/media/AAA.jpg?name=large"),
-            ("video", "https://video.twimg.com/g.mp4"),
+            ("gif", "https://video.twimg.com/g.mp4"),
         ]
 
     def test_fxtwitter_video_only_tweet_stays_on_video_path(self):
@@ -104,8 +104,33 @@ class TestParsers:
         data = {"code": 200, "tweet": {"text": "gifs", "media": {"all": gifs}}}
         post = social_images.parse_fxtwitter(data)
         assert post is not None
-        assert [m.kind for m in post.media] == ["video"] * 6
+        assert [m.kind for m in post.media] == ["gif"] * 6
         assert post.title == "gifs"
+
+    def test_fxtwitter_single_gif_becomes_post(self):
+        data = {
+            "code": 200,
+            "tweet": {
+                "text": "with caption",
+                "media": {
+                    "all": [
+                        {
+                            "type": "gif",
+                            "url": "https://video.twimg.com/tweet_video/abc.mp4",
+                            "width": 480,
+                            "height": 270,
+                        }
+                    ]
+                },
+            },
+        }
+        post = social_images.parse_fxtwitter(data)
+        assert post is not None
+        assert len(post.media) == 1
+        assert post.media[0].kind == "gif"
+        assert post.media[0].width == 480
+        assert post.media[0].height == 270
+        assert post.title == "with caption"
 
     def test_vxtwitter(self):
         data = {
@@ -121,7 +146,147 @@ class TestParsers:
         assert social_images.parse_vxtwitter(data) is None
         data["media_extended"].append({"type": "gif", "url": "https://g"})
         multi = social_images.parse_vxtwitter(data)
-        assert multi and [m.kind for m in multi.media] == ["video", "video"]
+        assert multi and [m.kind for m in multi.media] == ["video", "gif"]
+
+    def test_parse_fxtwitter_textless_gif_cases(self):
+        gif_media = {
+            "all": [
+                {
+                    "type": "gif",
+                    "url": "https://video.twimg.com/tweet_video/only.mp4",
+                    "width": 320,
+                    "height": 240,
+                }
+            ]
+        }
+        # Textless single GIF -> extracted
+        post = social_images.parse_fxtwitter_textless_gif({"code": 200, "tweet": {"text": "", "media": gif_media}})
+        assert post is not None
+        assert len(post.media) == 1
+        assert post.media[0].kind == "gif"
+        assert post.media[0].width == 320 and post.media[0].height == 240
+        assert post.title is None
+
+        # Whitespace-only text -> extracted
+        assert social_images.parse_fxtwitter_textless_gif({"code": 200, "tweet": {"text": "   \n", "media": gif_media}})
+
+        # raw_text fallback with only trailing t.co -> extracted; with real text -> None
+        assert social_images.parse_fxtwitter_textless_gif(
+            {"code": 200, "tweet": {"raw_text": {"text": "https://t.co/abc123"}, "media": gif_media}}
+        )
+        assert (
+            social_images.parse_fxtwitter_textless_gif(
+                {"code": 200, "tweet": {"raw_text": {"text": "lol https://t.co/abc123"}, "media": gif_media}}
+            )
+            is None
+        )
+
+        # Text present -> None
+        assert (
+            social_images.parse_fxtwitter_textless_gif({"code": 200, "tweet": {"text": "caption", "media": gif_media}})
+            is None
+        )
+
+        # Quote tweet, poll, or article present -> None (preserve context)
+        assert (
+            social_images.parse_fxtwitter_textless_gif(
+                {"code": 200, "tweet": {"text": "", "quote": {"text": "quoted"}, "media": gif_media}}
+            )
+            is None
+        )
+        assert (
+            social_images.parse_fxtwitter_textless_gif(
+                {"code": 200, "tweet": {"text": "", "poll": {"choices": []}, "media": gif_media}}
+            )
+            is None
+        )
+        assert (
+            social_images.parse_fxtwitter_textless_gif(
+                {"code": 200, "tweet": {"text": "", "article": {"title": "a"}, "media": gif_media}}
+            )
+            is None
+        )
+
+        # Regular video, photo, or mixed media -> None
+        assert (
+            social_images.parse_fxtwitter_textless_gif(
+                {
+                    "code": 200,
+                    "tweet": {
+                        "text": "",
+                        "media": {"all": [{"type": "video", "url": "https://video.twimg.com/ext_tw_video/1.mp4"}]},
+                    },
+                }
+            )
+            is None
+        )
+        assert (
+            social_images.parse_fxtwitter_textless_gif(
+                {
+                    "code": 200,
+                    "tweet": {
+                        "text": "",
+                        "media": {
+                            "all": [
+                                {"type": "photo", "url": "https://pbs.twimg.com/media/A.jpg"},
+                                {"type": "gif", "url": "https://video.twimg.com/tweet_video/only.mp4"},
+                            ]
+                        },
+                    },
+                }
+            )
+            is None
+        )
+
+    def test_parse_vxtwitter_textless_gif_cases(self):
+        vx_gif = {
+            "text": "https://t.co/uOWb5HNsFD",
+            "media_extended": [
+                {
+                    "type": "video",
+                    "url": "https://video.twimg.com/tweet_video/FeU5fh1XkA0vDAE.mp4",
+                    "size": {"width": 194, "height": 206},
+                }
+            ],
+        }
+        post = social_images.parse_vxtwitter_textless_gif(vx_gif)
+        assert post is not None
+        assert len(post.media) == 1
+        assert post.media[0].kind == "gif"
+        assert post.media[0].width == 194 and post.media[0].height == 206
+
+        # Caption + trailing t.co -> None
+        assert (
+            social_images.parse_vxtwitter_textless_gif({**vx_gif, "text": "reaction https://t.co/uOWb5HNsFD"}) is None
+        )
+        # External link + media t.co -> None
+        assert (
+            social_images.parse_vxtwitter_textless_gif({**vx_gif, "text": "https://t.co/link https://t.co/media"})
+            is None
+        )
+        # Quoted tweet -> None
+        assert social_images.parse_vxtwitter_textless_gif({**vx_gif, "qrt": {"text": "original"}}) is None
+
+    @pytest.mark.asyncio
+    async def test_fetch_x_textless_gif_authoritative_fxtwitter_and_vx_fallback(self):
+        # fxtwitter authoritative 200 with text -> does NOT hit vxtwitter
+        with patch.object(
+            social_images,
+            "_get_json",
+            AsyncMock(return_value={"code": 200, "tweet": {"text": "hi", "media": {}}}),
+        ) as get_json:
+            assert await social_images.fetch_x_textless_gif_post("https://x.com/u/status/123") is None
+            assert get_json.await_count == 1
+
+        # fxtwitter fails -> falls back to vxtwitter
+        vx_payload = {
+            "text": "https://t.co/media1",
+            "media_extended": [{"type": "gif", "url": "https://video.twimg.com/tweet_video/g.mp4"}],
+        }
+        with patch.object(social_images, "_get_json", AsyncMock(side_effect=[None, vx_payload])) as get_json:
+            post = await social_images.fetch_x_textless_gif_post("https://fixupx.com/u/status/456")
+            assert post is not None and post.media[0].kind == "gif"
+            assert get_json.await_count == 2
 
     @pytest.mark.parametrize(
         "url,expected",
@@ -177,6 +342,9 @@ class TestParsers:
 def downloader(tmp_path):
     with patch.object(VideoDownloader, "_verify_yt_dlp"):
         vd = VideoDownloader(download_path=str(tmp_path), extract_urls_func=lambda t: [])
+    from modules.video_cache import VideoCache
+
+    vd.video_cache = VideoCache(str(tmp_path / "video_cache.json"))
     return vd
 
 
@@ -344,6 +512,189 @@ class TestVideoDownloaderPhotoPosts:
         bot.send_video = AsyncMock()
         assert await downloader.send_image_post(bot, 1, post, "cap")
         assert "video" in bot.send_video.await_args.kwargs
+
+    @pytest.mark.asyncio
+    async def test_send_single_gif_uses_send_animation_and_caches(self, downloader, tmp_path):
+        gif_path = tmp_path / "anim.mp4"
+        gif_path.write_bytes(b"mp4data")
+        post = ImagePost(
+            platform="x",
+            media=[
+                MediaItem("gif", "https://video.twimg.com/tweet_video/1.mp4", path=str(gif_path), width=400, height=300)
+            ],
+            title="caption",
+        )
+        bot = MagicMock()
+        bot.send_animation = AsyncMock(return_value=SimpleNamespace(animation=SimpleNamespace(file_id="anim-file-1")))
+        assert await downloader.send_image_post(bot, 1, post, "cap", source_url="https://x.com/u/status/1") == "sent"
+        kwargs = bot.send_animation.await_args.kwargs
+        assert kwargs["width"] == 400 and kwargs["height"] == 300
+        cached = downloader.video_cache.get("https://x.com/u/status/1")
+        assert cached is not None
+        assert cached["media_kind"] == "animation"
+        assert cached["file_id"] == "anim-file-1"
+        await downloader.video_cache.flush()
+
+    @pytest.mark.asyncio
+    async def test_try_send_x_textless_gif_downloads_sends_caches_and_deletes(self, downloader, tmp_path):
+        url = "https://fixupx.com/u/status/777"
+        post = ImagePost(
+            platform="x",
+            media=[MediaItem("gif", "https://video.twimg.com/tweet_video/777.mp4", width=300, height=200)],
+            title=None,
+        )
+
+        async def fake_download(items, download_dir, prefix, referer=None):
+            p = tmp_path / "x_gif_00.mp4"
+            p.write_bytes(b"mp4bytes")
+            items[0].path = str(p)
+
+        message = MagicMock(message_id=50, reply_to_message=SimpleNamespace(message_id=40))
+        message.delete = AsyncMock()
+        update = SimpleNamespace(
+            message=message,
+            effective_chat=SimpleNamespace(id=-1001, type="supergroup"),
+            effective_user=SimpleNamespace(id=99, username="alice", first_name="Alice"),
+        )
+        context = SimpleNamespace(bot=MagicMock())
+        context.bot.send_chat_action = AsyncMock()
+        context.bot.send_animation = AsyncMock(
+            return_value=SimpleNamespace(animation=SimpleNamespace(file_id="gif-id-777"))
+        )
+
+        with (
+            patch.object(social_images, "fetch_x_textless_gif_post", AsyncMock(return_value=post)),
+            patch.object(social_images, "download_media", side_effect=fake_download),
+            patch("modules.event_tracker.record_bot_event", AsyncMock()),
+        ):
+            handled = await downloader.try_send_x_textless_gif(update, context, url, delete_original=True)
+
+        assert handled is True
+        kwargs = context.bot.send_animation.await_args.kwargs
+        assert kwargs["chat_id"] == -1001
+        assert kwargs["reply_to_message_id"] == 40
+        assert kwargs["width"] == 300 and kwargs["height"] == 200
+        assert "Посилання" in kwargs["caption"]
+        message.delete.assert_awaited_once()
+        # Temp file cleaned up
+        assert not (tmp_path / "x_gif_00.mp4").exists()
+        # Cached as animation
+        cached = downloader.video_cache.get("https://x.com/u/status/777")
+        assert cached is not None and cached["media_kind"] == "animation" and cached["file_id"] == "gif-id-777"
+        await downloader.video_cache.flush()
+
+    @pytest.mark.asyncio
+    async def test_try_send_x_textless_gif_uses_cache_and_keeps_commentary_message(self, downloader):
+        url = "https://fixupx.com/u/status/888"
+        downloader.video_cache.set(url, "cached-anim-888", None, "animation")
+        post = ImagePost(
+            platform="x",
+            media=[MediaItem("gif", "https://video.twimg.com/tweet_video/888.mp4")],
+            title=None,
+        )
+        message = MagicMock(message_id=60, reply_to_message=None)
+        message.delete = AsyncMock()
+        update = SimpleNamespace(
+            message=message,
+            effective_chat=SimpleNamespace(id=-1001, type="supergroup"),
+            effective_user=SimpleNamespace(id=99, username="alice", first_name="Alice"),
+        )
+        context = SimpleNamespace(bot=MagicMock())
+        context.bot.send_animation = AsyncMock()
+
+        with (
+            patch.object(social_images, "fetch_x_textless_gif_post", AsyncMock(return_value=post)),
+            patch.object(social_images, "download_media", AsyncMock()) as dl_mock,
+            patch("modules.event_tracker.record_bot_event", AsyncMock()),
+        ):
+            handled = await downloader.try_send_x_textless_gif(update, context, url, delete_original=False)
+
+        assert handled is True
+        dl_mock.assert_not_awaited()
+        kwargs = context.bot.send_animation.await_args.kwargs
+        assert kwargs["animation"] == "cached-anim-888"
+        assert kwargs["reply_to_message_id"] == 60
+        message.delete.assert_not_awaited()
+        await downloader.video_cache.flush()
+
+    @pytest.mark.asyncio
+    async def test_try_send_x_textless_gif_cache_timeout_does_not_double_send(self, downloader):
+        from telegram.error import TimedOut
+
+        url = "https://fixupx.com/u/status/999"
+        downloader.video_cache.set(url, "cached-anim-999", None, "animation")
+        post = ImagePost(
+            platform="x",
+            media=[MediaItem("gif", "https://video.twimg.com/tweet_video/999.mp4")],
+            title=None,
+        )
+        message = MagicMock(message_id=70, reply_to_message=None)
+        message.delete = AsyncMock()
+        update = SimpleNamespace(
+            message=message,
+            effective_chat=SimpleNamespace(id=-1001, type="supergroup"),
+            effective_user=SimpleNamespace(id=99, username="alice", first_name="Alice"),
+        )
+        context = SimpleNamespace(bot=MagicMock())
+        context.bot.send_animation = AsyncMock(side_effect=TimedOut())
+
+        with (
+            patch.object(social_images, "fetch_x_textless_gif_post", AsyncMock(return_value=post)),
+            patch.object(social_images, "download_media", AsyncMock()) as dl_mock,
+        ):
+            handled = await downloader.try_send_x_textless_gif(update, context, url, delete_original=True)
+
+        assert handled is True
+        dl_mock.assert_not_awaited()
+        message.delete.assert_not_awaited()
+        await downloader.video_cache.flush()
+
+    @pytest.mark.asyncio
+    async def test_try_send_x_textless_gif_cache_bad_request_evicts_and_downloads(self, downloader, tmp_path):
+        from telegram.error import BadRequest
+
+        url = "https://fixupx.com/u/status/998"
+        downloader.video_cache.set(url, "stale-anim-998", None, "animation")
+        post = ImagePost(
+            platform="x",
+            media=[MediaItem("gif", "https://video.twimg.com/tweet_video/998.mp4")],
+            title=None,
+        )
+
+        async def fake_download(items, download_dir, prefix, referer=None):
+            p = tmp_path / "fresh_998.mp4"
+            p.write_bytes(b"fresh")
+            items[0].path = str(p)
+
+        message = MagicMock(message_id=71, reply_to_message=None)
+        message.delete = AsyncMock()
+        update = SimpleNamespace(
+            message=message,
+            effective_chat=SimpleNamespace(id=-1001, type="supergroup"),
+            effective_user=SimpleNamespace(id=99, username="alice", first_name="Alice"),
+        )
+        context = SimpleNamespace(bot=MagicMock())
+        context.bot.send_chat_action = AsyncMock()
+        context.bot.send_animation = AsyncMock(
+            side_effect=[
+                BadRequest("wrong file id"),
+                SimpleNamespace(animation=SimpleNamespace(file_id="fresh-id-998")),
+            ]
+        )
+
+        with (
+            patch.object(social_images, "fetch_x_textless_gif_post", AsyncMock(return_value=post)),
+            patch.object(social_images, "download_media", side_effect=fake_download),
+            patch("modules.event_tracker.record_bot_event", AsyncMock()),
+        ):
+            handled = await downloader.try_send_x_textless_gif(update, context, url, delete_original=True)
+
+        assert handled is True
+        assert context.bot.send_animation.await_count == 2
+        cached = downloader.video_cache.get(url)
+        assert cached is not None and cached["file_id"] == "fresh-id-998"
+        message.delete.assert_awaited_once()
+        await downloader.video_cache.flush()
 
     @pytest.mark.asyncio
     async def test_audio_callback_sends_audio_and_removes_button_message(self, downloader):

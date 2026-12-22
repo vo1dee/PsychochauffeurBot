@@ -14,12 +14,15 @@ import orjson
 logger = logging.getLogger(__name__)
 
 _CAP = 1000
-MediaKind = Literal["video", "photo"]
+MediaKind = Literal["video", "photo", "animation"]
+_VALID_MEDIA_KINDS = ("video", "photo", "animation")
 _HOST_ALIASES = {
     "twitter.com": "x.com",
     "fxtwitter.com": "x.com",
     "fixupx.com": "x.com",
     "d.fixupx.com": "x.com",
+    "vxtwitter.com": "x.com",
+    "fixvx.com": "x.com",
     "toinstagram.com": "instagram.com",
 }
 
@@ -157,7 +160,7 @@ class VideoCache:
             if (
                 not isinstance(entry.get("file_id"), str)
                 or not entry["file_id"]
-                or entry.get("media_kind") not in ("video", "photo")
+                or entry.get("media_kind") not in _VALID_MEDIA_KINDS
                 or not isinstance(entry.get("stored_at"), str)
                 or (entry.get("title") is not None and not isinstance(entry["title"], str))
             ):
@@ -169,7 +172,7 @@ class VideoCache:
             return None
 
     def set(self, url: str, file_id: str, title: str | None, media_kind: MediaKind) -> None:
-        if not isinstance(file_id, str) or not file_id or media_kind not in ("video", "photo"):
+        if not isinstance(file_id, str) or not file_id or media_kind not in _VALID_MEDIA_KINDS:
             return
         try:
             key = normalize_url(url)

@@ -236,11 +236,19 @@ async def button_callback(update: Update, context: CallbackContext[Any, Any, Any
                 cached = video_downloader.video_cache.get(original_link)
                 if cached:
                     try:
-                        if cached.get("media_kind") == "photo":
+                        media_kind = cached.get("media_kind")
+                        if media_kind == "photo":
                             await context.bot.send_photo(
                                 chat_id=chat_id,
                                 photo=cached["file_id"],
-                                caption=f"📹 {cached.get('title') or 'Downloaded Video'}",
+                                caption=f"📷 {cached.get('title') or 'Downloaded Photo'}",
+                            )
+                        elif media_kind == "animation":
+                            cached_title = cached.get("title")
+                            await context.bot.send_animation(
+                                chat_id=chat_id,
+                                animation=cached["file_id"],
+                                caption=f"🎞 {cached_title}" if cached_title else None,
                             )
                         else:
                             await context.bot.send_video(
@@ -252,18 +260,25 @@ async def button_callback(update: Update, context: CallbackContext[Any, Any, Any
                         return
                     except BadRequest:
                         video_downloader.video_cache.evict(original_link)
-                # Tweets with photos or several videos go out as one album;
-                # single-video tweets fall through to the yt-dlp download below.
+                # Tweets with photos, GIFs, or several videos go out directly;
+                # single regular-video tweets fall through to the yt-dlp download below.
                 post = await video_downloader.fetch_image_post(original_link)
                 if post:
                     try:
                         caption = (post.title or "")[:1000]
-                        icon = "📷" if len(post.image_urls) == len(post.media) else "📎"
+                        is_gif_only = all(m.kind == "gif" for m in post.media)
+                        if len(post.image_urls) == len(post.media):
+                            icon = "📷"
+                        elif is_gif_only:
+                            icon = "🎞"
+                        else:
+                            icon = "📎"
+                        post_caption = f"{icon} {caption}" if caption else (None if is_gif_only else icon)
                         sent_ok = await video_downloader.send_image_post(
                             context.bot,
                             chat_id,
                             post,
-                            f"{icon} {caption}" if caption else icon,
+                            post_caption,
                             source_url=original_link,
                         )
                     finally:

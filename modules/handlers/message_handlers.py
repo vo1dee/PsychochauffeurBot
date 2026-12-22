@@ -144,11 +144,6 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
             for k in list(shorts_cache.keys())[:500]:
                 del shorts_cache[k]
 
-    if modified_links and update.effective_chat and update.effective_user:
-        from modules.event_tracker import record_bot_event
-
-        asyncio.ensure_future(record_bot_event("url_modification", update.effective_chat.id, update.effective_user.id))
-
     # If all modified links are AliExpress, skip sending the "modified link" message
     if modified_links and all(
         (lambda host: host == "aliexpress.com" or host.endswith(".aliexpress.com"))(urlparse(link).hostname or "")
@@ -290,18 +285,56 @@ async def process_urls(
     urls: list[str],
     message_text: str,
 ) -> None:
-    """Process URLs in the message."""
+    """Process URLs in the message, extracting textless X/Twitter GIFs automatically."""
     if not update.effective_chat:
         return
     chat_id = update.effective_chat.id
     if not update.message or not update.message.from_user:
         return
+
+    from modules.social_images import is_x_url
+
+    bot_data = getattr(context, "bot_data", None)
+    video_downloader = bot_data.get("video_downloader") if isinstance(bot_data, dict) else None
+
+    remaining_urls = list(urls)
+    remaining_text = message_text
+
+    if video_downloader and any(is_x_url(u) for u in urls):
+        stripped_text = message_text.strip()
+        remaining_urls = []
+        extracted_urls: list[str] = []
+        for url in urls:
+            if is_x_url(url):
+                # Only delete the original message when it consisted solely of this single link.
+                delete_original = stripped_text == url
+                if await video_downloader.try_send_x_textless_gif(
+                    update,
+                    context,
+                    url,
+                    delete_original=delete_original,
+                ):
+                    extracted_urls.append(url)
+                    continue
+            remaining_urls.append(url)
+
+        if not remaining_urls:
+            return
+        if extracted_urls:
+            for extracted_url in extracted_urls:
+                remaining_text = remaining_text.replace(extracted_url, "")
+            remaining_text = "\n".join(line.strip() for line in remaining_text.splitlines() if line.strip())
+
     username = update.message.from_user.username or f"ID:{update.message.from_user.id}"
     if privacy.hide_sender(update.message.from_user.id, update.effective_chat.id if update.effective_chat else None):
         username = None  # 1:1 chat or private mode (/private): no name in the reply
 
-    if urls:
-        await construct_and_send_message(chat_id, username, message_text, urls, update, context)
+    if remaining_urls:
+        if update.effective_user:
+            from modules.event_tracker import record_bot_event
+
+            asyncio.ensure_future(record_bot_event("url_modification", chat_id, update.effective_user.id))
+        await construct_and_send_message(chat_id, username, remaining_text, remaining_urls, update, context)
 
 
 async def construct_and_send_message(
