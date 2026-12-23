@@ -210,6 +210,7 @@ challenged by reply) and are shown anonymously.
    `cd worker && npx wrangler secret put TELEGRAM_BOT_TOKEN`
 2. **BotFather:** `/newapp`, choose the bot, URL
    `https://psychochauffeur-d1-api.<your-subdomain>.workers.dev/chess`, short name e.g. `chess`.
+   For the 640×360 photo BotFather asks for, use [`assets/chess_app_cover.png`](assets/chess_app_cover.png).
    The exact worker URL is printed by `wrangler deploy` (and in the CI deploy log); workers.dev
    subdomains use hyphens, never underscores, so don't build it from an email or account name.
 3. **Bot env** (`~/psychochauffeurbot/.env` on the host): `CHESS_APP_SHORT_NAME=chess`, plus the
