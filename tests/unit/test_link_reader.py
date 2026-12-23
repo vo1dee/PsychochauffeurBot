@@ -439,3 +439,89 @@ async def test_reddit_oauth_failure_returns_none(monkeypatch, reset_reddit_token
         with patch.object(link_reader, "get_http_client", return_value=fake_client):
             assert await link_reader._fetch_reddit_text(REDDIT_URL, 6000, 5.0) is None
     assert paths == ["/api/v1/access_token"]
+
+
+# --- Path of Exile 2 community posts ---
+
+
+def _text(value):
+    return {"type": "text", "text": value}
+
+
+def _paragraph(*children):
+    return {"type": "paragraph", "attrs": {"textAlign": None}, "content": list(children)}
+
+
+POE2_POST = {
+    "data": {
+        "title": "1.0.1 Patch Notes",
+        "author": {"name": "Dev_GGG#0000"},
+        "createTime": "2026-12-23T20:34:25+00:00",
+        "content": {
+            "type": "doc",
+            "content": [
+                {"type": "heading", "content": [_text("New Items")]},
+                _paragraph(_text("Added "), _text("two amulets."), {"type": "hardBreak"}, _text("Enjoy.")),
+                {
+                    "type": "bulletList",
+                    "content": [
+                        {
+                            "type": "listItem",
+                            "content": [
+                                _paragraph(_text("Cyclone buffed")),
+                                {
+                                    "type": "bulletList",
+                                    "content": [{"type": "listItem", "content": [_paragraph(_text("by 28%"))]}],
+                                },
+                            ],
+                        }
+                    ],
+                },
+                {"type": "image", "attrs": {"src": "x.png"}},
+            ],
+        },
+    }
+}
+
+
+def test_format_poe2_post():
+    assert link_reader.format_poe2_post(POE2_POST, 6000) == (
+        "Title: 1.0.1 Patch Notes\nAuthor: Dev_GGG#0000\nPosted: 2026-12-23T20:34:25+00:00\n"
+        "New Items\nAdded two amulets.\nEnjoy.\n- Cyclone buffed\n  - by 28%"
+    )
+    assert link_reader.format_poe2_post(POE2_POST, 10) == "Title: 1.0…"
+
+
+@pytest.mark.parametrize("data", [None, [], {}, {"error": {"code": 1}}, {"data": {"content": None}}])
+def test_format_poe2_post_bad_shape(data):
+    assert link_reader.format_poe2_post(data, 6000) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://pathofexile2.com/community/post/24252",
+        "https://www.pathofexile2.com/ru/community/post/24252?page=2",
+    ],
+)
+async def test_poe2_post_read_through_api(url):
+    with (
+        patch.object(link_reader, "_get_json", AsyncMock(return_value=POE2_POST)) as get_json,
+        patch.object(link_reader, "fetch_html", AsyncMock()) as fetch_html,
+    ):
+        text = await link_reader.fetch_url_text(url)
+    assert "Cyclone buffed" in text
+    assert get_json.await_args.args == ("https://pathofexile2.com/internal-api/community/posts/24252",)
+    fetch_html.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_other_poe2_pages_read_as_html():
+    with (
+        patch.object(link_reader, "_get_json", AsyncMock()) as get_json,
+        patch.object(link_reader, "fetch_html", AsyncMock(return_value=None)) as fetch_html,
+    ):
+        assert await link_reader.fetch_url_text("https://pathofexile2.com/community") is None
+    get_json.assert_not_awaited()
+    fetch_html.assert_awaited_once()
