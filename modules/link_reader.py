@@ -11,6 +11,8 @@ fetched and their text goes to the model as context:
   REDDIT_CLIENT_SECRET set (an app from reddit.com/prefs/apps), the official OAuth API
   (oauth.reddit.com) is used. Without them Reddit links are skipped: Reddit blocks
   anonymous requests from server IPs and no longer hands out API apps for bots like this.
+* Path of Exile 2 community posts: the site's own JSON API, since its pages are an empty
+  shell rendered with JavaScript.
 * Anything else: the page HTML, reduced to its title, description and main text.
 
 /tldr uses the same page fetching (fetch_url_text) with a larger size limit.
@@ -58,6 +60,11 @@ CACHE_SIZE = 64
 URL_RE = re.compile(r"https?://[^\s<>\"'«»]+")
 REDDIT_DOMAIN_PATTERN = re.compile(r"https?://(?:www\.|old\.|new\.)?reddit\.com/", re.IGNORECASE)
 REDDIT_POST_PATTERN = re.compile(r"https?://(?:www\.|old\.|new\.)?reddit\.com/r/\w+/comments/(\w+)", re.IGNORECASE)
+# Community posts, with an optional language prefix (/ru/community/post/123)
+POE2_POST_PATTERN = re.compile(
+    r"https?://(?:www\.)?pathofexile2\.com/(?:[a-z]{2}/)?community/post/(\d+)(?![^/?#])", re.IGNORECASE
+)
+POE2_POST_API = "https://pathofexile2.com/internal-api/community/posts"
 REDDIT_TOKEN_URL = "https://www.reddit.com/api/v1/access_token"  # noqa: S105
 REDDIT_OAUTH_BASE = "https://oauth.reddit.com"
 
@@ -495,8 +502,59 @@ async def _fetch_reddit_text(url: str, max_chars: int, timeout: float) -> str | 
         return None
 
 
+def _rich_text_lines(node: Any) -> list[str]:
+    """Text lines of a ProseMirror/TipTap document node, one per block, list items as "- "."""
+    lines: list[str] = []
+    inline = ""
+    children = node.get("content") if isinstance(node, dict) else None
+    for child in children if isinstance(children, list) else []:
+        if not isinstance(child, dict):
+            continue
+        kind = child.get("type")
+        if kind == "text":
+            inline += str(child.get("text") or "")
+            continue
+        if kind == "hardBreak":
+            inline += "\n"
+            continue
+        lines.extend(inline.splitlines())
+        inline = ""
+        child_lines = _rich_text_lines(child)
+        if kind == "listItem" and child_lines:
+            child_lines = [f"- {child_lines[0]}", *(f"  {line}" for line in child_lines[1:])]
+        lines.extend(child_lines)
+    lines.extend(inline.splitlines())
+    return [line.rstrip() for line in lines if line.strip()]
+
+
+def format_poe2_post(data: Any, max_chars: int) -> str | None:
+    """Title, author, date and text of a pathofexile2.com community post, or None."""
+    post = data.get("data") if isinstance(data, dict) else None
+    if not isinstance(post, dict):
+        return None
+    body = "\n".join(_rich_text_lines(post.get("content")))
+    title = post.get("title")
+    if not body and not title:
+        return None
+    parts = [f"Title: {title}"] if title else []
+    author = post.get("author")
+    if isinstance(author, dict) and author.get("name"):
+        parts.append(f"Author: {author['name']}")
+    if post.get("createTime"):
+        parts.append(f"Posted: {post['createTime']}")
+    if body:
+        parts.append(body)
+    return _clip("\n".join(parts), max_chars)
+
+
 async def fetch_url_text(url: str, max_chars: int = LINK_CONTEXT_CHARS, timeout: float = 15.0) -> str | None:
-    """Readable text of the page at ``url`` (Reddit through its API), or None."""
+    """Readable text of the page at ``url`` (Reddit and PoE2 posts through their APIs), or None."""
+    poe2_post = POE2_POST_PATTERN.match(url)
+    if poe2_post:
+        # The HTML page has no text at all, so there is nothing to fall back to
+        data = await _get_json(f"{POE2_POST_API}/{poe2_post.group(1)}", timeout=timeout)
+        return format_poe2_post(data, max_chars)
+
     if REDDIT_DOMAIN_PATTERN.match(url):
         if not _reddit_credentials():
             # Reddit blocks anonymous requests from servers: don't try, and don't log an error
