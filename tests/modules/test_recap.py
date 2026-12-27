@@ -200,6 +200,8 @@ class TestGenerateRecap:
         assert "#50 @olena (реакцій: 4): [фото] кіт" in llm_input
         assert result is not None
         assert "[[" not in result
+        # The block goes right under the header, before the intro.
+        assert result.index("РЕКАП") < result.index("Ключові моменти") < result.index("Вступ")
         assert "Найбільше реакцій: 4" in result
         assert "Найбільше відповідей: 3" in result
         assert "Найсмішніше\n<blockquote>@olena: жарт &lt;3 <a href=" in result
