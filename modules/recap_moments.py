@@ -261,4 +261,4 @@ def format_moments(engagement: Engagement, funniest: Moment | None) -> str:
         lines.append(f"⌨️ Найактивніше: {html.escape(name, quote=False)} (повідомлень: {count})")
     if not lines:
         return ""
-    return "\n".join(["<b>🏆 Ключові моменти</b>", *lines])
+    return "\n\n".join(["<b>🏆 Ключові моменти</b>", *lines])
