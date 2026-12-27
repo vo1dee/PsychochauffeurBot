@@ -3,7 +3,8 @@ Key chat moments for the recap: which messages got the most reactions and replie
 and who wrote the most.
 
 The counts come from SQL and are rendered by code, so they are exact. The LLM sees
-them next to each message as a hint of what mattered, and picks only the funniest one.
+them next to each message as a hint of what mattered, and picks only the funniest one,
+unless laughing reactions already settle it.
 """
 
 import html
@@ -20,8 +21,12 @@ from modules.database import Database
 # A single reaction or reply does not make a message a highlight.
 MIN_REACTIONS = 2
 MIN_REPLIES = 2
+# From this many laughing reactions on, the chat decides what was funniest, not the LLM.
+MIN_LAUGHS = 2
 
 QUOTE_MAX_CHARS = 120
+# A joke needs its punchline, so the funniest message is cut only if it is a wall of text.
+FUNNIEST_MAX_CHARS = 1000
 LAUGH_EMOJIS = frozenset("😁🤣😂😹")
 
 # Shown for messages that are not stored: media without a caption, and the bot's own posts.
@@ -49,16 +54,29 @@ class Engagement:
     replies: dict[int, int] = field(default_factory=dict)
     top_reacted: Moment | None = None
     top_replied: Moment | None = None
+    top_laughed: Moment | None = None
     most_active: tuple[str, int] | None = None
+
+    @property
+    def top_moments(self) -> list[Moment]:
+        return [m for m in (self.top_reacted, self.top_replied, self.top_laughed) if m]
+
+    def laughs(self, message_id: int) -> int:
+        """Number of laughing reactions on the message."""
+        return sum(count for emoji, count in self.emojis.get(message_id, Counter()).items() if emoji in LAUGH_EMOJIS)
 
     def emoji_summary(self, message_id: int, limit: int = 3) -> str:
         return "".join(emoji for emoji, _ in self.emojis.get(message_id, Counter()).most_common(limit))
 
     def note(self, message_id: int) -> str:
-        """Annotation for the message's line in the LLM input, e.g. ' (реакцій: 3 🤣; відповідей: 2)'."""
+        """Annotation for the message's line in the LLM input, e.g. ' (реакцій: 3 🤣🔥, з них сміх: 2; відповідей: 2)'."""
         parts = []
         if count := self.reactions.get(message_id):
-            parts.append(f"реакцій: {count} {self.emoji_summary(message_id)}".rstrip())
+            laughs = self.laughs(message_id)
+            parts.append(
+                f"реакцій: {count} {self.emoji_summary(message_id)}".rstrip()
+                + (f", з них сміх: {laughs}" if laughs else "")
+            )
         if count := self.replies.get(message_id):
             parts.append(f"відповідей: {count}")
         return f" ({'; '.join(parts)})" if parts else ""
@@ -170,7 +188,8 @@ async def get_engagement(chat_id: int, start_date: date, end_date: date) -> Enga
 
         reacted_id = _top_message(result.reactions, result.replies, MIN_REACTIONS)
         replied_id = _top_message(result.replies, result.reactions, MIN_REPLIES)
-        top_ids = sorted({mid for mid in (reacted_id, replied_id) if mid is not None})
+        laughed_id = _top_message({mid: result.laughs(mid) for mid in result.emojis}, result.reactions, 1)
+        top_ids = sorted({mid for mid in (reacted_id, replied_id, laughed_id) if mid is not None})
         details = (
             {row["message_id"]: row for row in await conn.fetch(_DETAILS_SQL, chat_id, top_ids)} if top_ids else {}
         )
@@ -195,6 +214,7 @@ async def get_engagement(chat_id: int, start_date: date, end_date: date) -> Enga
 
     result.top_reacted = moment(reacted_id)
     result.top_replied = moment(replied_id)
+    result.top_laughed = moment(laughed_id)
     if authors:
         result.most_active = (sender(authors[0]), int(authors[0]["total"]))
     return result
@@ -202,7 +222,7 @@ async def get_engagement(chat_id: int, start_date: date, end_date: date) -> Enga
 
 def describe_top_media(engagement: Engagement, listed_ids: set[int]) -> str:
     """LLM input for top messages missing from the chat log (captioned media, stickers), or ""."""
-    tops = {m.message_id: m for m in (engagement.top_reacted, engagement.top_replied) if m and m.sender}
+    tops = {m.message_id: m for m in engagement.top_moments if m.sender}
     lines = [f"#{mid} {m.sender}{engagement.note(mid)}: {m.text}" for mid, m in tops.items() if mid not in listed_ids]
     return "\n".join(["", "", "Популярні медіа за цей день:", *lines]) if lines else ""
 
@@ -214,20 +234,26 @@ def extract_funniest(body: str, valid_ids: set[int]) -> tuple[str, int | None]:
     return _FUNNY_REF_RE.sub("", body).strip(), funniest
 
 
-def most_laughed_at(engagement: Engagement, valid_ids: set[int]) -> int | None:
-    """Message with the most laughing reactions: the fallback when the LLM picked no funniest one."""
-    laughs = {
-        mid: sum(count for emoji, count in emojis.items() if emoji in LAUGH_EMOJIS)
-        for mid, emojis in engagement.emojis.items()
-        if mid in valid_ids
-    }
-    return _top_message(laughs, engagement.reactions, 1)
+def pick_funniest(engagement: Engagement, llm_pick: Moment | None) -> Moment | None:
+    """
+    The funniest message: the one people laughed at most, if at least MIN_LAUGHS times,
+    otherwise the LLM's pick. The LLM also settles ties for the most laughs.
+    """
+    top = engagement.top_laughed
+    if top is None or llm_pick is None:
+        return llm_pick or top
+    top_laughs = engagement.laughs(top.message_id)
+    if top_laughs < MIN_LAUGHS or engagement.laughs(llm_pick.message_id) == top_laughs:
+        return llm_pick
+    return top
 
 
-def _quote(moment: Moment) -> str:
+def _quote(moment: Moment, max_chars: int) -> str:
     text = " ".join(moment.text.split())
-    if len(text) > QUOTE_MAX_CHARS:
-        text = text[: QUOTE_MAX_CHARS - 1].rstrip() + "…"
+    if len(text) > max_chars:
+        # Cut between words, unless a single long word (e.g. a link) fills the quote.
+        cut = text[:max_chars]
+        text = (cut.rsplit(" ", 1)[0] if " " in cut else cut[:-1]).rstrip() + "…"
     if moment.sender is None:
         text = UNKNOWN_MESSAGE_LABEL
     else:
@@ -253,9 +279,14 @@ def format_moments(engagement: Engagement, funniest: Moment | None) -> str:
         add(top, f"🔥 Найбільше реакцій: {engagement.reactions[top.message_id]} {emojis}".rstrip())
     if top := engagement.top_replied:
         add(top, f"💬 Найбільше відповідей: {engagement.replies[top.message_id]}")
-    add(funniest, "😂 Найсмішніше")
+    if funniest:
+        laughs = engagement.laughs(funniest.message_id)
+        add(funniest, f"😂 Найсмішніше (реакцій сміху: {laughs})" if laughs else "😂 Найсмішніше")
 
-    lines = [f"{' · '.join(titles[mid])}\n<blockquote>{_quote(moments[mid])}</blockquote>" for mid in titles]
+    lines = []
+    for mid, names in titles.items():
+        max_chars = FUNNIEST_MAX_CHARS if funniest and mid == funniest.message_id else QUOTE_MAX_CHARS
+        lines.append(f"{' · '.join(names)}\n<blockquote>{_quote(moments[mid], max_chars)}</blockquote>")
     if engagement.most_active:
         name, count = engagement.most_active
         lines.append(f"⌨️ Найактивніше: {html.escape(name, quote=False)} (повідомлень: {count})")
