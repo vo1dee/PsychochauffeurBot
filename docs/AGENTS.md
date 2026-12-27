@@ -111,3 +111,7 @@ except Exception as e:
 4. Lint code: `flake8 . --max-line-length=127 --max-complexity=10`
 5. Run tests: `pytest --cov=modules --cov=config_v2`
 6. Commit changes with descriptive messages
+
+## Releases
+
+See [RELEASING.md](RELEASING.md): when to raise the version, the notes format, and how to publish.
