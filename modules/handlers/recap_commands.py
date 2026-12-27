@@ -84,7 +84,9 @@ async def recap_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         yesterday = (datetime.now(KYIV_TZ) - timedelta(days=1)).date()
         status_msg = await update.message.reply_text("🔄 Генерую рекап...")
         try:
-            text = await generate_recap(chat_id, yesterday, min_messages=1, days=days)
+            text = await generate_recap(
+                chat_id, yesterday, min_messages=1, days=days, chat_username=update.effective_chat.username
+            )
         except RecapError:
             await status_msg.edit_text("❌ Не вдалося згенерувати рекап. Спробуйте пізніше.")
             return

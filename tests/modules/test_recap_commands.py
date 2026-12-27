@@ -156,6 +156,7 @@ async def test_recap_unknown_subcommand_shows_usage() -> None:
 @pytest.mark.asyncio
 async def test_recap_now_generates_and_sends() -> None:
     update, context = _make_update_context(["now"])
+    update.effective_chat.username = "somegroup"
     status_message = MagicMock()
     status_message.edit_text = AsyncMock()
     status_message.delete = AsyncMock()
@@ -171,6 +172,7 @@ async def test_recap_now_generates_and_sends() -> None:
     assert mock_generate.await_args is not None
     assert mock_generate.await_args.args[0] == -100123
     assert mock_generate.await_args.kwargs.get("min_messages") == 1
+    assert mock_generate.await_args.kwargs.get("chat_username") == "somegroup"
     status_message.delete.assert_awaited_once()
     mock_send.assert_awaited_once_with(context.bot, -100123, "the recap body")
 

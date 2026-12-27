@@ -83,21 +83,60 @@ class TestBuildInputText:
         assert "[00:00]" not in text
 
 
+PUBLIC_BASE = "https://t.me/psychochauffeur"
+
+
+class TestMessageLinkBase:
+    def test_public_group_uses_username(self) -> None:
+        assert recap._message_link_base(-1001234567890, "psychochauffeur") == PUBLIC_BASE
+
+    def test_private_supergroup_uses_internal_id(self) -> None:
+        assert recap._message_link_base(-1001234567890, None) == "https://t.me/c/1234567890"
+
+    def test_internal_id_longer_than_ten_digits(self) -> None:
+        # "-100" is an offset, not a literal prefix: it carries for long ids.
+        assert recap._message_link_base(-1012345678901, None) == "https://t.me/c/12345678901"
+
+    @pytest.mark.parametrize("chat_id", [-123456789, -1001234567, 123456789])
+    def test_basic_group_and_private_chat_have_no_links(self, chat_id: int) -> None:
+        assert recap._message_link_base(chat_id, None) is None
+
+    def test_private_chat_username_is_not_a_group(self) -> None:
+        assert recap._message_link_base(123456789, "someuser") is None
+
+
+@pytest.mark.asyncio
+class TestGetChatUsername:
+    async def test_returns_username(self) -> None:
+        bot = MagicMock(get_chat=AsyncMock(return_value=MagicMock(username="somegroup")))
+        assert await recap.get_chat_username(bot, -1001234567890) == "somegroup"
+        bot.get_chat.assert_awaited_once_with(-1001234567890)
+
+    async def test_lookup_failure_returns_none(self) -> None:
+        bot = MagicMock(get_chat=AsyncMock(side_effect=RuntimeError("timed out")))
+        assert await recap.get_chat_username(bot, -1001234567890) is None
+
+
 class TestLinkQuotes:
     def test_markers_become_numbered_links(self) -> None:
         body = "<blockquote>раз [[msg:10]]</blockquote>\n<blockquote>два [[msg:20]]</blockquote>"
-        result = recap._link_quotes(body, {10, 20})
+        result = recap._link_quotes(body, {10, 20}, PUBLIC_BASE)
         assert '<blockquote>раз <a href="https://t.me/psychochauffeur/10">[1]</a></blockquote>' in result
         assert '<blockquote>два <a href="https://t.me/psychochauffeur/20">[2]</a></blockquote>' in result
 
     def test_repeated_id_reuses_number(self) -> None:
-        result = recap._link_quotes("a [[msg:10]] b [[msg:20]] c [[msg:10]]", {10, 20})
+        result = recap._link_quotes("a [[msg:10]] b [[msg:20]] c [[msg:10]]", {10, 20}, PUBLIC_BASE)
         assert result.count(">[1]<") == 2
         assert result.count(">[2]<") == 1
 
     def test_unknown_id_dropped(self) -> None:
-        result = recap._link_quotes("<blockquote>вигадка [[msg:999]]</blockquote>", {10})
+        result = recap._link_quotes("<blockquote>вигадка [[msg:999]]</blockquote>", {10}, PUBLIC_BASE)
         assert result == "<blockquote>вигадка</blockquote>"
+
+    def test_no_link_base_drops_markers_cleanly(self) -> None:
+        body = "<blockquote>раз [[msg:10]]</blockquote>\nдва [[msg:20]], три [[msg:10]] чотири [[msg:20]]"
+        result = recap._link_quotes(body, {10, 20}, None)
+        assert result == "<blockquote>раз</blockquote>\nдва, три чотири"
 
 
 @pytest.mark.asyncio
@@ -165,7 +204,9 @@ class TestGenerateRecap:
         assert user_message.index("[29.10 12:00]") < user_message.index("[30.10 12:00]")
         assert result is not None and "29–30 жовтня" in result
 
-    async def _generate(self, content: str) -> tuple[str | None, str]:
+    async def _generate(
+        self, content: str, chat_id: int = -1001234567890, chat_username: str | None = None
+    ) -> tuple[str | None, str]:
         """Run generate_recap over two messages; returns the recap and the LLM's user message."""
         rows = [
             (datetime(2026, 9, 26, 12, 0), 1, "olena", None, "жарт <3"),
@@ -182,7 +223,7 @@ class TestGenerateRecap:
             patch.object(recap, "get_system_prompt", new=AsyncMock(return_value="prompt")),
             patch.object(recap, "client", new=mock_client),
         ):
-            result = await recap.generate_recap(123, date(2026, 9, 26), min_messages=1)
+            result = await recap.generate_recap(chat_id, date(2026, 9, 26), min_messages=1, chat_username=chat_username)
         assert create.await_args is not None
         return result, create.await_args.kwargs["messages"][1]["content"]
 
@@ -207,7 +248,21 @@ class TestGenerateRecap:
         assert "Найсмішніше\n<blockquote>@olena: жарт &lt;3 <a href=" in result
         assert "@petro (повідомлень: 12)" in result
         # Media is not in the text rows but still gets its link.
-        assert f"{recap.RECAP_LINK_BASE}/50" in result
+        assert "https://t.me/c/1234567890/50" in result
+
+    @pytest.mark.parametrize(
+        ("chat_id", "username", "expected"),
+        [
+            (-1001234567890, "somegroup", 'Цитата <a href="https://t.me/somegroup/1">[1]</a>'),
+            (-1001234567890, None, 'Цитата <a href="https://t.me/c/1234567890/1">[1]</a>'),
+            (-123456789, None, "Цитата"),
+        ],
+        ids=["public", "private-supergroup", "basic-group"],
+    )
+    async def test_quotes_link_to_own_chat(self, chat_id: int, username: str | None, expected: str) -> None:
+        result, _ = await self._generate("Цитата [[msg:1]]", chat_id, username)
+        assert result is not None
+        assert result.endswith(f"\n\n{expected}")
 
     async def test_recap_survives_engagement_failure(self, engagement: AsyncMock) -> None:
         engagement.side_effect = RuntimeError("db down")
@@ -347,15 +402,16 @@ class TestRecapTick:
     async def test_sends_due_chat_and_marks_sent_first(self) -> None:
         rows = [{"chat_id": 1, "send_time": "09:00", "last_sent_date": None}]
         context = MagicMock()
-        context.bot = MagicMock()
+        context.bot = MagicMock(get_chat=AsyncMock(return_value=MagicMock(username="somegroup")))
         call_order = []
 
         async def fake_mark(chat_id: int, sent_date: date) -> bool:
             call_order.append("mark")
             return True
 
-        async def fake_generate(chat_id: int, target_date: date) -> str:
+        async def fake_generate(chat_id: int, target_date: date, chat_username: str | None = None) -> str:
             call_order.append("generate")
+            assert chat_username == "somegroup"
             return "the recap"
 
         with (
