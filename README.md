@@ -254,6 +254,9 @@ PsychochauffeurBot/
 └── requirements.txt     # Dependencies
 ```
 
+### Releases
+See [docs/RELEASING.md](docs/RELEASING.md).
+
 ### Code Style
 - Follow PEP 8 guidelines
 - Use type hints

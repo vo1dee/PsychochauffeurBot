@@ -10,6 +10,7 @@ from telegram import Update
 from telegram.ext import ContextTypes
 
 from modules.logger import general_logger
+from modules.version import VERSION
 
 logger = logging.getLogger(__name__)
 
@@ -95,7 +96,8 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         "• `/reaction on|off` — емодзі-реакції\n"
         "• `/mute <@user|id> <хвилини>` або у відповідь `/mute <хвилини>` — заглушити (макс. 1440)\n"
         "• `/unmute <@user|id>` або у відповідь — розглушити\n\n"
-        "❓ Питання або проблеми? @vo1dee"
+        "❓ Питання або проблеми? @vo1dee\n"
+        f"🏷 Версія: `{VERSION}`"
     )
 
     await update.message.reply_text(help_text, parse_mode="Markdown")

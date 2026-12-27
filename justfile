@@ -46,6 +46,18 @@ check:
 profile *args:
     uv run pyinstrument {{args}}
 
+# Raise the version in pyproject.toml and uv.lock (major, minor or patch)
+bump part:
+    uv version --bump {{part}}
+
+# Check the local version and release notes, and print the release without publishing
+release-check:
+    uv run python scripts/release.py
+
+# Tag main and publish the GitHub release (docs/RELEASING.md)
+release:
+    uv run python scripts/release.py --publish
+
 # Run the bot locally
 run:
     uv run python main.py

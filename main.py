@@ -9,7 +9,8 @@ from collections.abc import Callable
 
 from modules.application_bootstrapper import ApplicationBootstrapper
 from modules.const import Config
-from modules.logger import error_logger
+from modules.logger import error_logger, general_logger
+from modules.version import build_label
 
 logger = logging.getLogger(__name__)
 
@@ -20,6 +21,7 @@ async def main() -> None:
         error_logger.critical("TELEGRAM_BOT_TOKEN is not set. The bot cannot start.")
         return
 
+    general_logger.info(f"Starting PsychoChauffeur {build_label()}")
     app_bootstrapper = ApplicationBootstrapper()
 
     try:
