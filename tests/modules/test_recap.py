@@ -7,6 +7,14 @@ import pytest
 
 from config_v2.schema import GPTConfig
 from modules import recap
+from modules.recap_moments import Engagement, Moment
+
+
+@pytest.fixture(autouse=True)
+def engagement():  # type: ignore[no-untyped-def]
+    """Reactions/replies of the period; empty unless a test sets return_value."""
+    with patch.object(recap, "get_engagement", new=AsyncMock(return_value=Engagement())) as mock:
+        yield mock
 
 
 class TestFormatRecapHeader:
@@ -156,6 +164,54 @@ class TestGenerateRecap:
         user_message = mock_client.chat.completions.create.await_args.kwargs["messages"][1]["content"]
         assert user_message.index("[29.10 12:00]") < user_message.index("[30.10 12:00]")
         assert result is not None and "29–30 жовтня" in result
+
+    async def _generate(self, content: str) -> tuple[str | None, str]:
+        """Run generate_recap over two messages; returns the recap and the LLM's user message."""
+        rows = [
+            (datetime(2026, 9, 26, 12, 0), 1, "olena", None, "жарт <3"),
+            (datetime(2026, 9, 26, 12, 1), 2, "petro", None, "новина"),
+        ]
+        mock_client = MagicMock()
+        create = AsyncMock(return_value={"choices": [{"message": {"content": content}}]})
+        mock_client.chat.completions.create = create
+        with (
+            patch.object(recap, "get_messages_for_recap", new=AsyncMock(return_value=rows)),
+            patch.object(recap.Database, "get_chat_info", new=AsyncMock(return_value=None)),
+            patch.object(recap, "config_manager", new=MagicMock(return_value=MagicMock(ensure_chat=AsyncMock()))),
+            patch.object(recap, "get_config", new=AsyncMock(return_value=GPTConfig())),
+            patch.object(recap, "get_system_prompt", new=AsyncMock(return_value="prompt")),
+            patch.object(recap, "client", new=mock_client),
+        ):
+            result = await recap.generate_recap(123, date(2026, 9, 26), min_messages=1)
+        assert create.await_args is not None
+        return result, create.await_args.kwargs["messages"][1]["content"]
+
+    async def test_key_moments_reach_llm_and_recap(self, engagement: AsyncMock) -> None:
+        engagement.return_value = Engagement(
+            reactions={50: 4, 2: 1},
+            replies={2: 3},
+            top_reacted=Moment(50, "@olena", "[фото] кіт"),
+            top_replied=Moment(2, "@petro", "новина"),
+            most_active=("@petro", 12),
+        )
+        result, llm_input = await self._generate("Вступ\n\n[[funny:1]]")
+
+        assert "#2 @petro (реакцій: 1; відповідей: 3): новина" in llm_input
+        assert "#50 @olena (реакцій: 4): [фото] кіт" in llm_input
+        assert result is not None
+        assert "[[" not in result
+        assert "Найбільше реакцій: 4" in result
+        assert "Найбільше відповідей: 3" in result
+        assert "Найсмішніше\n<blockquote>@olena: жарт &lt;3 <a href=" in result
+        assert "@petro (повідомлень: 12)" in result
+        # Media is not in the text rows but still gets its link.
+        assert f"{recap.RECAP_LINK_BASE}/50" in result
+
+    async def test_recap_survives_engagement_failure(self, engagement: AsyncMock) -> None:
+        engagement.side_effect = RuntimeError("db down")
+        result, _ = await self._generate("Вступ\n\n[[funny:999]]")
+        assert result is not None
+        assert result.endswith("Вступ")
 
     async def test_llm_failure_raises(self) -> None:
         rows = [(datetime(2026, 9, 26, 12, 0), 1, "u", None, "hi")] * 25

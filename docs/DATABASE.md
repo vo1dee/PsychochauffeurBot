@@ -219,7 +219,6 @@ SELECT * FROM table_name LIMIT 5;
 2. **Potential Enhancements**
    - Message categories/tags
    - User roles and permissions
-   - Message reactions tracking
    - Media message support
 
 ## Contributing

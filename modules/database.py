@@ -380,6 +380,18 @@ CREATE TABLE IF NOT EXISTS bot_events (
 );
 CREATE INDEX IF NOT EXISTS idx_bot_events_type_chat_ts ON bot_events(event_type, chat_id, timestamp);
 CREATE INDEX IF NOT EXISTS idx_bot_events_user_chat ON bot_events(user_id, chat_id);
+
+-- Current reactions of each user (or anonymous chat) on each message; 0 once all are removed.
+-- Recap highlights only, not mirrored to D1.
+CREATE TABLE IF NOT EXISTS message_reactions (
+    chat_id BIGINT NOT NULL,
+    message_id BIGINT NOT NULL,
+    user_id BIGINT NOT NULL,
+    reaction_count SMALLINT NOT NULL,
+    emojis TEXT NOT NULL DEFAULT '',
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    PRIMARY KEY (chat_id, message_id, user_id)
+);
 """
 
 
@@ -632,6 +644,7 @@ class Database:
 
     _connection_manager: DatabaseConnectionManager | None = None
     _privacy_table_ensured: bool = False
+    _reactions_table_ensured: bool = False
 
     @classmethod
     def get_connection_manager(cls) -> DatabaseConnectionManager:
@@ -670,6 +683,7 @@ class Database:
         async with manager.get_connection() as conn:
             await conn.execute(CREATE_TABLES_SQL)
             cls._privacy_table_ensured = True
+            cls._reactions_table_ensured = True
             logger.info("Database tables initialized successfully")
 
     @classmethod
@@ -930,6 +944,56 @@ class Database:
         d1_client = await get_d1_api_client()
         if d1_client:
             await _mirror_d1("record_bot_event", lambda: d1_client.record_event(event_type, chat_id, user_id))
+
+    REACTIONS_TABLE_SQL = """
+        CREATE TABLE IF NOT EXISTS message_reactions (
+            chat_id BIGINT NOT NULL,
+            message_id BIGINT NOT NULL,
+            user_id BIGINT NOT NULL,
+            reaction_count SMALLINT NOT NULL,
+            emojis TEXT NOT NULL DEFAULT '',
+            updated_at TIMESTAMP WITH TIME ZONE NOT NULL,
+            PRIMARY KEY (chat_id, message_id, user_id)
+        )
+    """
+
+    @classmethod
+    async def ensure_reactions_table(cls, conn: asyncpg.Connection) -> None:
+        """Create message_reactions once per process if initialize() hasn't run."""
+        if not cls._reactions_table_ensured:
+            await conn.execute(cls.REACTIONS_TABLE_SQL)
+            cls._reactions_table_ensured = True
+
+    @classmethod
+    @database_operation("save_message_reactions")
+    async def save_message_reactions(
+        cls, chat_id: int, message_id: int, user_id: int, reaction_count: int, emojis: str, updated_at: datetime
+    ) -> None:
+        """
+        Store the full set of reactions a user currently has on a message.
+        Updates are handled concurrently, so an older one never overwrites a newer one.
+        """
+        manager = cls.get_connection_manager()
+        async with manager.get_connection() as conn:
+            await cls.ensure_reactions_table(conn)
+            await conn.execute(
+                """
+                INSERT INTO message_reactions (chat_id, message_id, user_id, reaction_count, emojis, updated_at)
+                VALUES ($1, $2, $3, $4, $5, $6)
+                ON CONFLICT (chat_id, message_id, user_id) DO UPDATE SET
+                    reaction_count = EXCLUDED.reaction_count,
+                    emojis = EXCLUDED.emojis,
+                    updated_at = EXCLUDED.updated_at
+                WHERE message_reactions.updated_at <= EXCLUDED.updated_at
+                """,
+                chat_id,
+                message_id,
+                user_id,
+                reaction_count,
+                emojis,
+                updated_at,
+            )
+            manager._connection_stats["queries_executed"] += 1
 
     @classmethod
     @database_operation("invalidate_analysis_cache")

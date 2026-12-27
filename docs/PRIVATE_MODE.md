@@ -32,7 +32,7 @@ Wherever the bot would print the name, it either drops the line or writes `Ан�
 | Keyboard-layout fix (`БЛЯ!`) | `@user хотів сказати:` | `Анонім хотів сказати:` |
 | GPT replies (mentions, replies to the bot, `/ask`, random replies) | model sees `Name: text` and who is asking | model sees `Анонім: text`, no asker name, plus a rule never to name/guess anonymous people |
 | `/analyze` | input lines `@user: text` | `Анонім: text` |
-| Daily `/recap` (and `/recap now`) | sender `@user`/name, "Активні учасники" | sender `Анонім`; `@user` mentions inside other people's messages replaced with `Анонім`; prompt told not to identify them |
+| Daily `/recap` (and `/recap now`) | sender `@user`/name, "Активні учасники" | sender `Анонім`; `@user` mentions inside other people's messages replaced with `Анонім`; prompt told not to identify them; same names in the "Ключові моменти" block |
 | `/stats` leaderboard | `@user — 123` | `Анонім — 123` |
 | `/report` top users / power users | `@user` | `Анонім` (personal setting only — the report spans all chats) |
 | `/mystats` header | `Статистика … для @user` | `… для вас` |

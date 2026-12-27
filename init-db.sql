@@ -77,6 +77,19 @@ CREATE TABLE IF NOT EXISTS bot_events (
 );
 CREATE INDEX IF NOT EXISTS idx_bot_events_type_chat_ts ON bot_events(event_type, chat_id, timestamp);
 CREATE INDEX IF NOT EXISTS idx_bot_events_user_chat ON bot_events(user_id, chat_id);
+
+-- Current reactions of each user (or anonymous chat) on each message; 0 once all are removed.
+-- Recap highlights only, not mirrored to D1.
+CREATE TABLE IF NOT EXISTS message_reactions (
+    chat_id BIGINT NOT NULL,
+    message_id BIGINT NOT NULL,
+    user_id BIGINT NOT NULL,
+    reaction_count SMALLINT NOT NULL,
+    emojis TEXT NOT NULL DEFAULT '',
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    PRIMARY KEY (chat_id, message_id, user_id)
+);
+
 -- Private mode (/private): scope 'user' = a user in every chat, 'chat' = everybody in a chat
 CREATE TABLE IF NOT EXISTS privacy_settings (
     scope VARCHAR(10) NOT NULL CHECK (scope IN ('user', 'chat')),
