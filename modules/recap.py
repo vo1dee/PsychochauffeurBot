@@ -56,11 +56,12 @@ RECAP_LLM_TIMEOUT = httpx.Timeout(connect=15.0, read=300.0, write=30.0, pool=10.
 RECAP_MAX_ATTEMPTS = int(os.getenv("RECAP_MAX_ATTEMPTS", "3"))
 RECAP_RETRY_DELAY = timedelta(minutes=int(os.getenv("RECAP_RETRY_DELAY_MINUTES", "15")))
 
-# Quotes in the recap link back to the original message: {RECAP_LINK_BASE}/{message_id}.
-RECAP_LINK_BASE = os.getenv("RECAP_LINK_BASE", "https://t.me/psychochauffeur").rstrip("/")
+# Supergroup ids are this offset minus the internal id that t.me/c/ links use
+# (the "-100" prefix). Ids above it belong to basic groups and private chats.
+_SUPERGROUP_ID_OFFSET = -1_000_000_000_000
 
 # The LLM marks each quote with [[msg:ID]]; code turns these into numbered links.
-_QUOTE_REF_RE = re.compile(r"\[\[\s*msg\s*:\s*#?(\d+)\s*\]\]")
+_QUOTE_REF_RE = re.compile(r"([ \t]*)\[\[\s*msg\s*:\s*#?(\d+)\s*\]\]")
 
 # Telegram messages are capped at 4096 chars; leave headroom for HTML tags.
 RECAP_CHUNK_LIMIT = 4000
@@ -141,24 +142,47 @@ def _build_input_text(
     return "\n".join(kept)
 
 
-def _link_quotes(body: str, valid_ids: set[int]) -> str:
+async def get_chat_username(bot: Any, chat_id: int) -> str | None:
+    """Look up a chat's current public username. None if it has none or the lookup fails."""
+    try:
+        return (await bot.get_chat(chat_id)).username
+    except Exception as e:
+        # The recap still goes out, with t.me/c/ links that work for members.
+        error_logger.warning(f"Recap: failed to look up username of chat {chat_id}: {type(e).__name__}: {e}")
+        return None
+
+
+def _message_link_base(chat_id: int, chat_username: str | None) -> str | None:
+    """
+    Return the URL that a message id is appended to for linking into a chat.
+    None for basic groups and private chats, whose messages have no links.
+    """
+    if chat_id >= _SUPERGROUP_ID_OFFSET:
+        return None
+    if chat_username:
+        return f"https://t.me/{chat_username}"
+    return f"https://t.me/c/{_SUPERGROUP_ID_OFFSET - chat_id}"
+
+
+def _link_quotes(body: str, valid_ids: set[int], link_base: str | None) -> str:
     """
     Replace the LLM's [[msg:ID]] markers with numbered links ([1], [2], ...)
     to the original messages. Markers pointing at ids that weren't in the
     input (hallucinated) are dropped; a repeated id reuses its number.
+    Without a link_base (see _message_link_base) every marker is dropped.
     """
     numbers: dict[int, int] = {}
 
     def _replace(match: "re.Match[str]") -> str:
-        message_id = int(match.group(1))
-        if message_id not in valid_ids:
+        space, message_id = match.group(1), int(match.group(2))
+        if link_base is None or message_id not in valid_ids:
             return ""
         number = numbers.setdefault(message_id, len(numbers) + 1)
-        url = html.escape(f"{RECAP_LINK_BASE}/{message_id}", quote=True)
-        return f'<a href="{url}">[{number}]</a>'
+        url = html.escape(f"{link_base}/{message_id}", quote=True)
+        return f'{space}<a href="{url}">[{number}]</a>'
 
     linked = _QUOTE_REF_RE.sub(_replace, body)
-    # Tidy the space left before a dropped marker or a closing tag.
+    # Tidy the space left before a closing tag or line end.
     return re.sub(r"[ \t]+(</blockquote>|\n|$)", r"\1", linked)
 
 
@@ -209,10 +233,12 @@ async def generate_recap(
     min_messages: int = RECAP_MIN_MESSAGES,
     model: str | None = None,
     days: int = 1,
+    chat_username: str | None = None,
 ) -> str | None:
     """
     Build the recap text (HTML, header included) for a chat, covering the
-    given number of days ending on target_date.
+    given number of days ending on target_date. chat_username is the chat's
+    public username, if any; quotes link through it.
 
     Returns None when the period had fewer than min_messages qualifying messages.
     Raises RecapError when the recap could not be generated.
@@ -305,7 +331,7 @@ async def generate_recap(
 
     # The top messages may be media, which is not among the text rows.
     top_ids = {m.message_id for m in engagement.top_moments}
-    body = _link_quotes(body, message_ids | top_ids)
+    body = _link_quotes(body, message_ids | top_ids, _message_link_base(chat_id, chat_username))
 
     header = format_recap_header(chat_title, target_date, days)
     return f"{header}\n\n{body}"
@@ -440,7 +466,8 @@ async def recap_tick(context: CallbackContext[Any, Any, Any, Any]) -> None:
                 continue
 
             try:
-                text = await generate_recap(chat_id, yesterday)
+                chat_username = await get_chat_username(context.bot, chat_id)
+                text = await generate_recap(chat_id, yesterday, chat_username=chat_username)
                 if text:
                     # A partly delivered recap counts as sent: retrying would repeat it.
                     if not await send_recap(context.bot, chat_id, text):
