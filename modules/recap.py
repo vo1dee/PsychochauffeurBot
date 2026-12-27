@@ -35,7 +35,7 @@ from modules.recap_moments import (
     format_moments,
     format_sender,
     get_engagement,
-    most_laughed_at,
+    pick_funniest,
 )
 
 # Minimum number of qualifying messages a day needs before a recap is generated
@@ -214,16 +214,17 @@ def _split_recap(text: str, max_len: int = RECAP_CHUNK_LIMIT) -> list[str]:
     return final
 
 
-def _build_moments(engagement: Engagement, rows: Sequence[tuple], funniest_id: int | None) -> str:
-    """Render the key moments section, using the LLM's funniest pick or, without one, the most laughed-at message."""
-    by_id = {row[1]: row for row in rows}
-    if funniest_id is None:
-        funniest_id = most_laughed_at(engagement, set(by_id))
-    funniest = None
-    if funniest_id is not None:
-        _, _, username, first_name, text = by_id[funniest_id]
-        funniest = Moment(funniest_id, format_sender(username, first_name), text)
-    return format_moments(engagement, funniest)
+def _build_moments(engagement: Engagement, rows: Sequence[tuple], llm_pick_id: int | None) -> str:
+    """Render the key moments section, given the message the LLM found funniest (if any)."""
+    llm_pick = next(
+        (
+            Moment(mid, format_sender(username, name), text)
+            for _, mid, username, name, text in rows
+            if mid == llm_pick_id
+        ),
+        None,
+    )
+    return format_moments(engagement, pick_funniest(engagement, llm_pick))
 
 
 async def generate_recap(
@@ -287,7 +288,7 @@ async def generate_recap(
         error_logger.error(f"Recap: failed to load config for chat {chat_id}: {e}")
 
     system_prompt = await get_system_prompt("recap", gpt_cfg)
-    top_senders = {m.sender for m in (engagement.top_reacted, engagement.top_replied) if m}
+    top_senders = {m.sender for m in engagement.top_moments}
     if privacy.ANON_LABEL in top_senders or any(row[3] == privacy.ANON_LABEL and not row[2] for row in rows):
         # Some senders use private mode (/private): they come in as ANON_LABEL.
         system_prompt += (
@@ -329,7 +330,7 @@ async def generate_recap(
         body = f"{moments}\n\n{body}"
 
     # The top messages may be media, which is not among the text rows.
-    top_ids = {m.message_id for m in (engagement.top_reacted, engagement.top_replied) if m}
+    top_ids = {m.message_id for m in engagement.top_moments}
     body = _link_quotes(body, message_ids | top_ids, _message_link_base(chat_id, chat_username))
 
     header = format_recap_header(chat_title, target_date, days)
