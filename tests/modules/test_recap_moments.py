@@ -58,6 +58,14 @@ class TestFormatMoments:
         assert text.count("[[msg:5]]") == 1
         assert "x" * rm.QUOTE_MAX_CHARS not in text
 
+    def test_blank_line_between_moments(self) -> None:
+        engagement = rm.Engagement(replies={5: 3}, top_replied=rm.Moment(5, "@a", "hi"), most_active=("@b", 9))
+        assert rm.format_moments(engagement, None) == (
+            "<b>🏆 Ключові моменти</b>\n\n"
+            "💬 Найбільше відповідей: 3\n<blockquote>@a: hi [[msg:5]]</blockquote>\n\n"
+            "⌨️ Найактивніше: @b (повідомлень: 9)"
+        )
+
     def test_unknown_author(self) -> None:
         engagement = rm.Engagement(reactions={5: 3}, top_reacted=rm.Moment(5, None, ""))
         assert f"{rm.UNKNOWN_MESSAGE_LABEL} [[msg:5]]" in rm.format_moments(engagement, None)
