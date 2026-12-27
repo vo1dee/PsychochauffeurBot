@@ -300,7 +300,7 @@ async def generate_recap(
 
     moments = _build_moments(engagement, rows, funniest_id)
     if moments:
-        body = f"{body}\n\n{moments}"
+        body = f"{moments}\n\n{body}"
 
     # The top messages may be media, which is not among the text rows.
     top_ids = {m.message_id for m in (engagement.top_reacted, engagement.top_replied) if m}
