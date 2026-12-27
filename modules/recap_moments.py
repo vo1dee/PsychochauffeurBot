@@ -7,22 +7,31 @@ them next to each message as a hint of what mattered, and picks only the funnies
 unless laughing reactions already settle it.
 """
 
+import asyncio
 import html
+import os
 import re
 from collections import Counter
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import UTC, date, datetime
 from typing import Any
 
 from modules import privacy
 from modules.chat_analysis import recap_window
+from modules.const import KYIV_TZ
 from modules.database import Database
+from modules.image_recognition import ImageRef, describe_image
+from modules.logger import error_logger
 
 # A single reaction or reply does not make a message a highlight.
 MIN_REACTIONS = 2
 MIN_REPLIES = 2
 # From this many laughing reactions on, the chat decides what was funniest, not the LLM.
 MIN_LAUGHS = 2
+# A picture is worth describing from this many reactions and replies together, the most popular first.
+MIN_IMAGE_ENGAGEMENT = 2
+MAX_RECAP_IMAGES = int(os.getenv("RECAP_MAX_IMAGES", "10"))
+_IMAGE_CONCURRENCY = 4
 
 QUOTE_MAX_CHARS = 120
 # A joke needs its punchline, so the funniest message is cut only if it is a wall of text.
@@ -56,6 +65,8 @@ class Engagement:
     top_replied: Moment | None = None
     top_laughed: Moment | None = None
     most_active: tuple[str, int] | None = None
+    # Authors in private mode, whose @mentions must not get into the recap
+    private_usernames: set[str] = field(default_factory=set)
 
     @property
     def top_moments(self) -> list[Moment]:
@@ -123,6 +134,7 @@ _REPLIES_SQL = (
     CROSS JOIN bounds b
     LEFT JOIN users ru ON ru.user_id = r.user_id
     LEFT JOIN messages m ON m.chat_id = r.chat_id AND m.message_id = r.replied_to_message_id
+    LEFT JOIN message_images i ON i.chat_id = r.chat_id AND i.message_id = r.replied_to_message_id
     WHERE r.chat_id = $1
       AND r.timestamp >= $2
       AND r.replied_to_message_id BETWEEN b.first_id AND b.last_id
@@ -131,7 +143,7 @@ _REPLIES_SQL = (
       AND COALESCE(ru.is_bot, FALSE) = FALSE
       AND r.raw_telegram_message -> 'reply_to_message' -> 'forum_topic_created' IS NULL
       AND COALESCE(m.is_command, FALSE) = FALSE
-      AND m.user_id IS DISTINCT FROM r.user_id
+      AND COALESCE(m.user_id, i.user_id) IS DISTINCT FROM r.user_id
     GROUP BY r.replied_to_message_id
 """
 )
@@ -179,6 +191,7 @@ async def get_engagement(chat_id: int, start_date: date, end_date: date) -> Enga
     pool = await Database.get_pool()
     async with pool.acquire() as conn:
         await Database.ensure_reactions_table(conn)
+        await Database.ensure_images_table(conn)
         for row in await conn.fetch(_REACTIONS_SQL, chat_id, start, end):
             result.reactions[row["message_id"]] = int(row["total"])
             result.emojis[row["message_id"]] = Counter((row["emojis"] or "").split())
@@ -194,7 +207,10 @@ async def get_engagement(chat_id: int, start_date: date, end_date: date) -> Enga
             {row["message_id"]: row for row in await conn.fetch(_DETAILS_SQL, chat_id, top_ids)} if top_ids else {}
         )
 
-    private_usernames = {row["username"] for row in authors if privacy.is_private(row["user_id"], chat_id)}
+    private_usernames = {
+        row["username"] for row in authors if row["username"] and privacy.is_private(row["user_id"], chat_id)
+    }
+    result.private_usernames = private_usernames
 
     def sender(row: Any) -> str:
         if privacy.is_private(row["user_id"], chat_id):
@@ -217,6 +233,62 @@ async def get_engagement(chat_id: int, start_date: date, end_date: date) -> Enga
     result.top_laughed = moment(laughed_id)
     if authors:
         result.most_active = (sender(authors[0]), int(authors[0]["total"]))
+    return result
+
+
+async def describe_popular_images(
+    engagement: Engagement, chat_id: int, bot: Any
+) -> list[tuple[datetime, int, str | None, str | None, str]]:
+    """
+    Put the pictures the chat reacted to into words. Returns them in the form of the recap's
+    text messages: (local timestamp, message_id, username, first_name, text). Pictures among the
+    top moments get the same text there. Descriptions are stored, so none is paid for twice.
+    """
+    score = {
+        mid: engagement.reactions.get(mid, 0) + engagement.replies.get(mid, 0)
+        for mid in engagement.reactions.keys() | engagement.replies.keys()
+    }
+    top_ids = {m.message_id for m in engagement.top_moments}
+    candidates = [mid for mid, total in score.items() if total >= MIN_IMAGE_ENGAGEMENT or mid in top_ids]
+    if not candidates:
+        return []
+    images = await Database.get_message_images(chat_id, candidates)
+    images.sort(key=lambda row: (row["message_id"] not in top_ids, -score[row["message_id"]], row["message_id"]))
+    images = images[:MAX_RECAP_IMAGES]
+
+    limit = asyncio.Semaphore(_IMAGE_CONCURRENCY)
+
+    async def describe(row: dict[str, Any]) -> str | None:
+        if row["description"]:
+            return str(row["description"])
+        async with limit:
+            description = await describe_image(bot, ImageRef(row["file_id"], row["file_unique_id"]))
+        if description:
+            await Database.set_image_description(chat_id, row["message_id"], description)
+        return description
+
+    descriptions = await asyncio.gather(*(describe(row) for row in images), return_exceptions=True)
+
+    result = []
+    texts: dict[int, Moment] = {}
+    for row, description in zip(images, descriptions, strict=True):
+        if isinstance(description, BaseException):
+            error_logger.error(f"Recap: failed to describe a picture: {type(description).__name__}: {description}")
+            description = None
+        username, first_name = row["username"], row["first_name"]
+        if privacy.is_private(row["user_id"], chat_id):
+            username, first_name = None, privacy.ANON_LABEL
+        text = f"[фото: {description}]" if description else "[фото]"
+        text = privacy.scrub_mentions(f"{text} {row['caption'] or ''}".rstrip(), engagement.private_usernames)
+        texts[row["message_id"]] = Moment(row["message_id"], format_sender(username, first_name), text)
+        if description or row["caption"]:
+            sent_at = row["sent_at"].replace(tzinfo=UTC).astimezone(KYIV_TZ)
+            result.append((sent_at, row["message_id"], username, first_name, text))
+
+    for name in ("top_reacted", "top_replied", "top_laughed"):
+        top = getattr(engagement, name)
+        if top and top.message_id in texts:
+            setattr(engagement, name, texts[top.message_id])
     return result
 
 

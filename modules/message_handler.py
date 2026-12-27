@@ -7,6 +7,7 @@ from telegram.ext import Application, ContextTypes, MessageHandler, filters
 
 from .chat_streamer import chat_streamer
 from .database import Database
+from .image_recognition import record_message_image
 from .logger import error_logger, general_logger
 from .url_processor import send_aliexpress_sticker_if_needed
 
@@ -39,6 +40,7 @@ async def handle_message_logging(update: Update, context: ContextTypes.DEFAULT_T
                 general_logger.debug(f"Attempting to save message: {update.message.text!r}")
                 await Database.save_message(update.message)
                 general_logger.debug("Message saved to database")
+            await record_message_image(update.message)
 
     except Exception as e:
         error_logger.error(f"Error processing message: {str(e)}", exc_info=True)

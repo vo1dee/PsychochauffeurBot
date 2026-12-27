@@ -205,7 +205,7 @@ class TestGenerateRecap:
         assert result is not None and "29–30 жовтня" in result
 
     async def _generate(
-        self, content: str, chat_id: int = -1001234567890, chat_username: str | None = None
+        self, content: str, chat_id: int = -1001234567890, chat_username: str | None = None, bot: object = None
     ) -> tuple[str | None, str]:
         """Run generate_recap over two messages; returns the recap and the LLM's user message."""
         rows = [
@@ -223,7 +223,9 @@ class TestGenerateRecap:
             patch.object(recap, "get_system_prompt", new=AsyncMock(return_value="prompt")),
             patch.object(recap, "client", new=mock_client),
         ):
-            result = await recap.generate_recap(chat_id, date(2026, 9, 26), min_messages=1, chat_username=chat_username)
+            result = await recap.generate_recap(
+                chat_id, date(2026, 9, 26), min_messages=1, chat_username=chat_username, bot=bot
+            )
         assert create.await_args is not None
         return result, create.await_args.kwargs["messages"][1]["content"]
 
@@ -263,6 +265,22 @@ class TestGenerateRecap:
         result, _ = await self._generate("Цитата [[msg:1]]", chat_id, username)
         assert result is not None
         assert result.endswith(f"\n\n{expected}")
+
+    async def test_described_pictures_join_the_messages(self, engagement: AsyncMock) -> None:
+        async def describe(moments: Engagement, chat_id: int, bot: object) -> list:
+            text = "[фото: мем про каву]"
+            moments.top_reacted = Moment(3, "@olena", text)
+            return [(datetime(2026, 9, 26, 12, 2), 3, "olena", None, text)]
+
+        engagement.return_value = Engagement(reactions={3: 4}, top_reacted=Moment(3, None, ""))
+        with patch.object(recap, "describe_popular_images", new=AsyncMock(side_effect=describe)) as images:
+            _, without_bot = await self._generate("Вступ")
+            images.assert_not_awaited()
+            result, llm_input = await self._generate("Вступ", bot=MagicMock())
+
+        assert "мем" not in without_bot
+        assert llm_input.endswith("[12:02] #3 @olena (реакцій: 4): [фото: мем про каву]")
+        assert result is not None and "@olena: [фото: мем про каву]" in result
 
     async def test_recap_survives_engagement_failure(self, engagement: AsyncMock) -> None:
         engagement.side_effect = RuntimeError("db down")
@@ -409,7 +427,9 @@ class TestRecapTick:
             call_order.append("mark")
             return True
 
-        async def fake_generate(chat_id: int, target_date: date, chat_username: str | None = None) -> str:
+        async def fake_generate(
+            chat_id: int, target_date: date, chat_username: str | None = None, bot: object = None
+        ) -> str:
             call_order.append("generate")
             assert chat_username == "somegroup"
             return "the recap"

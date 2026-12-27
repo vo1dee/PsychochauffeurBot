@@ -58,6 +58,7 @@ class TestTelegramSchema:
         paths = {(f.module, f.path) for m in telegram_modules("group") for f in telegram_fields(m, "group")}
         assert paths == {
             ("gpt", "enabled"),
+            ("gpt", "image_recognition"),
             ("chat_behavior", "enabled"),
             ("chat_behavior", "restrictions_enabled"),
             ("chat_behavior", "random_response_settings.enabled"),

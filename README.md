@@ -220,6 +220,9 @@ For detailed Docker setup instructions, see [docs/DOCKER_SETUP.md](docs/DOCKER_S
 | `SHORTENER_MAX_CALLS_PER_MINUTE` | No | URL shortener rate limit |
 | `YTDL_SERVICE_*` | No | YouTube download service config |
 | `SPEECHMATICS_API_KEY` | No | Speech-to-text API key |
+| `IMAGE_RECOGNITION_ENABLED` | No | Look at pictures the bot is asked about and popular ones for the recap (default `1`) |
+| `IMAGE_MODEL` | No | OpenRouter vision model for that (default `openai/gpt-6-luna`) |
+| `RECAP_MAX_IMAGES` | No | Most pictures described per recap (default `10`) |
 
 ### Configuration Scopes
 - `global`: Default configuration
