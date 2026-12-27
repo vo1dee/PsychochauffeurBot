@@ -21,10 +21,15 @@ from modules.telegram_files import max_upload_bytes, max_upload_label, upload_ti
 
 
 async def handle_reaction_update(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    """Record user-added reactions to the bot_events table."""
+    """Record reactions: the message's current ones, and additions to the bot_events table."""
     reaction = update.message_reaction
     if not reaction:
         return
+
+    from modules.event_tracker import record_bot_event, record_message_reactions
+
+    # Removed and swapped reactions matter here too
+    await record_message_reactions(reaction)
 
     old_count = len(reaction.old_reaction) if reaction.old_reaction else 0
     new_count = len(reaction.new_reaction) if reaction.new_reaction else 0
@@ -37,8 +42,6 @@ async def handle_reaction_update(update: Update, context: ContextTypes.DEFAULT_T
     chat_id = reaction.chat.id
 
     general_logger.debug(f"Reaction added in chat {chat_id} by user {user_id}")
-
-    from modules.event_tracker import record_bot_event
 
     asyncio.ensure_future(record_bot_event("reaction", chat_id, user_id))
 

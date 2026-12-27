@@ -294,6 +294,14 @@ async def get_messages_for_chat_single_date(chat_id: int, target_date: date | st
 RECAP_DAY_START_HOUR = 2
 
 
+def recap_window(start_date: date, end_date: date) -> tuple[datetime, datetime]:
+    """Naive-UTC [start, end) bounds of the recap days start_date..end_date (inclusive)."""
+    day_start = time(hour=RECAP_DAY_START_HOUR)
+    local_start = datetime.combine(start_date, day_start, tzinfo=KYIV_TZ)
+    local_end = datetime.combine(end_date + timedelta(days=1), day_start, tzinfo=KYIV_TZ)
+    return local_start.astimezone(UTC).replace(tzinfo=None), local_end.astimezone(UTC).replace(tzinfo=None)
+
+
 async def get_messages_for_recap_range(
     chat_id: int, start_date: date, end_date: date
 ) -> list[tuple[datetime, int, str | None, str | None, str]]:
@@ -314,12 +322,7 @@ async def get_messages_for_recap_range(
         List of tuples containing (local timestamp, message_id, username,
         first_name, text), oldest first. Bot messages, commands and GPT replies are excluded.
     """
-    day_start = time(hour=RECAP_DAY_START_HOUR)
-    local_start = datetime.combine(start_date, day_start, tzinfo=KYIV_TZ)
-    local_end = datetime.combine(end_date + timedelta(days=1), day_start, tzinfo=KYIV_TZ)
-
-    start_naive = local_start.astimezone(UTC).replace(tzinfo=None)
-    end_naive = local_end.astimezone(UTC).replace(tzinfo=None)
+    start_naive, end_naive = recap_window(start_date, end_date)
 
     pool = await Database.get_pool()
     async with pool.acquire() as conn:

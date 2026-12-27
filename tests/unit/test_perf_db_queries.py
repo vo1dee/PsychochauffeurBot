@@ -17,6 +17,7 @@ from modules.chat_analysis import (
 )
 from modules.const import KYIV_TZ
 from modules.database import CREATE_TABLES_SQL, DatabaseConnectionManager
+from modules.recap_moments import Engagement
 from modules.report_command import fetch_report_data, format_report
 from modules.stats_command import fetch_stats_data, format_stats, mystats_command
 
@@ -258,6 +259,7 @@ class TestRecapRangeQuery:
         with (
             patch.object(recap, "get_messages_for_recap_range", new=fetch_range),
             patch.object(recap, "get_messages_for_recap", new=AsyncMock()) as single_fetch,
+            patch.object(recap, "get_engagement", new=AsyncMock(return_value=Engagement())) as engagement,
             patch.object(
                 recap.Database,
                 "get_chat_info",
@@ -273,6 +275,7 @@ class TestRecapRangeQuery:
         assert result is not None
         fetch_range.assert_awaited_once_with(-100, date(2026, 10, 28), date(2026, 10, 30))
         single_fetch.assert_not_awaited()
+        engagement.assert_awaited_once_with(-100, date(2026, 10, 28), date(2026, 10, 30))
         mock_prompt.assert_awaited_once_with("recap", gpt_cfg)
 
 

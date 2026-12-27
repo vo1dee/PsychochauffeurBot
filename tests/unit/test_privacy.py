@@ -245,10 +245,10 @@ def test_gpt_history_author_is_anonymized():
 
 
 def test_recap_sender_label_for_private_user():
-    from modules.recap import _format_sender
+    from modules.recap_moments import format_sender
 
     # chat_analysis passes (None, ANON_LABEL) for private senders
-    assert _format_sender(None, privacy.ANON_LABEL) == privacy.ANON_LABEL
+    assert format_sender(None, privacy.ANON_LABEL) == privacy.ANON_LABEL
 
 
 @pytest.mark.asyncio

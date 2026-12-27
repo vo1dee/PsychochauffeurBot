@@ -27,6 +27,16 @@ from modules.const import KYIV_TZ
 from modules.database import Database
 from modules.gpt import client, get_system_prompt
 from modules.logger import error_logger, general_logger
+from modules.recap_moments import (
+    Engagement,
+    Moment,
+    describe_top_media,
+    extract_funniest,
+    format_moments,
+    format_sender,
+    get_engagement,
+    most_laughed_at,
+)
 
 # Minimum number of qualifying messages a day needs before a recap is generated
 # for it. Below this, the day is considered too quiet and is skipped silently.
@@ -104,18 +114,15 @@ def format_recap_header(chat_title: str | None, target_date: date, days: int = 1
     return f"📜 <b>РЕКАП{title_part} | {period}</b>"
 
 
-def _format_sender(username: str | None, first_name: str | None) -> str:
-    if username:
-        return f"@{username}"
-    return first_name or "Хтось"
-
-
 def _build_input_text(
     rows: Sequence[tuple[datetime, int, str | None, str | None, str]],
     time_format: str = "%H:%M",
+    engagement: Engagement | None = None,
 ) -> str:
+    engagement = engagement or Engagement()
     lines = [
-        f"[{ts.strftime(time_format)}] #{message_id} {_format_sender(username, first_name)}: {text}"
+        f"[{ts.strftime(time_format)}] #{message_id} {format_sender(username, first_name)}"
+        f"{engagement.note(message_id)}: {text}"
         for ts, message_id, username, first_name, text in rows
     ]
     text = "\n".join(lines)
@@ -183,6 +190,18 @@ def _split_recap(text: str, max_len: int = RECAP_CHUNK_LIMIT) -> list[str]:
     return final
 
 
+def _build_moments(engagement: Engagement, rows: Sequence[tuple], funniest_id: int | None) -> str:
+    """Render the key moments section, using the LLM's funniest pick or, without one, the most laughed-at message."""
+    by_id = {row[1]: row for row in rows}
+    if funniest_id is None:
+        funniest_id = most_laughed_at(engagement, set(by_id))
+    funniest = None
+    if funniest_id is not None:
+        _, _, username, first_name, text = by_id[funniest_id]
+        funniest = Moment(funniest_id, format_sender(username, first_name), text)
+    return format_moments(engagement, funniest)
+
+
 async def generate_recap(
     chat_id: int,
     target_date: date,
@@ -197,11 +216,11 @@ async def generate_recap(
     Returns None when the period had fewer than min_messages qualifying messages.
     Raises RecapError when the recap could not be generated.
     """
+    start_date = target_date - timedelta(days=max(days, 1) - 1)
     try:
         if days <= 1:
             rows = await get_messages_for_recap(chat_id, target_date)
         else:
-            start_date = target_date - timedelta(days=days - 1)
             rows = await get_messages_for_recap_range(chat_id, start_date, target_date)
     except Exception as e:
         error_logger.error(f"Recap: failed to fetch messages for chat {chat_id}: {e}")
@@ -214,7 +233,16 @@ async def generate_recap(
         )
         return None
 
-    input_text = _build_input_text(rows, "%d.%m %H:%M" if days > 1 else "%H:%M")
+    try:
+        engagement = await get_engagement(chat_id, start_date, target_date)
+    except Exception as e:
+        # The recap is still worth sending without the counts.
+        error_logger.error(f"Recap: failed to load reactions/replies for chat {chat_id}: {type(e).__name__}: {e}")
+        engagement = Engagement()
+
+    input_text = _build_input_text(rows, "%d.%m %H:%M" if days > 1 else "%H:%M", engagement)
+    message_ids = {row[1] for row in rows}
+    input_text += describe_top_media(engagement, message_ids)
 
     chat_info = None
     try:
@@ -233,7 +261,8 @@ async def generate_recap(
         error_logger.error(f"Recap: failed to load config for chat {chat_id}: {e}")
 
     system_prompt = await get_system_prompt("recap", gpt_cfg)
-    if any(row[3] == privacy.ANON_LABEL and not row[2] for row in rows):
+    top_senders = {m.sender for m in (engagement.top_reacted, engagement.top_replied) if m}
+    if privacy.ANON_LABEL in top_senders or any(row[3] == privacy.ANON_LABEL and not row[2] for row in rows):
         # Some senders use private mode (/private): they come in as ANON_LABEL.
         system_prompt += (
             f"\n\nПРИВАТНІСТЬ: учасники, подані як «{privacy.ANON_LABEL}», увімкнули приватний режим. "
@@ -265,10 +294,17 @@ async def generate_recap(
         error_logger.error(f"Recap: LLM call failed for chat {chat_id}: {type(e).__name__}: {e}")
         raise RecapError(f"LLM call failed: {type(e).__name__}: {e}") from e
 
+    body, funniest_id = extract_funniest(body, message_ids)
     if not body:
         raise RecapError("LLM returned an empty recap")
 
-    body = _link_quotes(body, {row[1] for row in rows})
+    moments = _build_moments(engagement, rows, funniest_id)
+    if moments:
+        body = f"{body}\n\n{moments}"
+
+    # The top messages may be media, which is not among the text rows.
+    top_ids = {m.message_id for m in (engagement.top_reacted, engagement.top_replied) if m}
+    body = _link_quotes(body, message_ids | top_ids)
 
     header = format_recap_header(chat_title, target_date, days)
     return f"{header}\n\n{body}"
