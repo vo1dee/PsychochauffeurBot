@@ -119,6 +119,16 @@ class GPTConfig(BaseModel):
         description_uk="Вимикає всі відповіді ШІ в цьому чаті.",
         telegram=("group", "private"),
     )
+    image_recognition: bool = CField(
+        True,
+        scope="per_chat",
+        widget=Widget.TOGGLE,
+        label="Picture recognition",
+        description="Look at pictures the bot is asked about and at popular ones for the recap",
+        label_uk="Розпізнавання картинок",
+        description_uk="Бот дивиться на картинки, про які його питають, і на найпопулярніші — для рекапу.",
+        telegram=("group", "private"),
+    )
 
     command: GPTContextConfig = Field(
         default_factory=lambda: GPTContextConfig(

@@ -392,6 +392,22 @@ CREATE TABLE IF NOT EXISTS message_reactions (
     updated_at TIMESTAMP WITH TIME ZONE NOT NULL,
     PRIMARY KEY (chat_id, message_id, user_id)
 );
+
+-- Pictures posted in groups. description is filled in only for the few the recap looks at.
+-- Recap only, not mirrored to D1.
+CREATE TABLE IF NOT EXISTS message_images (
+    chat_id BIGINT NOT NULL,
+    message_id BIGINT NOT NULL,
+    user_id BIGINT,
+    file_id TEXT NOT NULL,
+    file_unique_id TEXT NOT NULL,
+    caption TEXT,
+    sent_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    description TEXT,
+    PRIMARY KEY (chat_id, message_id)
+);
+CREATE INDEX IF NOT EXISTS idx_message_images_described
+    ON message_images(file_unique_id) WHERE description IS NOT NULL;
 """
 
 
@@ -645,6 +661,7 @@ class Database:
     _connection_manager: DatabaseConnectionManager | None = None
     _privacy_table_ensured: bool = False
     _reactions_table_ensured: bool = False
+    _images_table_ensured: bool = False
 
     @classmethod
     def get_connection_manager(cls) -> DatabaseConnectionManager:
@@ -684,6 +701,7 @@ class Database:
             await conn.execute(CREATE_TABLES_SQL)
             cls._privacy_table_ensured = True
             cls._reactions_table_ensured = True
+            cls._images_table_ensured = True
             logger.info("Database tables initialized successfully")
 
     @classmethod
@@ -992,6 +1010,103 @@ class Database:
                 reaction_count,
                 emojis,
                 updated_at,
+            )
+            manager._connection_stats["queries_executed"] += 1
+
+    IMAGES_TABLE_SQL = """
+        CREATE TABLE IF NOT EXISTS message_images (
+            chat_id BIGINT NOT NULL,
+            message_id BIGINT NOT NULL,
+            user_id BIGINT,
+            file_id TEXT NOT NULL,
+            file_unique_id TEXT NOT NULL,
+            caption TEXT,
+            sent_at TIMESTAMP WITH TIME ZONE NOT NULL,
+            description TEXT,
+            PRIMARY KEY (chat_id, message_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_message_images_described
+            ON message_images(file_unique_id) WHERE description IS NOT NULL;
+    """
+
+    @classmethod
+    async def ensure_images_table(cls, conn: asyncpg.Connection) -> None:
+        """Create message_images once per process if initialize() hasn't run."""
+        if not cls._images_table_ensured:
+            await conn.execute(cls.IMAGES_TABLE_SQL)
+            cls._images_table_ensured = True
+
+    @classmethod
+    @database_operation("save_message_image")
+    async def save_message_image(
+        cls,
+        chat_id: int,
+        message_id: int,
+        user_id: int | None,
+        file_id: str,
+        file_unique_id: str,
+        caption: str | None,
+        sent_at: datetime,
+    ) -> None:
+        """Remember a picture posted in a chat, not described yet."""
+        manager = cls.get_connection_manager()
+        async with manager.get_connection() as conn:
+            await cls.ensure_images_table(conn)
+            await conn.execute(
+                """
+                INSERT INTO message_images (chat_id, message_id, user_id, file_id, file_unique_id, caption, sent_at)
+                VALUES ($1, $2, $3, $4, $5, $6, $7)
+                ON CONFLICT (chat_id, message_id) DO NOTHING
+                """,
+                chat_id,
+                message_id,
+                user_id,
+                file_id,
+                file_unique_id,
+                caption,
+                sent_at,
+            )
+            manager._connection_stats["queries_executed"] += 1
+
+    @classmethod
+    @database_operation("get_message_images", raise_exception=True)
+    async def get_message_images(cls, chat_id: int, message_ids: list[int]) -> list[dict[str, Any]]:
+        """
+        Pictures among the given messages, with their authors. A picture described
+        before under another message (e.g. a reposted meme) comes with that description.
+        """
+        manager = cls.get_connection_manager()
+        async with manager.get_connection() as conn:
+            await cls.ensure_images_table(conn)
+            rows = await conn.fetch(
+                """
+                SELECT i.message_id, i.user_id, u.username, u.first_name, i.file_id, i.file_unique_id,
+                       i.caption, i.sent_at,
+                       COALESCE(i.description, (
+                           SELECT d.description FROM message_images d
+                           WHERE d.file_unique_id = i.file_unique_id AND d.description IS NOT NULL
+                           LIMIT 1
+                       )) AS description
+                FROM message_images i
+                LEFT JOIN users u ON u.user_id = i.user_id
+                WHERE i.chat_id = $1 AND i.message_id = ANY($2::bigint[])
+                """,
+                chat_id,
+                message_ids,
+            )
+            manager._connection_stats["queries_executed"] += 1
+        return [dict(row) for row in rows]
+
+    @classmethod
+    @database_operation("set_image_description")
+    async def set_image_description(cls, chat_id: int, message_id: int, description: str) -> None:
+        manager = cls.get_connection_manager()
+        async with manager.get_connection() as conn:
+            await conn.execute(
+                "UPDATE message_images SET description = $3 WHERE chat_id = $1 AND message_id = $2",
+                chat_id,
+                message_id,
+                description,
             )
             manager._connection_stats["queries_executed"] += 1
 

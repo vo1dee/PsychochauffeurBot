@@ -95,6 +95,7 @@ class HandlerRegistry(ServiceInterface):
         )
         from modules.handlers.group_handlers import handle_member_left
         from modules.handlers.message_handlers import (
+            handle_image,
             handle_location,
             handle_message,
             handle_sticker,
@@ -241,6 +242,13 @@ class HandlerRegistry(ServiceInterface):
             handle_message,
             filters.TEXT & ~filters.COMMAND,
             "Handle text messages",
+            chat_action=None,
+        )
+        self.command_processor.register_message_handler(
+            "image_messages",
+            handle_image,
+            filters.PHOTO | filters.Document.IMAGE,
+            "Handle photos and image files",
             chat_action=None,
         )
         self.command_processor.register_message_handler(

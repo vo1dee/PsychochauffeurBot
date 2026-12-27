@@ -14,11 +14,13 @@ from telegram.constants import ChatAction
 from telegram.ext import ContextTypes
 
 # Service registry will be accessed through context
-from config_v2.schema import ChatBehaviorConfig
+from config_v2.manager import get_config
+from config_v2.schema import ChatBehaviorConfig, GPTConfig
 from modules import privacy
 from modules.chat_action import chat_action as _chat_action
 from modules.const import Stickers
 from modules.gpt import gpt_response
+from modules.image_recognition import DEFAULT_IMAGE_QUESTION, IMAGE_RECOGNITION_ENABLED, image_label, message_image
 from modules.logger import error_logger, general_logger
 from modules.message_processor import (
     get_previous_message,
@@ -172,6 +174,58 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     if modified_links:
         async with _chat_action(update, context, ChatAction.TYPING):
             await process_urls(update, context, modified_links, cleaned_text)
+
+
+async def handle_image(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Handle photos and image files: put them in the chat history, and answer the ones sent to the bot.
+
+    A picture is sent to the bot when its caption mentions the bot, when it replies to the bot's
+    answer, or when it comes in a private chat. No other picture is looked at here.
+    """
+    message = update.message
+    image = message_image(message)
+    if not message or not image or not message.from_user or not update.effective_chat:
+        return
+    chat_id = update.effective_chat.id
+    caption = (message.caption or "").strip()
+
+    from modules.utils import chat_history_manager
+
+    chat_history_manager.add_message(
+        chat_id,
+        {
+            "text": image_label(message.message_id, caption),
+            "image": image,
+            "is_user": True,
+            "user_id": message.from_user.id,
+            "author": message.from_user.first_name or message.from_user.username,
+            "message_id": message.message_id,
+            "reply_to_message_id": message.reply_to_message.message_id if message.reply_to_message else None,
+            "timestamp": message.date,
+        },
+    )
+
+    # An album comes as separate messages with one caption: answer only that one
+    if message.media_group_id and not caption:
+        return
+
+    mention = f"@{context.bot.username}"
+    if mention in caption:
+        needs_response, response_type = True, "mention"
+    else:
+        needs_response, response_type = needs_gpt_response(update, context, caption)
+    if not needs_response or not IMAGE_RECOGNITION_ENABLED:
+        return
+    if not (await get_config(str(chat_id), GPTConfig)).image_recognition:
+        return
+
+    async with _chat_action(update, context, ChatAction.TYPING):
+        await gpt_response(
+            update,
+            context,
+            response_type=response_type,
+            message_text_override=caption.replace(mention, "").strip() or DEFAULT_IMAGE_QUESTION,
+        )
 
 
 async def _handle_translation_command(update: Update, user_id: int) -> None:

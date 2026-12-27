@@ -90,6 +90,22 @@ CREATE TABLE IF NOT EXISTS message_reactions (
     PRIMARY KEY (chat_id, message_id, user_id)
 );
 
+-- Pictures posted in groups. description is filled in only for the few the recap looks at.
+-- Recap only, not mirrored to D1.
+CREATE TABLE IF NOT EXISTS message_images (
+    chat_id BIGINT NOT NULL,
+    message_id BIGINT NOT NULL,
+    user_id BIGINT,
+    file_id TEXT NOT NULL,
+    file_unique_id TEXT NOT NULL,
+    caption TEXT,
+    sent_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    description TEXT,
+    PRIMARY KEY (chat_id, message_id)
+);
+CREATE INDEX IF NOT EXISTS idx_message_images_described
+    ON message_images(file_unique_id) WHERE description IS NOT NULL;
+
 -- Private mode (/private): scope 'user' = a user in every chat, 'chat' = everybody in a chat
 CREATE TABLE IF NOT EXISTS privacy_settings (
     scope VARCHAR(10) NOT NULL CHECK (scope IN ('user', 'chat')),
