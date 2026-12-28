@@ -245,6 +245,7 @@ class BotApplication(ServiceInterface):
 
         self._schedule_recap_job()
         self._schedule_chess_clock_job()
+        self._schedule_follow_job()
         await self._load_privacy_settings()
 
     async def _load_privacy_settings(self) -> None:
@@ -287,6 +288,18 @@ class BotApplication(ServiceInterface):
             logger.warning("JobQueue is not available, chess timeouts will only be settled when a board is opened")
             return
         job_queue.run_repeating(chess_clock_tick, interval=600, first=60, name="chess_clock")
+
+    def _schedule_follow_job(self) -> None:
+        """Schedule the checks of the topics chats asked to be kept posted on."""
+        from modules.follow import FOLLOW_ENABLED, follow_tick
+
+        if not FOLLOW_ENABLED:
+            return
+        job_queue = getattr(self.telegram_app, "job_queue", None)
+        if job_queue is None:
+            logger.warning("JobQueue is not available, followed topics will not be checked")
+            return
+        job_queue.run_repeating(follow_tick, interval=60, first=45, name="follow_topics")
 
     async def _cleanup_partial_initialization(self) -> None:
         """Clean up partial initialization on failure."""

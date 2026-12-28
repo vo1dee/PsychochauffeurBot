@@ -19,6 +19,7 @@ PUBLIC_COMMANDS: list[tuple[str, str]] = [
     ("song", "Download a song by name or by Spotify/Apple/Deezer/YouTube link"),
     ("short", "Download a YouTube Short (reply to a message with the link)"),
     ("analyze", "Summarize today's chat"),
+    ("follows", "Topics I follow in this chat, with stop buttons"),
     ("weather", "Current weather: /weather <city>"),
     ("chess", "Play chess: challenge someone in the chat"),
     ("gm", "Geomagnetic storm forecast"),

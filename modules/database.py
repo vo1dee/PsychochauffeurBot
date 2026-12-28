@@ -408,6 +408,29 @@ CREATE TABLE IF NOT EXISTS message_images (
 );
 CREATE INDEX IF NOT EXISTS idx_message_images_described
     ON message_images(file_unique_id) WHERE description IS NOT NULL;
+
+-- Topics the bot follows for a chat (modules/follow.py). known_facts is what the chat has already
+-- been told, so that a check reports only what is new. Not mirrored to D1.
+CREATE TABLE IF NOT EXISTS follows (
+    id BIGSERIAL PRIMARY KEY,
+    chat_id BIGINT NOT NULL,
+    user_id BIGINT NOT NULL,
+    message_id BIGINT NOT NULL,
+    thread_id BIGINT,
+    kind VARCHAR(10) NOT NULL CHECK (kind IN ('news', 'event')),
+    topic TEXT NOT NULL,
+    query TEXT NOT NULL,
+    known_facts TEXT NOT NULL DEFAULT '',
+    duration_minutes INTEGER NOT NULL,
+    fixed_term BOOLEAN NOT NULL DEFAULT FALSE,
+    active BOOLEAN NOT NULL DEFAULT TRUE,
+    failures SMALLINT NOT NULL DEFAULT 0,
+    started_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    expires_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    next_check_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    last_update_at TIMESTAMP WITH TIME ZONE
+);
+CREATE INDEX IF NOT EXISTS idx_follows_due ON follows(next_check_at) WHERE active;
 """
 
 
@@ -662,6 +685,7 @@ class Database:
     _privacy_table_ensured: bool = False
     _reactions_table_ensured: bool = False
     _images_table_ensured: bool = False
+    _follows_table_ensured: bool = False
 
     @classmethod
     def get_connection_manager(cls) -> DatabaseConnectionManager:
@@ -702,6 +726,7 @@ class Database:
             cls._privacy_table_ensured = True
             cls._reactions_table_ensured = True
             cls._images_table_ensured = True
+            cls._follows_table_ensured = True
             logger.info("Database tables initialized successfully")
 
     @classmethod
@@ -1293,6 +1318,227 @@ class Database:
         d1_client = await get_d1_api_client()
         if d1_client and row is not None:
             await _mirror_d1(operation, lambda: d1_client.save_recap_settings(dict(row)))
+
+    FOLLOWS_TABLE_SQL = """
+        CREATE TABLE IF NOT EXISTS follows (
+            id BIGSERIAL PRIMARY KEY,
+            chat_id BIGINT NOT NULL,
+            user_id BIGINT NOT NULL,
+            message_id BIGINT NOT NULL,
+            thread_id BIGINT,
+            kind VARCHAR(10) NOT NULL CHECK (kind IN ('news', 'event')),
+            topic TEXT NOT NULL,
+            query TEXT NOT NULL,
+            known_facts TEXT NOT NULL DEFAULT '',
+            duration_minutes INTEGER NOT NULL,
+            fixed_term BOOLEAN NOT NULL DEFAULT FALSE,
+            active BOOLEAN NOT NULL DEFAULT TRUE,
+            failures SMALLINT NOT NULL DEFAULT 0,
+            started_at TIMESTAMP WITH TIME ZONE NOT NULL,
+            expires_at TIMESTAMP WITH TIME ZONE NOT NULL,
+            next_check_at TIMESTAMP WITH TIME ZONE NOT NULL,
+            last_update_at TIMESTAMP WITH TIME ZONE
+        );
+        CREATE INDEX IF NOT EXISTS idx_follows_due ON follows(next_check_at) WHERE active;
+    """
+    # Stopped follows are kept this long, so that their "continue" button works
+    FOLLOW_KEEP_STOPPED = timedelta(days=30)
+
+    @classmethod
+    async def ensure_follows_table(cls, conn: asyncpg.Connection) -> None:
+        """Create follows once per process if initialize() hasn't run."""
+        if not cls._follows_table_ensured:
+            await conn.execute(cls.FOLLOWS_TABLE_SQL)
+            cls._follows_table_ensured = True
+
+    @staticmethod
+    async def _follow_limit_reached(
+        conn: asyncpg.Connection, chat_id: int, user_id: int, max_per_user: int, max_per_chat: int
+    ) -> str | None:
+        """'user_limit' or 'chat_limit' when no more follows fit. Holds a lock until the transaction ends."""
+        await conn.execute("SELECT pg_advisory_xact_lock(hashtext('follows'))")
+        row = await conn.fetchrow(
+            """
+            SELECT COUNT(*) FILTER (WHERE user_id = $2) AS by_user,
+                   COUNT(*) FILTER (WHERE chat_id = $1) AS in_chat
+            FROM follows WHERE active
+            """,
+            chat_id,
+            user_id,
+        )
+        if row["by_user"] >= max_per_user:
+            return "user_limit"
+        return "chat_limit" if row["in_chat"] >= max_per_chat else None
+
+    @classmethod
+    @database_operation("create_follow", raise_exception=True)
+    async def create_follow(
+        cls, follow: dict[str, Any], max_per_user: int, max_per_chat: int
+    ) -> tuple[dict[str, Any] | None, str | None]:
+        """Save a new follow: (row, None), or (None, 'duplicate' | 'user_limit' | 'chat_limit')."""
+        async with cls.get_connection_manager().get_connection() as conn:
+            await cls.ensure_follows_table(conn)
+            async with conn.transaction():
+                limit = await cls._follow_limit_reached(
+                    conn, follow["chat_id"], follow["user_id"], max_per_user, max_per_chat
+                )
+                if await conn.fetchval(
+                    "SELECT 1 FROM follows WHERE active AND chat_id = $1 AND LOWER(topic) = LOWER($2)",
+                    follow["chat_id"],
+                    follow["topic"],
+                ):
+                    return None, "duplicate"
+                if limit:
+                    return None, limit
+                await conn.execute(
+                    "DELETE FROM follows WHERE NOT active AND expires_at < $1",
+                    follow["started_at"] - cls.FOLLOW_KEEP_STOPPED,
+                )
+                row = await conn.fetchrow(
+                    """
+                    INSERT INTO follows (chat_id, user_id, message_id, thread_id, kind, topic, query, known_facts,
+                                         duration_minutes, fixed_term, started_at, expires_at, next_check_at)
+                    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+                    RETURNING *
+                    """,
+                    follow["chat_id"],
+                    follow["user_id"],
+                    follow["message_id"],
+                    follow["thread_id"],
+                    follow["kind"],
+                    follow["topic"],
+                    follow["query"],
+                    follow["known_facts"],
+                    follow["duration_minutes"],
+                    follow["fixed_term"],
+                    follow["started_at"],
+                    follow["expires_at"],
+                    follow["next_check_at"],
+                )
+        return dict(row), None
+
+    @classmethod
+    @database_operation("resume_follow", raise_exception=True)
+    async def resume_follow(
+        cls,
+        follow_id: int,
+        started_at: datetime,
+        expires_at: datetime,
+        next_check_at: datetime,
+        max_per_user: int,
+        max_per_chat: int,
+    ) -> str | None:
+        """Start a stopped follow again for a new term. Returns None, or why not (see create_follow)."""
+        async with cls.get_connection_manager().get_connection() as conn:
+            await cls.ensure_follows_table(conn)
+            async with conn.transaction():
+                row = await conn.fetchrow("SELECT chat_id, user_id, active FROM follows WHERE id = $1", follow_id)
+                if row is None:
+                    return "missing"
+                limit = await cls._follow_limit_reached(
+                    conn, row["chat_id"], row["user_id"], max_per_user, max_per_chat
+                )
+                if row["active"]:
+                    return None
+                if limit:
+                    return limit
+                await conn.execute(
+                    """
+                    UPDATE follows
+                    SET active = TRUE, failures = 0, started_at = $2, expires_at = $3, next_check_at = $4,
+                        last_update_at = NULL
+                    WHERE id = $1
+                    """,
+                    follow_id,
+                    started_at,
+                    expires_at,
+                    next_check_at,
+                )
+        return None
+
+    @classmethod
+    @database_operation("stop_follow", raise_exception=True)
+    async def stop_follow(cls, follow_id: int) -> bool:
+        """Stop a follow; False if it was not active."""
+        async with cls.get_connection_manager().get_connection() as conn:
+            await cls.ensure_follows_table(conn)
+            row = await conn.fetchrow(
+                "UPDATE follows SET active = FALSE WHERE id = $1 AND active RETURNING id", follow_id
+            )
+        return row is not None
+
+    @classmethod
+    @database_operation("get_follow", raise_exception=True)
+    async def get_follow(cls, follow_id: int) -> dict[str, Any] | None:
+        async with cls.get_connection_manager().get_connection() as conn:
+            await cls.ensure_follows_table(conn)
+            row = await conn.fetchrow("SELECT * FROM follows WHERE id = $1", follow_id)
+        return dict(row) if row else None
+
+    @classmethod
+    @database_operation("get_active_follows", raise_exception=True)
+    async def get_active_follows(cls, chat_id: int) -> list[dict[str, Any]]:
+        """What the bot follows in a chat, oldest first."""
+        async with cls.get_connection_manager().get_connection() as conn:
+            await cls.ensure_follows_table(conn)
+            rows = await conn.fetch("SELECT * FROM follows WHERE active AND chat_id = $1 ORDER BY id", chat_id)
+        return [dict(row) for row in rows]
+
+    @classmethod
+    @database_operation("claim_due_follows", raise_exception=True)
+    async def claim_due_follows(cls, now: datetime, lease_until: datetime, limit: int) -> list[dict[str, Any]]:
+        """
+        Take the follows whose check is due. Their next check moves to lease_until, so another
+        tick or bot instance doesn't take them too, and a check cut off by a restart runs again.
+        """
+        async with cls.get_connection_manager().get_connection() as conn:
+            await cls.ensure_follows_table(conn)
+            rows = await conn.fetch(
+                """
+                UPDATE follows SET next_check_at = $2
+                WHERE id IN (
+                    SELECT id FROM follows
+                    WHERE active AND next_check_at <= $1
+                    ORDER BY next_check_at
+                    LIMIT $3
+                    FOR UPDATE SKIP LOCKED
+                )
+                RETURNING *
+                """,
+                now,
+                lease_until,
+                limit,
+            )
+        return [dict(row) for row in rows]
+
+    @classmethod
+    @database_operation("save_follow_check", raise_exception=True)
+    async def save_follow_check(
+        cls,
+        follow_id: int,
+        *,
+        active: bool,
+        next_check_at: datetime,
+        failures: int,
+        known_facts: str,
+        last_update_at: datetime | None,
+    ) -> None:
+        """Save the outcome of a check. A follow stopped by a person meanwhile stays stopped."""
+        async with cls.get_connection_manager().get_connection() as conn:
+            await cls.ensure_follows_table(conn)
+            await conn.execute(
+                """
+                UPDATE follows
+                SET active = $2, next_check_at = $3, failures = $4, known_facts = $5, last_update_at = $6
+                WHERE id = $1 AND active
+                """,
+                follow_id,
+                active,
+                next_check_at,
+                failures,
+                known_facts,
+                last_update_at,
+            )
 
     PRIVACY_TABLE_SQL = """
         CREATE TABLE IF NOT EXISTS privacy_settings (

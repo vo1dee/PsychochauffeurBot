@@ -33,6 +33,7 @@ A versatile Telegram bot that downloads videos and images from social media plat
   - Direct responses on mention
   - `/ask` command for chat
   - `/analyze` for message summarization
+  - "Keep me posted" on news and awaited events, `/follows` to see and stop them ([docs/FOLLOWS.md](docs/FOLLOWS.md))
   - Random responses (2% chance after 50+ messages)
   - Context-aware responses
   - Image analysis capability
@@ -223,6 +224,9 @@ For detailed Docker setup instructions, see [docs/DOCKER_SETUP.md](docs/DOCKER_S
 | `IMAGE_RECOGNITION_ENABLED` | No | Look at pictures the bot is asked about and popular ones for the recap (default `1`) |
 | `IMAGE_MODEL` | No | OpenRouter vision model for that (default `openai/gpt-6-luna`) |
 | `RECAP_MAX_IMAGES` | No | Most pictures described per recap (default `10`) |
+| `FOLLOW_ENABLED` | No | Let users ask the bot to follow a topic (default `1`; also needs web search) |
+| `FOLLOW_MODEL` | No | OpenRouter model that checks followed topics (default `openai/gpt-6-luna`) |
+| `FOLLOW_MAX_PER_USER` / `FOLLOW_MAX_PER_CHAT` | No | Most active follows (default `3` / `5`) |
 
 ### Configuration Scopes
 - `global`: Default configuration

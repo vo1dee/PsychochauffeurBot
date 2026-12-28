@@ -420,6 +420,7 @@ class TestCallbackHandlerService:
         expected_patterns = {
             r"^cfg:",
             r"^ch:",
+            r"^fl:[scrl]:\d+$",
             r"^wx:",
             r"^song_select:[a-zA-Z0-9_-]+$",
             r"^sp_select:[A-Za-z0-9]+$",

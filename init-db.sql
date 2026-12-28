@@ -114,3 +114,26 @@ CREATE TABLE IF NOT EXISTS privacy_settings (
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
     PRIMARY KEY (scope, target_id)
 );
+
+-- Topics the bot follows for a chat (modules/follow.py). known_facts is what the chat has already
+-- been told, so that a check reports only what is new. Not mirrored to D1.
+CREATE TABLE IF NOT EXISTS follows (
+    id BIGSERIAL PRIMARY KEY,
+    chat_id BIGINT NOT NULL,
+    user_id BIGINT NOT NULL,
+    message_id BIGINT NOT NULL,
+    thread_id BIGINT,
+    kind VARCHAR(10) NOT NULL CHECK (kind IN ('news', 'event')),
+    topic TEXT NOT NULL,
+    query TEXT NOT NULL,
+    known_facts TEXT NOT NULL DEFAULT '',
+    duration_minutes INTEGER NOT NULL,
+    fixed_term BOOLEAN NOT NULL DEFAULT FALSE,
+    active BOOLEAN NOT NULL DEFAULT TRUE,
+    failures SMALLINT NOT NULL DEFAULT 0,
+    started_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    expires_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    next_check_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    last_update_at TIMESTAMP WITH TIME ZONE
+);
+CREATE INDEX IF NOT EXISTS idx_follows_due ON follows(next_check_at) WHERE active;

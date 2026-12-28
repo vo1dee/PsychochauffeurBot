@@ -334,6 +334,7 @@ class TestCallbackHandlerServiceIntegration:
             r"^[a-zA-Z_]+:[0-9a-f]+$",  # Link modifications
             r"^cfg:",  # Config menu
             r"^ch:",  # Chess
+            r"^fl:[scrl]:\d+$",  # Followed topics
             r"^wx:",  # Weather
             r"^song_select:[a-zA-Z0-9_-]+$",  # Song search results
             r"^sp_select:[A-Za-z0-9]+$",  # Spotify playlist picker

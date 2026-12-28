@@ -68,6 +68,10 @@ CREATE TABLE privacy_settings (
 );
 ```
 
+#### `follows`
+Topics the bot follows for a chat, see [FOLLOWS.md](FOLLOWS.md) and the comments in `init-db.sql`.
+Not mirrored to D1.
+
 ## Database Cheat Sheet
 
 ### Basic Queries

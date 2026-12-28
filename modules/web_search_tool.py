@@ -110,7 +110,7 @@ def _search_system_prompt(now: datetime) -> str:
     )
 
 
-def _extract_sources(message: dict[str, Any]) -> list[dict[str, str]]:
+def extract_sources(message: dict[str, Any], limit: int = MAX_SOURCES) -> list[dict[str, str]]:
     sources: list[dict[str, str]] = []
     seen = set()
     for annotation in message.get("annotations") or []:
@@ -125,9 +125,22 @@ def _extract_sources(message: dict[str, Any]) -> list[dict[str, str]]:
             if snippet:
                 source["snippet"] = snippet[:MAX_SNIPPET_CHARS]
             sources.append(source)
-        if len(sources) >= MAX_SOURCES:
+        if len(sources) >= limit:
             break
     return sources
+
+
+def search_plugin(now: datetime, deep: bool = False) -> dict[str, Any]:
+    """OpenRouter web plugin settings: the request's last user message is what gets searched for."""
+    return {
+        "id": "web",
+        "engine": "exa",
+        "mode": WEB_SEARCH_DEEP_MODE if deep else WEB_SEARCH_MODE,
+        "max_results": WEB_SEARCH_MAX_RESULTS,
+        "search_prompt": (
+            f"A web search was conducted on {now.strftime('%d %B %Y')}. Results (check each one's date):"
+        ),
+    }
 
 
 async def web_search(query: str, deep: bool = False, now: datetime | None = None) -> dict[str, Any]:
@@ -140,15 +153,7 @@ async def web_search(query: str, deep: bool = False, now: datetime | None = None
     from modules.gpt import client
 
     now = now or _now()
-    plugin = {
-        "id": "web",
-        "engine": "exa",
-        "mode": WEB_SEARCH_DEEP_MODE if deep else WEB_SEARCH_MODE,
-        "max_results": WEB_SEARCH_MAX_RESULTS,
-        "search_prompt": (
-            f"A web search was conducted on {now.strftime('%d %B %Y')}. Results (check each one's date):"
-        ),
-    }
+    plugin = search_plugin(now, deep)
     try:
         response = await client.chat.completions.create(
             model=WEB_SEARCH_MODEL,
@@ -170,7 +175,7 @@ async def web_search(query: str, deep: bool = False, now: datetime | None = None
         "query": query,
         "searched_at": now.strftime("%Y-%m-%d %H:%M Kyiv"),
         "facts": (message.get("content") or "").strip(),
-        "sources": _extract_sources(message),
+        "sources": extract_sources(message),
     }
 
 
