@@ -34,6 +34,7 @@ A versatile Telegram bot that downloads videos and images from social media plat
   - `/ask` command for chat
   - `/analyze` for message summarization
   - "Keep me posted" on news and awaited events, `/follows` to see and stop them ([docs/FOLLOWS.md](docs/FOLLOWS.md))
+  - Photos on request: finds them on the web, checks that they match and sends them with links to the sources
   - Random responses (2% chance after 50+ messages)
   - Context-aware responses
   - Image analysis capability
@@ -223,6 +224,7 @@ For detailed Docker setup instructions, see [docs/DOCKER_SETUP.md](docs/DOCKER_S
 | `SPEECHMATICS_API_KEY` | No | Speech-to-text API key |
 | `IMAGE_RECOGNITION_ENABLED` | No | Look at pictures the bot is asked about and popular ones for the recap (default `1`) |
 | `IMAGE_MODEL` | No | OpenRouter vision model for that (default `openai/gpt-6-luna`) |
+| `SEND_PHOTOS_ENABLED` | No | Let the bot find and send photos when asked (default `1`; also needs web search and the vision model) |
 | `RECAP_MAX_IMAGES` | No | Most pictures described per recap (default `10`) |
 | `FOLLOW_ENABLED` | No | Let users ask the bot to follow a topic (default `1`; also needs web search) |
 | `FOLLOW_MODEL` | No | OpenRouter model that checks followed topics (default `openai/gpt-6-luna`) |
