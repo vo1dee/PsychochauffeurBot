@@ -53,6 +53,13 @@ from modules.image_recognition import (
 from modules.link_reader import linked_content_context, message_link_texts
 from modules.logger import chat_logger, error_logger, general_logger
 from modules.message_processor import replied_audio_label
+from modules.photo_tool import (
+    SEND_PHOTOS_ENABLED,
+    SEND_PHOTOS_TOOL,
+    SEND_PHOTOS_TOOL_NAME,
+    SEND_PHOTOS_TOOL_RULES,
+    make_send_photos_handler,
+)
 from modules.song_tool import (
     SEND_SONG_TOOL,
     SEND_SONG_TOOL_NAME,
@@ -1185,6 +1192,9 @@ async def gpt_response(
             ):
                 messages[0]["content"] = f"{messages[0]['content']}\n\n{SEND_SONG_TOOL_RULES}"
                 extra_tools[SEND_SONG_TOOL_NAME] = (SEND_SONG_TOOL, make_send_song_handler(update, context))
+            if SEND_PHOTOS_ENABLED and not return_text and effective_response_type != "random" and update.message:
+                messages[0]["content"] = f"{messages[0]['content']}\n\n{SEND_PHOTOS_TOOL_RULES}"
+                extra_tools[SEND_PHOTOS_TOOL_NAME] = (SEND_PHOTOS_TOOL, make_send_photos_handler(update, context))
             if (
                 FOLLOW_ENABLED
                 and not return_text
