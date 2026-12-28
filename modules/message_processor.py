@@ -31,6 +31,23 @@ _TRACK_REQUEST_RE = re.compile(
     re.IGNORECASE,
 )
 
+# How the lines about a followed topic start in the bot's messages (modules.follow)
+_FOLLOW_MESSAGE_RE = re.compile(r"^(?:🔔 |🔕 Більше не стежу)", re.MULTILINE)
+
+# "Keep me posted", "tell me when it's out" and the like, said in reply to any message of the bot
+_FOLLOW_REQUEST_RE = re.compile(
+    r"\b(?:"
+    r"(?:трима|держ)\w*\b.{0,30}\b[ву] курс[іе]|"
+    r"стеж(?:те|ити)?|(?:слідку|відстежу|відслідкову)(?:й|йте|вати)|монітор(?:ь|те|ити)|следи(?:те|ть)?|"
+    r"(?:повідом|сповіст|сообщ)(?:и|іть|ь|те|ьте|ити|ите|ить|ляй|ляйте|ляти|ай|айте)?|"
+    r"да(?:й|йте|ш|ти) зна(?:ти|ть)|"
+    r"(?:скажи|скажеш|сказати|напиши|напишеш|написати|пиши|маякни|маякнеш)\w*\b.{0,60}\b"
+    r"(?:коли|якщо|щойно|як тільки|як буде|когда|если)|"
+    r"keep (?:me|us) (?:posted|updated|informed)|let (?:me|us) know|(?:tell|notify|ping) (?:me|us) (?:when|if)"
+    r")\b",
+    re.IGNORECASE | re.DOTALL,
+)
+
 
 def needs_gpt_response(
     update: Update, context: CallbackContext[Any, Any, Any, Any], message_text: str
@@ -70,7 +87,11 @@ def needs_gpt_response(
     if is_private_chat and not (contains_video_platform or contains_modified_domain):
         return True, "private"
 
-    if is_reply_to_bot_gpt_message(update, context) or is_track_request_reply(update, context, message_text):
+    if (
+        is_reply_to_bot_gpt_message(update, context)
+        or is_track_request_reply(update, context, message_text)
+        or is_follow_request_reply(update, context, message_text)
+    ):
         return True, "mention"
 
     return False, ""
@@ -90,6 +111,18 @@ def is_reply_to_bot_gpt_message(update: Update, context: CallbackContext[Any, An
 
     stored = chat_history_manager.find_message(update.effective_chat.id, reply.message_id)
     return bool(stored and stored.get("is_gpt"))
+
+
+def is_follow_request_reply(update: Update, context: CallbackContext[Any, Any, Any, Any], message_text: str) -> bool:
+    """
+    Return whether the message asks, in reply to any bot message, to be kept posted, or answers a message
+    about a followed topic. Decided from the texts alone: the chat history that marks the bot's answers is
+    lost on restart, while follows go on and people reply to older messages.
+    """
+    reply = update.message.reply_to_message if update.message else None
+    if not reply or not reply.from_user or reply.from_user.id != context.bot.id:
+        return False
+    return bool(_FOLLOW_MESSAGE_RE.search(reply.text or "") or _FOLLOW_REQUEST_RE.search(message_text))
 
 
 def replied_audio_label(message: Any) -> str | None:

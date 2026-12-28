@@ -217,6 +217,68 @@ async def test_replied_audio_is_named_in_context(history, response_type):
     assert "«Autechre - Slip»" in messages[-1]["content"]
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "тримай в курсі",
+        "Тримай у курсі",
+        "можеш тримати нас у курсі?",
+        "держи в курсе",
+        "якщо з'явиться нова інфа -- повідом",
+        "стеж за цим",
+        "слідкуй за новинами",
+        "дай знати, як щось зміниться",
+        "скажи, коли вийде трейлер",
+        "keep me posted",
+        "let me know when it's out",
+    ],
+)
+def test_follow_request_works_on_bot_messages_from_before_a_restart(history, text):
+    # The history is empty, as after a restart
+    old_answer = make_reply(3, "США заявили про удар по Кубі.", from_id=BOT_ID)
+    update = make_update(text, 5, reply_to=old_answer)
+
+    assert needs_gpt_response(update, make_context(), text) == (True, "mention")
+
+
+@pytest.mark.asyncio
+async def test_old_bot_answer_is_in_the_context_of_a_follow_request(history):
+    update = make_update("тримай в курсі", 5, reply_to=make_reply(3, "США заявили про удар.", from_id=BOT_ID))
+
+    messages = await get_context_messages(update, make_context(), "mention")
+
+    assert {"role": "assistant", "content": "США заявили про удар."} in messages
+
+
+@pytest.mark.parametrize(
+    "bot_text",
+    [
+        "🔔 Куба\nЄ нові дані (reuters.com)",
+        "Добре, напишу.\n\n🔔 Стежу: Куба — до 30.12, 12:00",
+        "🔕 Більше не стежу: Куба\nТермін вийшов.",
+    ],
+)
+def test_any_reply_to_an_old_follow_message_is_answered(history, bot_text):
+    update = make_update("досить", 5, reply_to=make_reply(3, bot_text, from_id=BOT_ID))
+
+    assert needs_gpt_response(update, make_context(), "досить") == (True, "mention")
+
+
+@pytest.mark.parametrize(
+    ("text", "from_id", "replied"),
+    [
+        ("тримай в курсі", 5, "завтра здаю екзамен"),  # said to another person
+        ("класне повідомлення", BOT_ID, "Modified link"),
+        ("я теж слідкую", BOT_ID, "Modified link"),
+        ("досить", BOT_ID, "🔕 Щоденний рекап вимкнено."),
+    ],
+)
+def test_other_replies_do_not_start_a_follow(history, text, from_id, replied):
+    update = make_update(text, 5, reply_to=make_reply(3, replied, from_id=from_id))
+
+    assert needs_gpt_response(update, make_context(), text) == (False, "")
+
+
 def test_reply_to_non_gpt_bot_message_is_ignored(history):
     add(history, 3, "Modified link", is_user=False)
     update = make_update("thanks", 5, reply_to=make_reply(3, "Modified link", from_id=BOT_ID))

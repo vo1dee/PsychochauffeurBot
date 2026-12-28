@@ -23,6 +23,8 @@ that request.
 
 ## How it works
 
+- Replies to the bot are normally answered only if it remembers its message, which a restart erases. Requests
+  to follow and replies to follow messages are recognized by their text instead (`modules/message_processor.py`).
 - `modules/follow.py`: the `follow_topic` / `stop_following` tools of the answering model, the
   schedule, the check and the messages. Random replies don't get the tools.
 - `follow_tick` runs every minute and claims due rows of the `follows` table, so a restart loses nothing.
