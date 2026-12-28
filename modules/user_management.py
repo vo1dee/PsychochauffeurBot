@@ -3,8 +3,10 @@ import time
 from typing import Any
 
 from telegram import ChatPermissions, Update
+from telegram.constants import ParseMode
 from telegram.error import TelegramError
 from telegram.ext import CallbackContext
+from telegram.helpers import mention_html
 
 from config_v2.manager import get_config
 from config_v2.schema import ChatBehaviorConfig
@@ -85,11 +87,11 @@ async def _unrestrict_user(context: CallbackContext[Any, Any, Any, Any]) -> None
     try:
         await lift_restrictions(context, chat_id, user_id)
         if privacy.is_private(user_id, chat_id):
-            # Private mode (/private): no name in the notice
+            # Private mode (/private): no name or tag in the notice
             text = "🔓 Учасника розпсихопарковано. Можна знову писати."
         else:
-            text = f"🔓 {user_name}, вас розпсихопаркували. Можете знову писати."
-        await context.bot.send_message(chat_id=chat_id, text=text)
+            text = f"🔓 {mention_html(user_id, user_name)}, вас розпсихопаркували. Можете знову писати."
+        await context.bot.send_message(chat_id=chat_id, text=text, parse_mode=ParseMode.HTML)
         general_logger.info(f"Auto-unrestricted user {user_id} in chat {chat_id}")
     except TelegramError as e:
         error_logger.error(f"Failed to auto-unrestrict user {user_id} in chat {chat_id}: {e}")

@@ -153,10 +153,25 @@ class TestAutoUnrestrict:
         context.bot.get_chat_member.return_value = Mock(status="restricted", can_send_messages=False)
         with patch("modules.user_management.privacy.is_private", return_value=False):
             await job.args[0](context)
-        assert "Daria, вас розпсихопаркували" in context.bot.send_message.call_args.kwargs["text"]
+        notice = context.bot.send_message.call_args.kwargs
+        assert '<a href="tg://user?id=7">Daria</a>, вас розпсихопаркували' in notice["text"]
+        assert notice["parse_mode"] == "HTML"
         # Anything less than every permission leaves the user partly restricted for good
         permissions = context.bot.restrict_chat_member.call_args.kwargs["permissions"]
         assert permissions == ChatPermissions.all_permissions()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("private", [False, True])
+    async def test_notice_escapes_name_and_hides_private_user(self, private):
+        context = self._context()
+        context.job = Mock(data={"chat_id": -100, "user_id": 7, "user_name": "<Daria>"})
+        context.bot.get_chat_member.return_value = Mock(status="restricted", can_send_messages=False)
+        with patch("modules.user_management.privacy.is_private", return_value=private):
+            await _unrestrict_user(context)
+        text = context.bot.send_message.call_args.kwargs["text"]
+        assert ("tg://user?id=7" in text) is not private
+        assert ("&lt;Daria&gt;" in text) is not private
+        assert "<Daria>" not in text
 
     @pytest.mark.asyncio
     async def test_no_notice_when_already_unrestricted(self):
