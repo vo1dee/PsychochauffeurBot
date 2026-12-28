@@ -29,6 +29,14 @@ from modules.chat_analysis import (
 )
 from modules.const import KYIV_TZ, Config
 from modules.error_handler import ErrorHandler
+from modules.follow import (
+    FOLLOW_ENABLED,
+    FOLLOW_TOOL_RULES,
+    created_footer,
+    created_keyboard,
+    make_follow_tools,
+    strip_footer,
+)
 from modules.http_client import get_http_client
 from modules.image_recognition import (
     DEFAULT_IMAGE_QUESTION,
@@ -1017,15 +1025,16 @@ async def _react_to_message(message: Any, emoji: str) -> bool:
         return False
 
 
-async def _reply_markdown_or_plain(message: Any, text: str) -> Any:
+async def _reply_markdown_or_plain(message: Any, text: str, reply_markup: Any = None) -> Any:
     """Reply with the model's Markdown rendered as Telegram HTML; if Telegram rejects it, resend as plain text."""
+    extra = {"reply_markup": reply_markup} if reply_markup else {}
     try:
-        return await message.reply_text(markdown_to_telegram_html(text), parse_mode="HTML")
+        return await message.reply_text(markdown_to_telegram_html(text), parse_mode="HTML", **extra)
     except BadRequest as e:
         if "parse entities" not in str(e).lower():
             raise
         error_logger.warning(f"HTML send failed, retrying as plain text: {e}")
-        return await message.reply_text(strip_markdown(text))
+        return await message.reply_text(strip_markdown(text), **extra)
 
 
 async def gpt_response(
@@ -1157,6 +1166,9 @@ async def gpt_response(
             if effective_response_type == "random":
                 messages[0]["content"] = f"{messages[0]['content']} {RANDOM_REACTION_RULE}"
 
+        # Topics the model started to follow while answering (follow_topic tool)
+        followed: list[dict[str, Any]] = []
+
         # Call GPT API (with the weather tool for conversational response types)
         if effective_response_type in WEATHER_TOOL_RESPONSE_TYPES:
             messages[0]["content"] = f"{messages[0]['content']}\n\n{WEATHER_TOOL_RULES}"
@@ -1173,6 +1185,15 @@ async def gpt_response(
             ):
                 messages[0]["content"] = f"{messages[0]['content']}\n\n{SEND_SONG_TOOL_RULES}"
                 extra_tools[SEND_SONG_TOOL_NAME] = (SEND_SONG_TOOL, make_send_song_handler(update, context))
+            if (
+                FOLLOW_ENABLED
+                and not return_text
+                and effective_response_type != "random"
+                and update.message
+                and update.effective_user
+            ):
+                messages[0]["content"] = f"{messages[0]['content']}\n\n{FOLLOW_TOOL_RULES}"
+                extra_tools.update(make_follow_tools(update, context, followed))
             if nearby_images:
                 messages[0]["content"] = f"{messages[0]['content']}\n\n{LOOK_AT_IMAGE_TOOL_RULES}"
                 extra_tools[LOOK_AT_IMAGE_TOOL_NAME] = (
@@ -1192,10 +1213,15 @@ async def gpt_response(
         response_text = sanitize_response_text(response_text, keep_cjk=_asks_for_cjk(messages))
         reaction, response_text = _split_reaction(response_text) if can_react else (None, response_text)
 
+        # Until when it follows a topic, added in code so that it is always there and right
+        response_text = strip_footer(response_text)
+        footer = f"\n\n{created_footer(followed)}" if followed else ""
+
         # Check if response is too long for Telegram
-        if len(response_text) > MAX_TELEGRAM_MESSAGE_LENGTH:
+        max_length = MAX_TELEGRAM_MESSAGE_LENGTH - len(footer)
+        if len(response_text) > max_length:
             # Truncate the response and add a note
-            truncated_text = response_text[: MAX_TELEGRAM_MESSAGE_LENGTH - 100]  # Leave room for the note
+            truncated_text = response_text[: max_length - 100]  # Leave room for the note
             response_text = f"{truncated_text}\n\n[Message truncated due to length limit]"
             error_logger.warning(
                 f"Response truncated from {len(response_text)} to {MAX_TELEGRAM_MESSAGE_LENGTH} characters"
@@ -1223,8 +1249,12 @@ async def gpt_response(
                 # Reactions refused in this chat: a reaction-only reply is sent as the emoji instead
                 response_text = response_text or reaction
                 reaction = None
-            if update.message and response_text:
-                sent_message = await _reply_markdown_or_plain(update.message, response_text)
+            if update.message and (response_text or footer):
+                sent_message = await _reply_markdown_or_plain(
+                    update.message,
+                    f"{response_text}{footer}".strip(),
+                    reply_markup=created_keyboard(followed) if followed else None,
+                )
                 # Same dog sticker as for user messages when the assistant posts an AliExpress link
                 await send_aliexpress_sticker_if_needed(sent_message or update.message, response_text)
 

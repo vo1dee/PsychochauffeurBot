@@ -38,12 +38,13 @@ class CallbackHandlerService(ServiceInterface):
         self.callback_expiry_seconds = 3600  # 1 hour expiry for callbacks
         self.logger = logging.getLogger("callback_handler_service")
 
-        # NOTE: "^cfg:" and "^ch:" must stay ahead of the link-modification catch-all,
+        # NOTE: "^cfg:", "^ch:" and "^fl:" must stay ahead of the link-modification catch-all,
         # which would otherwise swallow some cfg payloads.
         self._callback_handlers: dict[str, Callable[[Update, CallbackContext[Any, Any, Any, Any]], Awaitable[None]]] = {
             r"^cfg:": self._handle_config_callback,
             r"^ch:": self._handle_chess_callback,
             r"^wx:": self._handle_weather_callback,
+            r"^fl:[scrl]:\d+$": self._handle_follow_callback,
             r"^speechrec_": self._handle_speech_recognition_callback,
             r"^lang_": self._handle_language_selection_callback,
             r"^test_callback$": self._handle_test_callback,
@@ -71,8 +72,8 @@ class CallbackHandlerService(ServiceInterface):
 
         callback_data = query.data
 
-        # /config, /weather and /chess callbacks answer the query themselves with custom toasts.
-        if not callback_data or not callback_data.startswith(("cfg:", "wx:", "ch:")):
+        # /config, /weather, /chess and follow callbacks answer the query themselves with custom toasts.
+        if not callback_data or not callback_data.startswith(("cfg:", "wx:", "ch:", "fl:")):
             await query.answer()
 
         if not callback_data:
@@ -124,6 +125,16 @@ class CallbackHandlerService(ServiceInterface):
         from modules.handlers.chess_command import handle_chess_callback
 
         await handle_chess_callback(update, context)
+
+    async def _handle_follow_callback(
+        self,
+        update: Update,
+        context: CallbackContext[Any, Any, Any, Any],
+    ) -> None:
+        """Delegate the stop/continue buttons of followed topics."""
+        from modules.handlers.follow_commands import handle_follow_callback
+
+        await handle_follow_callback(update, context)
 
     async def _handle_post_audio_callback(
         self,

@@ -89,6 +89,7 @@ class HandlerRegistry(ServiceInterface):
             start_command,
         )
         from modules.handlers.chess_command import chess_command
+        from modules.handlers.follow_commands import follows_command
         from modules.handlers.gpt_commands import (
             analyze_command,
             ask_gpt_command,
@@ -131,6 +132,7 @@ class HandlerRegistry(ServiceInterface):
         self.command_processor.register_text_command("ask", ask_gpt_command, "Ask GPT a question")
         self.command_processor.register_text_command("analyze", analyze_command, "Analyze text with GPT")
         self.command_processor.register_text_command("tldr", tldr_command, "Summarize a message or URL")
+        self.command_processor.register_text_command("follows", follows_command, "Topics the bot follows in this chat")
         self.command_processor.register_text_command("mystats", mystats_command, "Show your usage statistics")
 
         # Register utility commands
